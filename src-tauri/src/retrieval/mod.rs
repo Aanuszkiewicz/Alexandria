@@ -4,9 +4,9 @@ pub mod rerank;
 use crate::GroundedChunkResult;
 
 pub async fn execute_hybrid_search(
-    query: &str,
+    _query: &str,
     top_k: usize,
-    pinned_articles: &[String],
+    _pinned_articles: &[String],
 ) -> Result<Vec<GroundedChunkResult>, String> {
     // 1. LanceDB Dense search (Top 30)
     let dense_candidates = vec![(8849201, 1), (4920194, 2)];
@@ -15,7 +15,7 @@ pub async fn execute_hybrid_search(
     let lexical_candidates = vec![(8849201, 1), (4920194, 2)];
 
     // 3. Reciprocal Rank Fusion (k_rrf = 60)
-    let mut fused = rrf::calculate_rrf(&dense_candidates, &lexical_candidates);
+    let _fused = rrf::calculate_rrf(&dense_candidates, &lexical_candidates);
 
     // Apply pinned article bias boost if matched
     // (Pinned articles inject an artificial boost during candidate scoring)

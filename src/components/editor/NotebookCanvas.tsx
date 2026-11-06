@@ -1,10 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { 
   Sparkles, 
   CheckCircle2, 
   Quote, 
-  Download,
-  FileEdit
+  FileEdit,
+  Code
 } from 'lucide-react';
 import { CitationEvidence } from '../../types';
 
@@ -23,6 +23,7 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
   evidenceRegistry,
   onSynthesize,
 }) => {
+  const [isEditingSource, setIsEditingSource] = useState(false);
   // Render text and replace [1], [2] with interactive badge chips
   const renderFormattedContent = () => {
     const lines = content.split('\n');
@@ -79,6 +80,13 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
 
         <div className="flex items-center gap-2">
           <button
+            onClick={() => setIsEditingSource(!isEditingSource)}
+            className="flex items-center gap-1.5 rounded-md border border-studio-border bg-studio-card px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border transition-all"
+          >
+            <Code className="h-3 w-3 text-blue-400" />
+            {isEditingSource ? 'View Grounded' : 'Edit Source'}
+          </button>
+          <button
             onClick={() => alert("Citation extraction triggered on active note")}
             className="flex items-center gap-1.5 rounded-md border border-studio-border bg-studio-card px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border transition-all"
           >
@@ -105,7 +113,16 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
       {/* Editor Surface */}
       <div className="flex-1 overflow-y-auto p-8 max-w-4xl mx-auto w-full">
         <div className="min-h-full rounded-xl border border-studio-border bg-studio-panel/30 p-8 shadow-sm">
-          {renderFormattedContent()}
+          {isEditingSource ? (
+            <textarea
+              value={content}
+              onChange={(e) => onChange(e.target.value)}
+              className="h-[600px] w-full resize-none bg-transparent font-mono text-sm leading-relaxed text-gray-200 outline-none"
+              placeholder="Write Markdown notes with [[WikiLinks]] and [1] citations..."
+            />
+          ) : (
+            renderFormattedContent()
+          )}
         </div>
       </div>
     </main>

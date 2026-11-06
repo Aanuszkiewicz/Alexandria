@@ -152,7 +152,7 @@ export const App: React.FC = () => {
           <span>•</span>
           <div className="flex items-center gap-1.5 text-blue-400">
             <Cpu className="h-3.5 w-3.5" />
-            <span>Profile: Standard (Qwen2.5-7B | Metal)</span>
+            <span>Profile: {hardwareProfile.generatorModel} ({hardwareProfile.accelerator})</span>
           </div>
         </div>
       </header>
@@ -166,7 +166,13 @@ export const App: React.FC = () => {
           onRemovePinned={handleRemovePinned}
           onAddPinned={handleAddPinned}
           projectNotes={projectNotes}
-          onAddNote={() => alert("Add note")}
+          onAddNote={() => {
+            const name = prompt("Note title:") || "Untitled";
+            setProjectNotes((prev) => [
+              ...prev,
+              { id: Date.now().toString(), title: name, filename: `${name}.md`, updatedAt: new Date().toISOString() }
+            ]);
+          }}
           onSelectEvidence={setSelectedEvidence}
         />
 

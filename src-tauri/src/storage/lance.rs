@@ -20,7 +20,7 @@ impl LanceStorage {
         Self { db_path }
     }
 
-    pub async fn search_knn(&self, _query_vector: &[f32], top_k: usize) -> Result<Vec<(u64, f32)>, String> {
+    pub async fn search_knn(&self, _query_vector: &[f32], _top_k: usize) -> Result<Vec<(u64, f32)>, String> {
         // Mock / placeholder for LanceDB IVF-PQ ANN query
         Ok(vec![
             (8849201, 0.88),

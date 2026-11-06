@@ -17,7 +17,7 @@ impl TantivySearcher {
         Self { index_path }
     }
 
-    pub fn search_bm25(&self, _query: &str, top_k: usize) -> Result<Vec<TantivyHit>, String> {
+    pub fn search_bm25(&self, _query: &str, _top_k: usize) -> Result<Vec<TantivyHit>, String> {
         // BM25 field boosted search (title: 3.0, section: 1.5, text: 1.0)
         Ok(vec![
             TantivyHit {
