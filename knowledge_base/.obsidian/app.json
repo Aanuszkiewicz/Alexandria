@@ -1,0 +1,9 @@
+{
+  "useMarkdownLinks": false,
+  "livePreview": true,
+  "strictLineBreaks": false,
+  "showLineNumber": true,
+  "attachmentFolderPath": "assets",
+  "newFileLocation": "root",
+  "showFrontmatter": true
+}

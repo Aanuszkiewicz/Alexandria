@@ -1,0 +1,46 @@
+---
+id: tiptap-editor-and-citation-chips
+title: "TipTap Block Editor, Interactive Citation Badges & Wikilinks"
+aliases: ["TipTap Editor", "Citation Chips", "Evidence Card"]
+tags: [frontend, tiptap, editor, citations, wikilinks]
+created: 2026-11-06
+updated: 2026-11-06
+status: stable
+prerequisites:
+  - "[[tri-pane-notebooklm-ui]]"
+related_docs:
+  - "[[grounded-prompt-specification]]"
+affected_components:
+  - "src/components/editor/"
+summary: >-
+  TipTap editor extension architecture: custom citation chip inline nodes [1],
+  interactive Evidence Card popovers, and [[Wikilink]] autocompletion.
+---
+
+# TipTap Block Editor & Citation Chips
+
+The editor canvas uses the **TipTap** (ProseMirror-based) headless rich text framework, configured with custom node extensions for grounded research.
+
+## Custom Node: `CitationBadge`
+
+- **Matching Pattern:** Regex matching `\[(\d+)\]`.
+- **Rendered Node:** An inline, non-editable chip/badge (e.g. `[1]`, `[2]`).
+- **Interactive State:**
+  - **Hover:** Displays a floating tooltip with the source article title and section.
+  - **Click:** Opens the **Evidence Card Drawer / Modal**, displaying:
+    - Target Wikipedia Article Title
+    - Section Breadcrumb (e.g. `Instruments > NIRCam`)
+    - Exact passage chunk text
+    - Relevance / RRF score
+    - Button to open full Wikipedia article view in an overlay drawer.
+
+## Custom Node: `WikiLink`
+
+- **Syntax:** `[[Article Name]]` or `[[Article Name|Display Alias]]`.
+- **Autocomplete Mechanism:** Typing `[[` triggers an asynchronous popup querying Tantivy for matching Wikipedia article titles in real time.
+- **Click Behavior:** Navigates to or pins the corresponding Wikipedia entry in the Sources Drawer.
+
+## Export & Portability
+
+- The canvas natively serializes to standard GitHub Flavored Markdown (GFM).
+- Citations serialize as standard Markdown footnotes (`[^1]`) or numbered bracket annotations (`[1]`) with a bibliographic reference section appended at the bottom.

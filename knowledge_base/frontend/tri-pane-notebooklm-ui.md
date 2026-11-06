@@ -1,0 +1,71 @@
+---
+id: tri-pane-notebooklm-ui
+title: "Tri-Pane NotebookLM-Style User Interface Specification"
+aliases: ["Tri-Pane UI", "Notebook UI", "Frontend Specification"]
+tags: [frontend, react, tailwind, ui, notebooklm]
+created: 2026-11-06
+updated: 2026-11-06
+status: stable
+prerequisites:
+  - "[[system-overview]]"
+related_docs:
+  - "[[tiptap-editor-and-citation-chips]]"
+  - "[[grounded-prompt-specification]]"
+affected_components:
+  - "src/components/"
+  - "src/App.tsx"
+summary: >-
+  Visual layout and functional specifications for the 3-panel NotebookLM-inspired
+  desktop interface: Sources Drawer, Canvas Editor, and Research Chat.
+---
+
+# Tri-Pane NotebookLM-Style UI
+
+The desktop UI provides a clean, distraction-free environment for exploratory synthesis. Built with **React 19**, **TipTap**, and **Tailwind CSS**, non-technical users never see terminal output, raw JSON, or model configuration flags.
+
+## Layout Wireframe
+
+```
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  Research Studio  ─  [Notebook: Solid-State Battery Chemistry]                     [Profile: Standard] │
+├───────────────────────┬───────────────────────────────────────────────┬────────────────────────────────┤
+│ PANEL 1: SOURCES      │ PANEL 2: NOTEBOOK CANVAS                      │ PANEL 3: RESEARCH CHAT         │
+│                       │                                               │                                │
+│ 📚 Corpus Grounding   │ # Comparative Electrolyte Breakdown           │ 💬 Assistant                   │
+│  [x] Global Wiki (12M)│                                               │                                │
+│                       │ Solid-state batteries replace liquid organic  │ What are the primary dendrite  │
+│ 📌 Pinned Wikipedia   │ electrolytes with solid ion conductors [1].   │ mitigation techniques?         │
+│  • [[Solid-state bat]]│                                               │ ────────────────────────────── │
+│  • [[Fast ion cond]]  │ ## Critical Bottlenecks                       │ 🤖 Grounded Response:          │
+│  • [[Lithium dendrite]│ Dendrite penetration across ceramic           │ Ceramic separator dendrites are│
+│                       │ separators remains the principal failure      │ primarily mitigated using:     │
+│ 📎 Project Notes      │ mechanism during high-rate charging [2].      │ 1. Interlayer lithium alloys   │
+│  • Dendrites.md       │                                               │    (e.g., Li-In) [1].          │
+│  • Ionic_calc.md      │ [ + Extract Citation ]  [ ⚡ Synthesize ]     │ 2. Hot isostatic pressing [2]. │
+│                       │                                               │                                │
+│ ＋ Add Custom PDF/Doc │                                               │ Sources Used:                  │
+│   (Drag & Drop)       │                                               │ • [1] Fast ion conductor § 4   │
+│                       │                                               │ • [2] Solid-state battery § 2  │
+│                       │                                               │                                │
+│                       │                                               │ [ Insert into Canvas ]         │
+└───────────────────────┴───────────────────────────────────────────────┴────────────────────────────────┘
+```
+
+## Panel Details
+
+### Panel 1: Sources Drawer (Left)
+- **Global Wikipedia Toggle:** Enables/disables universal search across all 9.45M chunks.
+- **Pinned Wikipedia Articles:** Allows users to pin specific articles (`[[Article Name]]`) which inject an artificial retrieval boost ($+2.0$) into matching candidates.
+- **Project Documents:** Lists local imported Markdown and PDF files parsed into the notebook's local SQLite database.
+- **Drag-and-Drop Ingestion Zone:** Native OS file drop to ingest custom references.
+
+### Panel 2: Notebook Canvas (Center)
+- Primary editing surface powered by TipTap (see [[tiptap-editor-and-citation-chips]]).
+- Markdown formatting with full inline LaTeX math (`$E=mc^2$`), tables, and code blocks.
+- Action toolbar: **Extract Citation**, **Synthesize**, and **Verify Claim**.
+
+### Panel 3: Research Chat & Inspector (Right)
+- Conversational assistant with streaming token generation.
+- Real-time display of retrieved source passages used for generation.
+- **Insert into Canvas** button: Appends the synthesized response along with formal bibliographic markdown citations directly into the active cursor position in the Canvas.
+- Selecting text in the Canvas reveals contextual prompts: "Explain via Wiki" or "Verify Claim".
