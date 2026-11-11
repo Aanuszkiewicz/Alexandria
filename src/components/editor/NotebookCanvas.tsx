@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Sparkles, 
   CheckCircle2, 
   Quote, 
   FileEdit,
@@ -18,7 +17,6 @@ interface NotebookCanvasProps {
   onChange: (newContent: string) => void;
   onCitationClick: (evidence: CitationEvidence) => void;
   evidenceRegistry: Record<number, CitationEvidence>;
-  onSynthesize: () => void;
   onPinArticle?: (title: string) => void;
 }
 
@@ -65,7 +63,6 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
   onChange,
   onCitationClick,
   evidenceRegistry,
-  onSynthesize,
   onPinArticle,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('preview');
@@ -268,20 +265,11 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
           <button
             onClick={handleVerifyClaim}
             disabled={isVerifying}
-            className="flex items-center gap-1 rounded border border-studio-border bg-studio-card px-2 py-1 text-[11px] text-studio-muted hover:text-studio-text hover:bg-studio-border transition-all disabled:opacity-50"
+            className="flex items-center gap-1 rounded border border-studio-border bg-studio-card px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-text hover:bg-studio-border transition-all disabled:opacity-50 cursor-pointer"
             title="Verify factual assertions against Tantivy & LanceDB indices"
           >
             <CheckCircle2 className="h-3 w-3 text-emerald-400" />
             Verify Claim
-          </button>
-
-          <button
-            onClick={onSynthesize}
-            className="flex items-center gap-1 rounded bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-500 shadow-sm transition-all"
-            title="Synthesize grounded research across pinned articles"
-          >
-            <Sparkles className="h-3 w-3" />
-            Synthesize
           </button>
         </div>
       </div>

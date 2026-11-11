@@ -9,7 +9,8 @@ import {
   Upload,
   BookOpenCheck,
   BookOpen,
-  Loader2
+  Loader2,
+  Sparkles
 } from 'lucide-react';
 import { PinnedSource, ProjectNote } from '../../types';
 import { api } from '../../services/tauri';
@@ -20,6 +21,7 @@ interface SourcesDrawerProps {
   pinnedArticles: PinnedSource[];
   onRemovePinned: (id: string) => void;
   onAddPinned: (title: string) => void;
+  onSynthesizePinned: () => void;
   projectNotes: ProjectNote[];
   activeNoteId: string;
   onSelectNote: (id: string) => void;
@@ -34,6 +36,7 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
   pinnedArticles,
   onRemovePinned,
   onAddPinned,
+  onSynthesizePinned,
   projectNotes,
   activeNoteId,
   onSelectNote,
@@ -86,12 +89,21 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
         </h2>
       </div>
 
-      {/* Global Wikipedia Grounding */}
-      <div className="mb-5 rounded-lg border border-studio-border bg-studio-card/60 p-3">
+      {/* Knowledge Grounding / RAG Toggle */}
+      <div className={`mb-4 rounded-xl border p-3 transition-all ${
+        globalWikiEnabled 
+          ? 'border-blue-500/40 bg-blue-950/15' 
+          : 'border-studio-border bg-studio-card/40'
+      }`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Globe2 className="h-4 w-4 text-blue-400" />
-            <span className="text-sm font-semibold text-studio-text">Global Wiki</span>
+            <Globe2 className={`h-4 w-4 ${globalWikiEnabled ? 'text-blue-400' : 'text-studio-muted'}`} />
+            <div>
+              <span className="text-xs font-bold text-white block">Knowledge RAG</span>
+              <span className={`text-[10px] font-medium ${globalWikiEnabled ? 'text-blue-300' : 'text-studio-muted'}`}>
+                {globalWikiEnabled ? 'Active (Vector & Lexical)' : 'Disabled (Direct Mode)'}
+              </span>
+            </div>
           </div>
           <label className="relative inline-flex cursor-pointer items-center">
             <input
@@ -100,11 +112,13 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
               onChange={(e) => onToggleGlobalWiki(e.target.checked)}
               className="peer sr-only"
             />
-            <div className="peer h-5 w-9 rounded-full bg-studio-border after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-blue-600 peer-checked:after:translate-x-full" />
+            <div className="peer h-5 w-9 rounded-full bg-studio-border after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-blue-600 peer-checked:after:translate-x-full shadow-inner" />
           </label>
         </div>
-        <p className="mt-1 text-xs text-studio-muted">
-          9.45M passages (Stratum A & B)
+        <p className="mt-1.5 text-[11px] text-studio-muted leading-tight">
+          {globalWikiEnabled 
+            ? 'Queries 9.45M local Wikipedia chunks & generates verified citations.' 
+            : 'Bypasses vector database. Pure parametric model reasoning.'}
         </p>
       </div>
 
@@ -113,11 +127,11 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-muted">
             <BookMarked className="h-3.5 w-3.5 text-blue-400" />
-            <span>Pinned Wikipedia</span>
+            <span>Pinned Sources ({pinnedArticles.length})</span>
           </div>
           <button
             onClick={() => setIsSearching(!isSearching)}
-            className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all"
+            className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all cursor-pointer"
             title="Pin an article to bias hybrid search (+0.05)"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -166,7 +180,7 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
                     e.stopPropagation();
                     onRemovePinned(pin.id);
                   }}
-                  className="opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-1 rounded hover:bg-studio-border"
+                  className="opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-1 rounded hover:bg-studio-border cursor-pointer"
                   title="Unpin article"
                 >
                   <Trash2 className="h-3 w-3" />
@@ -175,6 +189,18 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
             ))
           )}
         </div>
+
+        {/* Synthesize Pinned Sources Action Button (Directly inside Pinned section!) */}
+        {pinnedArticles.length > 0 && (
+          <button
+            onClick={onSynthesizePinned}
+            className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/15 py-2 px-3 text-xs font-semibold text-blue-300 hover:bg-blue-600/25 hover:border-blue-400 transition-all shadow-sm cursor-pointer group"
+            title="Synthesize state of knowledge across all pinned Wikipedia articles into chat & active note"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-400 group-hover:scale-110 transition-transform" />
+            <span>Synthesize Pinned ({pinnedArticles.length})</span>
+          </button>
+        )}
 
         {/* Project Notes Section */}
         <div className="mt-6 border-t border-studio-border/60 pt-4">

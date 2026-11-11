@@ -292,29 +292,33 @@ export const App: React.FC = () => {
     setIsGenerating(true);
 
     try {
-      // 1. Dual-path hybrid search + FlashRank reranking
-      const pinnedTitles = pinnedArticles.map((p) => p.title);
-      const candidates = await api.searchCorpus(query, 5, pinnedTitles);
+      let registeredSources: CitationEvidence[] = [];
 
-      // 2. Synchronously assign new citation indices
-      const currentIndices = Object.keys(evidenceRegistry).map(Number);
-      const startIndex = currentIndices.length > 0 ? Math.max(...currentIndices) : 0;
+      // 1. Dual-path hybrid search only executed when Knowledge Grounding (RAG) is enabled
+      if (globalWikiEnabled) {
+        const pinnedTitles = pinnedArticles.map((p) => p.title);
+        const candidates = await api.searchCorpus(query, 5, pinnedTitles);
 
-      const registeredSources: CitationEvidence[] = candidates.map((cand, idx) => ({
-        ...cand,
-        index: startIndex + idx + 1,
-      }));
+        // Synchronously assign new citation indices
+        const currentIndices = Object.keys(evidenceRegistry).map(Number);
+        const startIndex = currentIndices.length > 0 ? Math.max(...currentIndices) : 0;
 
-      // Update registry with all newly registered sources
-      setEvidenceRegistry((prev) => {
-        const next = { ...prev };
-        registeredSources.forEach((ev) => {
-          next[ev.index] = ev;
+        registeredSources = candidates.map((cand, idx) => ({
+          ...cand,
+          index: startIndex + idx + 1,
+        }));
+
+        // Update registry with all newly registered sources
+        setEvidenceRegistry((prev) => {
+          const next = { ...prev };
+          registeredSources.forEach((ev) => {
+            next[ev.index] = ev;
+          });
+          return next;
         });
-        return next;
-      });
+      }
 
-      // 3. Synthesize grounded answer passing the guaranteed populated candidate passages!
+      // 2. Synthesize answer: grounded with citations if RAG is on, direct if RAG is disabled
       const answer = await api.synthesizeAnswer(query, registeredSources);
 
       const assistantMsg: ChatMessage = {
@@ -322,7 +326,7 @@ export const App: React.FC = () => {
         role: 'assistant',
         content: answer,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        sources: registeredSources.slice(0, 3),
+        sources: registeredSources.length > 0 ? registeredSources.slice(0, 3) : undefined,
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
@@ -426,6 +430,7 @@ export const App: React.FC = () => {
           pinnedArticles={pinnedArticles}
           onRemovePinned={handleRemovePinned}
           onAddPinned={handleAddPinned}
+          onSynthesizePinned={() => handleSendMessage(`Synthesize a comprehensive research overview across pinned sources: ${pinnedArticles.map(p => `[[${p.title}]]`).join(", ")}`)}
           projectNotes={projectNotes}
           activeNoteId={activeNoteId}
           onSelectNote={handleSelectNote}
@@ -439,7 +444,6 @@ export const App: React.FC = () => {
           onChange={setMarkdownContent}
           onCitationClick={setSelectedEvidence}
           evidenceRegistry={evidenceRegistry}
-          onSynthesize={() => handleSendMessage(`Synthesize state of knowledge across pinned articles: ${pinnedArticles.map(p => p.title).join(", ")}`)}
           onPinArticle={handleAddPinned}
         />
 
@@ -449,6 +453,8 @@ export const App: React.FC = () => {
           onInsertToCanvas={handleInsertToCanvas}
           onCitationClick={setSelectedEvidence}
           isGenerating={isGenerating}
+          isRagEnabled={globalWikiEnabled}
+          onToggleRag={setGlobalWikiEnabled}
         />
       </div>
 

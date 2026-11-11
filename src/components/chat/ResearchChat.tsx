@@ -16,6 +16,8 @@ interface ResearchChatProps {
   onInsertToCanvas: (text: string) => void;
   onCitationClick: (evidence: CitationEvidence) => void;
   isGenerating?: boolean;
+  isRagEnabled?: boolean;
+  onToggleRag?: (val: boolean) => void;
 }
 
 export const ResearchChat: React.FC<ResearchChatProps> = ({
@@ -24,6 +26,8 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
   onInsertToCanvas,
   onCitationClick,
   isGenerating = false,
+  isRagEnabled = true,
+  onToggleRag,
 }) => {
   const [input, setInput] = useState('');
 
@@ -35,7 +39,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
   };
 
   return (
-    <aside className="flex h-full w-96 flex-col border-l border-studio-border bg-studio-panel">
+    <aside className="flex h-full w-96 flex-col border-l border-studio-border bg-studio-panel select-none">
       {/* Header */}
       <div className="flex h-12 items-center justify-between border-b border-studio-border px-4 bg-studio-panel/50">
         <div className="flex items-center gap-2">
@@ -44,10 +48,18 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
             Research Chat
           </h2>
         </div>
-        <span className="flex items-center gap-1 rounded bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-400">
+        <button
+          onClick={() => onToggleRag?.(!isRagEnabled)}
+          className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-all cursor-pointer border ${
+            isRagEnabled
+              ? 'bg-blue-500/10 text-blue-300 border-blue-500/30 hover:bg-blue-500/20'
+              : 'bg-amber-500/10 text-amber-300 border-amber-500/30 hover:bg-amber-500/20'
+          }`}
+          title={isRagEnabled ? 'Click to disable RAG (direct mode)' : 'Click to enable RAG (grounded mode)'}
+        >
           <Layers className="h-3 w-3" />
-          Grounded Mode
-        </span>
+          <span>{isRagEnabled ? 'RAG: Grounded' : 'RAG: Disabled'}</span>
+        </button>
       </div>
 
       {/* Messages List */}
@@ -126,6 +138,18 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
 
       {/* Input Bar */}
       <form onSubmit={handleSubmit} className="border-t border-studio-border p-3 bg-studio-panel">
+        {!isRagEnabled && (
+          <div className="mb-2 flex items-center justify-between rounded bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300 border border-amber-500/20">
+            <span>RAG is disabled: Answering directly without vector search.</span>
+            <button
+              type="button"
+              onClick={() => onToggleRag?.(true)}
+              className="underline hover:text-white font-medium cursor-pointer"
+            >
+              Enable
+            </button>
+          </div>
+        )}
         <div className="flex items-center gap-2 rounded-lg border border-studio-border bg-studio-bg px-3 py-2 focus-within:border-blue-500 transition-all">
           <input
             type="text"

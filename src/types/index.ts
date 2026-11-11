@@ -21,7 +21,9 @@ export interface ModelTierOption {
   tier: HardwareProfileTier;
   tierName: string;
   name: string;
+  architecture: string;
   filename: string;
+  downloadUrl: string;
   sizeGb: number;
   quantization: string;
   contextWindow: number;
@@ -30,6 +32,19 @@ export interface ModelTierOption {
   recommendedRam: string;
   isDownloaded: boolean;
   isActive: boolean;
+  downloadProgressPct?: number;
+  isDownloading?: boolean;
+}
+
+export interface DownloadStatus {
+  modelId: string;
+  bytesDownloaded: number;
+  totalBytes: number;
+  progressPct: number;
+  speedMbS: number;
+  isDownloading: boolean;
+  isComplete: boolean;
+  error?: string;
 }
 
 export interface RunnerInfo {

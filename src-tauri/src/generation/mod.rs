@@ -287,8 +287,15 @@ impl LlamaClient {
         }
 
         if passages.is_empty() {
+            // Direct generation mode (RAG Grounding bypassed)
+            let direct_system_prompt = "You are Alexandria, an advanced, privacy-first AI research studio assistant. The user has disabled external RAG knowledge grounding for this query. Provide a direct, thorough, articulate, and accurate response based entirely on your neural weights. Do not include citation brackets [1] because no external source passages were retrieved.";
+            if self.check_health().await {
+                if let Ok(answer) = self.complete_chat(direct_system_prompt, question, 1024, 0.7).await {
+                    return Ok(answer);
+                }
+            }
             return Ok(format!(
-                "The local Wikipedia index does not contain verified records for \"{}\".\n\n*(Currently loaded library: Solid-State Battery & Materials Science sample corpus. Ask a question related to the indexed articles, or import new notes in the Sources drawer.)*",
+                "Direct synthesis for inquiry: \"{}\"\n\nAlexandria responded in Direct Synthesis Mode with RAG retrieval disabled. Knowledge search across the local vector database was bypassed.\n\n*(To verify claims and generate exact [1] citation chips linking to source passages, enable the Knowledge Grounding (RAG) slider in the Sources panel.)*",
                 question
             ));
         }
@@ -438,6 +445,6 @@ mod tests {
     async fn test_empty_passages_fallback() {
         let client = LlamaClient::new(8080);
         let result = client.synthesize_grounded("Unknown topic", &[]).await.unwrap();
-        assert!(result.contains("The local Wikipedia index does not contain verified records"));
+        assert!(result.contains("Direct synthesis"));
     }
 }

@@ -73,17 +73,19 @@ export const api = {
     if (!isTauri()) {
       return [
         {
-          id: 'llama-3.2-3b',
-          tier: 'Tier1_Lean',
-          tierName: 'Tier 1: Lean',
-          name: 'Llama-3.2-3B-Instruct',
-          filename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-          sizeGb: 2.2,
+          id: 'deepseek-r1-7b',
+          tier: 'Tier2_Standard',
+          tierName: 'Tier 2: Standard (12-24GB)',
+          name: 'DeepSeek-R1-Distill-Qwen-7B',
+          architecture: 'DeepSeek R1',
+          filename: 'DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
+          downloadUrl: 'https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
+          sizeGb: 4.68,
           quantization: 'Q4_K_M',
-          contextWindow: 4096,
-          gpuLayers: 28,
-          description: 'Ultra-low memory footprint for machines with < 10 GB available RAM. Fast latency.',
-          recommendedRam: '< 10 GB',
+          contextWindow: 8192,
+          gpuLayers: 33,
+          description: 'Elite chain-of-thought mathematical and academic synthesis.',
+          recommendedRam: '12 – 18 GB',
           isDownloaded: false,
           isActive: false,
         },
@@ -92,7 +94,9 @@ export const api = {
           tier: 'Tier2_Standard',
           tierName: 'Tier 2: Standard (Baseline)',
           name: 'Qwen2.5-7B-Instruct',
+          architecture: 'Qwen 2.5',
           filename: 'Qwen2.5-7B-Instruct-Q4_K_M.gguf',
+          downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf',
           sizeGb: 4.68,
           quantization: 'Q4_K_M',
           contextWindow: 8192,
@@ -103,11 +107,30 @@ export const api = {
           isActive: true,
         },
         {
+          id: 'llama-3.2-3b',
+          tier: 'Tier1_Lean',
+          tierName: 'Tier 1: Lean',
+          name: 'Llama-3.2-3B-Instruct',
+          architecture: 'Llama 3.2',
+          filename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+          downloadUrl: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+          sizeGb: 2.2,
+          quantization: 'Q4_K_M',
+          contextWindow: 4096,
+          gpuLayers: 28,
+          description: 'Ultra-low memory footprint for machines with < 10 GB available RAM. Fast latency.',
+          recommendedRam: '< 10 GB',
+          isDownloaded: false,
+          isActive: false,
+        },
+        {
           id: 'qwen-2.5-14b',
           tier: 'Tier3_MaxReasoning',
           tierName: 'Tier 3: Max Reasoning',
           name: 'Qwen2.5-14B-Instruct',
+          architecture: 'Qwen 2.5',
           filename: 'Qwen2.5-14B-Instruct-Q4_K_M.gguf',
+          downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/qwen2.5-14b-instruct-q4_k_m.gguf',
           sizeGb: 8.5,
           quantization: 'Q4_K_M',
           contextWindow: 8192,
@@ -127,7 +150,9 @@ export const api = {
         tier: m.tier,
         tierName: m.tier_name,
         name: m.name,
+        architecture: m.architecture || 'Open Architecture',
         filename: m.filename,
+        downloadUrl: m.download_url || '',
         sizeGb: m.size_gb,
         quantization: m.quantization,
         contextWindow: m.context_window,
@@ -136,11 +161,37 @@ export const api = {
         recommendedRam: m.recommended_ram,
         isDownloaded: m.is_downloaded,
         isActive: m.is_active,
+        downloadProgressPct: m.download_progress_pct,
+        isDownloading: m.is_downloading,
       }));
     } catch (err) {
       console.warn('Failed to list models via IPC:', err);
       return [];
     }
+  },
+
+  async downloadModel(modelId: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('download_model', { modelId });
+  },
+
+  async getModelDownloadProgress(): Promise<Record<string, any>> {
+    if (!isTauri()) return {};
+    try {
+      return await invoke<Record<string, any>>('get_model_download_progress');
+    } catch {
+      return {};
+    }
+  },
+
+  async cancelModelDownload(modelId: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('cancel_model_download', { modelId });
+  },
+
+  async deleteModel(modelId: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('delete_model', { modelId });
   },
 
   async checkInferenceRunners(): Promise<RunnerInfo[]> {
