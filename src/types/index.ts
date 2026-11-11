@@ -1,4 +1,4 @@
-// Type definitions for Local Wikipedia Research Studio
+// Type definitions for Alexandria (Own your intelligence)
 
 export type HardwareProfileTier = 'Tier1_Lean' | 'Tier2_Standard' | 'Tier3_MaxReasoning';
 

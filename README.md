@@ -1,8 +1,9 @@
-# Local Wikipedia Research Studio
+# Alexandria
 
-> **Zero-network, privacy-first desktop research studio engineered for local knowledge synthesis, evidence-grounded question answering, and exploratory note-taking.**
+> **Own your intelligence.**  
+> *Zero-network, privacy-first desktop research studio engineered for local knowledge synthesis, evidence-grounded question answering, and exploratory note-taking.*
 
-The Local Wikipedia Research Studio brings a NotebookLM-style synthesis workflow to local consumer hardware without sending telemetry, queries, or documents to remote cloud servers.
+**Alexandria** brings a NotebookLM-style synthesis workflow to local consumer hardware without sending telemetry, queries, or documents to remote cloud servers. All human knowledge (the full English Wikipedia corpus) and local quantized inference live directly on your machine.
 
 ---
 

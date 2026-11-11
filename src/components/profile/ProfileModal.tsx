@@ -341,7 +341,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     Zero-Network Local Airgap Enforced
                   </h4>
                   <p className="text-[11px] text-emerald-400/80 leading-relaxed">
-                    Research Studio runs 100% locally on your machine. Outbound telemetry, analytics, and remote model calls are permanently disabled. Content security policies strictly restrict IPC to <code>http://127.0.0.1</code> loopback.
+                    Alexandria runs 100% locally on your machine. Outbound telemetry, analytics, and remote model calls are permanently disabled. Content security policies strictly restrict IPC to <code>http://127.0.0.1</code> loopback.
                   </p>
                 </div>
               </div>
@@ -551,7 +551,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <span>Bring Your Own Inference Runner</span>
                 </div>
                 <p className="text-[11px] leading-relaxed">
-                  You can seamlessly use external local engines like <strong>Ollama</strong> (<code>ollama serve</code> on <code>:11434</code>) or <strong>LM Studio</strong> (Local Server on <code>:1234</code>). Research Studio will automatically route synthesis through their OpenAI-compatible endpoints with identical citation attribution.
+                  You can seamlessly use external local engines like <strong>Ollama</strong> (<code>ollama serve</code> on <code>:11434</code>) or <strong>LM Studio</strong> (Local Server on <code>:1234</code>). Alexandria will automatically route synthesis through their OpenAI-compatible endpoints with identical citation attribution.
                 </p>
               </div>
             </div>

@@ -1,14 +1,14 @@
 # GEMINI.md — Agent Directives & Operational Playbook
 
-> **Project:** Local Wikipedia Research Studio  
-> **Repository:** `/Users/alex/Desktop/Projects/Notebook`  
+> **Project:** Alexandria — Own your intelligence  
+> **Repository:** `https://github.com/Aanuszkiewicz/Alexandria.git` (`/Users/alex/Desktop/Projects/Notebook`)  
 > **Knowledge Base Root:** `knowledge_base/` (Obsidian Vault)
 
 ---
 
 ## 1. Prime Directive & System Mission
 
-You are developing the **Local Wikipedia Research Studio**, a zero-network, privacy-first desktop application engineered for local knowledge synthesis, evidence-grounded question answering, and exploratory note-taking. It runs entirely on local consumer hardware without sending telemetry, queries, or documents to remote servers.
+You are developing **Alexandria** (*"Own your intelligence"*), a zero-network, privacy-first desktop application engineered for local knowledge synthesis, evidence-grounded question answering, and exploratory note-taking. It runs entirely on local consumer hardware without sending telemetry, queries, or documents to remote servers.
 
 ### Hardware & Resource Boundaries
 - **Baseline Target:** Apple Silicon Mac (M5 baseline, 16 GB Unified Memory).

@@ -375,7 +375,7 @@ impl LlamaClient {
                 "Hello! I am your Local Wikipedia Research Assistant. I synthesize grounded answers with citations based on your indexed corpus (currently loaded with solid-state battery & materials science research).\n\nTry asking: *\"What are the primary dendrite mitigation techniques?\"* or *\"How do fast ion conductors work?\"*".to_string()
             ),
             "who are you" | "what are you" | "what is this" | "help" => Some(
-                "I am the Local Wikipedia Research Studio assistant. I run 100% locally on your hardware with zero telemetry. My answers are strictly grounded in your local Wikipedia index with interactive [1] citations linking directly to verified source passages.".to_string()
+                "I am the Alexandria research assistant. I run 100% locally on your hardware with zero telemetry. My answers are strictly grounded in your local Wikipedia index with interactive [1] citations linking directly to verified source passages.".to_string()
             ),
             _ => None,
         }

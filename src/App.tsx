@@ -373,9 +373,14 @@ export const App: React.FC = () => {
       {/* Top Application Header */}
       <header className="flex h-11 items-center justify-between border-b border-studio-border bg-studio-panel px-4 select-none">
         <div className="flex items-center gap-3">
-          <span className="text-xs font-bold tracking-wider text-white">
-            RESEARCH STUDIO
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-black tracking-widest text-white">
+              ALEXANDRIA
+            </span>
+            <span className="hidden md:inline text-[9px] uppercase font-semibold tracking-wider text-amber-400 border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 rounded">
+              Own your intelligence
+            </span>
+          </div>
           <span className="text-studio-muted">/</span>
           <span className="rounded bg-studio-card px-2.5 py-0.5 text-xs font-medium text-studio-text border border-studio-border">
             {activeDocTitle}

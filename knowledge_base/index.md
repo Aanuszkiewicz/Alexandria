@@ -1,10 +1,10 @@
 ---
 id: kb-index
-title: "Local Wikipedia Research Studio - Knowledge Base (MOC)"
-aliases: ["MOC", "Index", "Knowledge Base Home"]
-tags: [knowledge-base, moc, architecture, system-design]
+title: "Alexandria: Own Your Intelligence - Knowledge Base (MOC)"
+aliases: ["MOC", "Index", "Knowledge Base Home", "Alexandria Docs"]
+tags: [alexandria, knowledge-base, moc, architecture, system-design]
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-10
 status: stable
 prerequisites: []
 related_docs:
@@ -17,17 +17,20 @@ related_docs:
   - "[[cross-platform-matrix]]"
   - "[[open-empirical-verification-items]]"
   - "[[delivery-milestones]]"
+  - "[[security-and-airgap-hardening]]"
+  - "[[sqlite-app-state-schema]]"
 affected_components:
   - "Entire Workspace"
 summary: >-
-  Master Map of Content (MOC) and central entrypoint for the Local Wikipedia
-  Research Studio Obsidian Knowledge Base. Documents system pillars, subsystem
+  Master Map of Content (MOC) and central entrypoint for the Alexandria
+  ("Own your intelligence") Knowledge Base. Documents system pillars, subsystem
   links, and document hierarchy.
 ---
 
-# Local Wikipedia Research Studio: Knowledge Base MOC
+# Alexandria: Knowledge Base MOC
+> **Brand Directive:** Own your intelligence.
 
-Welcome to the central Knowledge Base for the **Local Wikipedia Research Studio**. 
+Welcome to the central Knowledge Base for **Alexandria** (zero-network, privacy-first local knowledge synthesis and research studio). 
 This knowledge base acts as the permanent single source of truth for all system architecture, mathematical formulations, hardware allocations, data schemas, retrieval mechanics, and UI specifications.
 
 > **Agent Directive:** Consult the documents linked below before creating or modifying any codebase modules. All design logic, algorithmic thresholds, and API contracts defined herein are authoritative. Never rewrite or re-research these specifications.
