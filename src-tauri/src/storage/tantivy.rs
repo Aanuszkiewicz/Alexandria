@@ -1,37 +1,396 @@
+use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
+use tantivy::collector::TopDocs;
+use tantivy::query::QueryParser;
+use tantivy::schema::*;
+use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TantivyHit {
     pub chunk_id: u64,
     pub bm25_score: f32,
+    pub article_id: u32,
     pub article_title: String,
     pub section_path: String,
+    pub stratum: u8,
+    pub text: String,
 }
 
+use super::WikiChunkRecord;
+
 pub struct TantivySearcher {
-    index_path: std::path::PathBuf,
+    index_path: PathBuf,
+    index: Index,
+    reader: IndexReader,
+    chunk_id_field: Field,
+    article_id_field: Field,
+    article_title_field: Field,
+    section_path_field: Field,
+    chunk_text_field: Field,
+    stratum_field: Field,
 }
 
 impl TantivySearcher {
-    pub fn new(index_path: std::path::PathBuf) -> Self {
-        Self { index_path }
+    /// Build the standard Tantivy schema for WikiChunkRecord per [[tantivy-bm25-lexical-index]]:
+    /// - chunk_id: u64 (INDEXED | STORED | FAST)
+    /// - article_id: u64 (INDEXED | STORED | FAST)
+    /// - article_title: text (TEXT | STORED) - Query Boost: 3.0x
+    /// - section_path: text (TEXT | STORED) - Query Boost: 1.5x
+    /// - chunk_text: text (TEXT | STORED) - Query Boost: 1.0x
+    /// - stratum: u64 (INDEXED | STORED | FAST)
+    pub fn build_schema() -> Schema {
+        let mut builder = Schema::builder();
+        builder.add_u64_field("chunk_id", INDEXED | STORED | FAST);
+        builder.add_u64_field("article_id", INDEXED | STORED | FAST);
+        builder.add_text_field("article_title", TEXT | STORED);
+        builder.add_text_field("section_path", TEXT | STORED);
+        builder.add_text_field("chunk_text", TEXT | STORED);
+        builder.add_u64_field("stratum", INDEXED | STORED | FAST);
+        builder.build()
     }
 
-    pub fn search_bm25(&self, _query: &str, _top_k: usize) -> Result<Vec<TantivyHit>, String> {
-        // BM25 field boosted search (title: 3.0, section: 1.5, text: 1.0)
-        Ok(vec![
-            TantivyHit {
-                chunk_id: 8849201,
-                bm25_score: 14.52,
+    /// Open an existing Tantivy index or create a new one at `index_path`.
+    pub fn open_or_create<P: AsRef<Path>>(index_path: P) -> Result<Self, String> {
+        let path = index_path.as_ref().to_path_buf();
+        std::fs::create_dir_all(&path).map_err(|e| format!("Failed to create tantivy dir: {}", e))?;
+
+        let schema = Self::build_schema();
+        let index = if Index::open_in_dir(&path).is_ok() {
+            Index::open_in_dir(&path).map_err(|e| format!("Failed opening tantivy index: {}", e))?
+        } else {
+            Index::create_in_dir(&path, schema.clone())
+                .map_err(|e| format!("Failed creating tantivy index: {}", e))?
+        };
+
+        let current_schema = index.schema();
+        let chunk_id_field = current_schema
+            .get_field("chunk_id")
+            .map_err(|_| "Missing chunk_id in tantivy schema".to_string())?;
+        let article_id_field = current_schema
+            .get_field("article_id")
+            .map_err(|_| "Missing article_id in tantivy schema".to_string())?;
+        let article_title_field = current_schema
+            .get_field("article_title")
+            .map_err(|_| "Missing article_title in tantivy schema".to_string())?;
+        let section_path_field = current_schema
+            .get_field("section_path")
+            .map_err(|_| "Missing section_path in tantivy schema".to_string())?;
+        let chunk_text_field = current_schema
+            .get_field("chunk_text")
+            .map_err(|_| "Missing chunk_text in tantivy schema".to_string())?;
+        let stratum_field = current_schema
+            .get_field("stratum")
+            .map_err(|_| "Missing stratum in tantivy schema".to_string())?;
+
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::OnCommitWithDelay)
+            .try_into()
+            .map_err(|e| format!("Failed creating tantivy reader: {}", e))?;
+
+        Ok(Self {
+            index_path: path,
+            index,
+            reader,
+            chunk_id_field,
+            article_id_field,
+            article_title_field,
+            section_path_field,
+            chunk_text_field,
+            stratum_field,
+        })
+    }
+
+    pub fn new(index_path: PathBuf) -> Self {
+        Self::open_or_create(&index_path).unwrap_or_else(|err| {
+            panic!("Failed initializing TantivySearcher at {:?}: {}", index_path, err);
+        })
+    }
+
+    /// Index a batch of WikiChunkRecords and commit.
+    pub fn index_chunks(&self, chunks: &[WikiChunkRecord]) -> Result<usize, String> {
+        if chunks.is_empty() {
+            return Ok(0);
+        }
+
+        // 50 MB memory budget for the index writer
+        let mut writer = self
+            .index
+            .writer(50_000_000)
+            .map_err(|e| format!("Failed acquiring index writer: {}", e))?;
+
+        for chunk in chunks {
+            let mut doc = TantivyDocument::default();
+            doc.add_u64(self.chunk_id_field, chunk.chunk_id);
+            doc.add_u64(self.article_id_field, chunk.article_id as u64);
+            doc.add_text(self.article_title_field, &chunk.article_title);
+            doc.add_text(self.section_path_field, &chunk.section_path);
+            doc.add_text(self.chunk_text_field, &chunk.text);
+            doc.add_u64(self.stratum_field, chunk.stratum as u64);
+
+            writer.add_document(doc).map_err(|e| format!("Error adding document: {}", e))?;
+        }
+
+        writer.commit().map_err(|e| format!("Failed committing tantivy writer: {}", e))?;
+        self.reader.reload().map_err(|e| format!("Failed reloading reader: {}", e))?;
+
+        Ok(chunks.len())
+    }
+
+    /// BM25 field boosted search:
+    /// - article_title: 3.0x
+    /// - section_path: 1.5x
+    /// - chunk_text: 1.0x
+    pub fn search_bm25(&self, query_str: &str, top_k: usize) -> Result<Vec<TantivyHit>, String> {
+        let trimmed = query_str.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let searcher = self.reader.searcher();
+        let mut query_parser = QueryParser::for_index(
+            &self.index,
+            vec![
+                self.article_title_field,
+                self.section_path_field,
+                self.chunk_text_field,
+            ],
+        );
+
+        // Authoritative boosting weights per [[tantivy-bm25-lexical-index]]
+        query_parser.set_field_boost(self.article_title_field, 3.0);
+        query_parser.set_field_boost(self.section_path_field, 1.5);
+        query_parser.set_field_boost(self.chunk_text_field, 1.0);
+
+        let query = match query_parser.parse_query(trimmed) {
+            Ok(q) => q,
+            Err(_) => {
+                // If query has syntax errors (e.g. unescaped punctuation), sanitize and retry
+                let sanitized: String = trimmed
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+                    .collect();
+                query_parser
+                    .parse_query(sanitized.trim())
+                    .map_err(|e| format!("Query parse error: {}", e))?
+            }
+        };
+
+        let top_docs = searcher
+            .search(&query, &TopDocs::with_limit(top_k.max(1)))
+            .map_err(|e| format!("Tantivy search error: {}", e))?;
+
+        let mut hits = Vec::with_capacity(top_docs.len());
+        for (score, doc_address) in top_docs {
+            let doc: TantivyDocument = searcher
+                .doc(doc_address)
+                .map_err(|e| format!("Error retrieving document: {}", e))?;
+
+            let chunk_id = doc
+                .get_first(self.chunk_id_field)
+                .and_then(|v| match v {
+                    OwnedValue::U64(n) => Some(*n),
+                    _ => None,
+                })
+                .unwrap_or(0);
+
+            let article_id = doc
+                .get_first(self.article_id_field)
+                .and_then(|v| match v {
+                    OwnedValue::U64(n) => Some(*n as u32),
+                    _ => None,
+                })
+                .unwrap_or(0);
+
+            let article_title = doc
+                .get_first(self.article_title_field)
+                .and_then(|v| match v {
+                    OwnedValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+
+            let section_path = doc
+                .get_first(self.section_path_field)
+                .and_then(|v| match v {
+                    OwnedValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+
+            let text = doc
+                .get_first(self.chunk_text_field)
+                .and_then(|v| match v {
+                    OwnedValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+
+            let stratum = doc
+                .get_first(self.stratum_field)
+                .and_then(|v| match v {
+                    OwnedValue::U64(n) => Some(*n as u8),
+                    _ => None,
+                })
+                .unwrap_or(0);
+
+            hits.push(TantivyHit {
+                chunk_id,
+                bm25_score: score,
+                article_id,
+                article_title,
+                section_path,
+                stratum,
+                text,
+            });
+        }
+
+        Ok(hits)
+    }
+
+    /// Retrieve a single chunk record by primary chunk_id key.
+    pub fn get_chunk_by_id(&self, target_chunk_id: u64) -> Result<Option<TantivyHit>, String> {
+        let searcher = self.reader.searcher();
+        let term = tantivy::Term::from_field_u64(self.chunk_id_field, target_chunk_id);
+        let term_query = tantivy::query::TermQuery::new(term, tantivy::schema::IndexRecordOption::Basic);
+
+        let top_docs = searcher
+            .search(&term_query, &TopDocs::with_limit(1))
+            .map_err(|e| format!("Tantivy lookup error: {}", e))?;
+
+        if let Some((score, doc_address)) = top_docs.first() {
+            let doc: TantivyDocument = searcher
+                .doc(*doc_address)
+                .map_err(|e| format!("Error retrieving document: {}", e))?;
+
+            let chunk_id = doc
+                .get_first(self.chunk_id_field)
+                .and_then(|v| match v {
+                    OwnedValue::U64(n) => Some(*n),
+                    _ => None,
+                })
+                .unwrap_or(target_chunk_id);
+
+            let article_id = doc
+                .get_first(self.article_id_field)
+                .and_then(|v| match v {
+                    OwnedValue::U64(n) => Some(*n as u32),
+                    _ => None,
+                })
+                .unwrap_or(0);
+
+            let article_title = doc
+                .get_first(self.article_title_field)
+                .and_then(|v| match v {
+                    OwnedValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+
+            let section_path = doc
+                .get_first(self.section_path_field)
+                .and_then(|v| match v {
+                    OwnedValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+
+            let text = doc
+                .get_first(self.chunk_text_field)
+                .and_then(|v| match v {
+                    OwnedValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+
+            let stratum = doc
+                .get_first(self.stratum_field)
+                .and_then(|v| match v {
+                    OwnedValue::U64(n) => Some(*n as u8),
+                    _ => None,
+                })
+                .unwrap_or(0);
+
+            return Ok(Some(TantivyHit {
+                chunk_id,
+                bm25_score: *score,
+                article_id,
+                article_title,
+                section_path,
+                stratum,
+                text,
+            }));
+        }
+
+        Ok(None)
+    }
+
+    pub fn index_path(&self) -> &Path {
+        &self.index_path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn sample_chunks() -> Vec<WikiChunkRecord> {
+        vec![
+            WikiChunkRecord {
+                chunk_id: 1000001,
+                article_id: 28491,
                 article_title: "Fast ion conductor".to_string(),
                 section_path: "Applications > Solid electrolytes".to_string(),
+                stratum: 0,
+                text: "Solid ion conductors allow the rapid migration of ions through a rigid crystal lattice. In solid-state battery applications, these materials substitute flammable liquid organic electrolytes.".to_string(),
+                vector: vec![0.1; 256],
             },
-            TantivyHit {
-                chunk_id: 4920194,
-                bm25_score: 12.18,
+            WikiChunkRecord {
+                chunk_id: 1000002,
+                article_id: 19482,
                 article_title: "Solid-state battery".to_string(),
                 section_path: "Failure mechanisms > Dendrite growth".to_string(),
-            }
-        ])
+                stratum: 0,
+                text: "Dendrite penetration across ceramic separators remains the principal failure mechanism during high-rate charging. Localized current constriction induces short circuits.".to_string(),
+                vector: vec![0.2; 256],
+            },
+            WikiChunkRecord {
+                chunk_id: 1000003,
+                article_id: 48291,
+                article_title: "James Webb Space Telescope".to_string(),
+                section_path: "Instruments > NIRCam".to_string(),
+                stratum: 0,
+                text: "The Near-Infrared Camera (NIRCam) is an infrared imager with spectral coverage from 0.6 µm to 5 µm. NIRCam also serves as the observatory wavefront sensor.".to_string(),
+                vector: vec![0.3; 256],
+            },
+        ]
+    }
+
+    #[test]
+    fn test_tantivy_index_and_search() {
+        let dir = tempdir().unwrap();
+        let searcher = TantivySearcher::open_or_create(dir.path()).unwrap();
+        let chunks = sample_chunks();
+
+        let count = searcher.index_chunks(&chunks).unwrap();
+        assert_eq!(count, 3);
+
+        // 1. Keyword search targeting specific section
+        let hits = searcher.search_bm25("NIRCam wavefront", 5).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].chunk_id, 1000003);
+        assert_eq!(hits[0].article_title, "James Webb Space Telescope");
+
+        // 2. Verify Title Boost: searching "Solid-state battery" should rank article with title boost 3.0x first
+        let hits_title = searcher.search_bm25("Solid-state battery", 5).unwrap();
+        assert_eq!(hits_title[0].chunk_id, 1000002);
+        assert_eq!(hits_title[0].article_title, "Solid-state battery");
+
+        // 3. Lookup by chunk_id
+        let single_chunk = searcher.get_chunk_by_id(1000001).unwrap();
+        assert!(single_chunk.is_some());
+        let chunk = single_chunk.unwrap();
+        assert_eq!(chunk.article_title, "Fast ion conductor");
     }
 }

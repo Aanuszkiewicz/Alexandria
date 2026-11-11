@@ -4,32 +4,44 @@ title: "Tri-Pane NotebookLM-Style User Interface Specification"
 aliases: ["Tri-Pane UI", "Notebook UI", "Frontend Specification"]
 tags: [frontend, react, tailwind, ui, notebooklm]
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-08
 status: stable
 prerequisites:
   - "[[system-overview]]"
 related_docs:
   - "[[tiptap-editor-and-citation-chips]]"
   - "[[grounded-prompt-specification]]"
+  - "[[hardware-profiling-and-memory-matrix]]"
 affected_components:
   - "src/components/"
+  - "src/components/profile/ProfileModal.tsx"
   - "src/App.tsx"
 summary: >-
   Visual layout and functional specifications for the 3-panel NotebookLM-inspired
-  desktop interface: Sources Drawer, Canvas Editor, and Research Chat.
+  desktop interface: Sources Drawer, Canvas Editor, Research Chat, and top-right Profile & Diagnostics modal.
 ---
 
 # Tri-Pane NotebookLM-Style UI
 
 The desktop UI provides a clean, distraction-free environment for exploratory synthesis. Built with **React 19**, **TipTap**, and **Tailwind CSS**, non-technical users never see terminal output, raw JSON, or model configuration flags.
 
+## Top Application Header & Profile
+- **Active Document Title:** Shows whether the current view is the primary notebook or a custom project note.
+- **Zero-Network Local Airgap Badge:** Verified indicator with `ShieldCheck` icon.
+- **Profile / Hardware Pill & Avatar (Top Right):**
+  - Displays active model (e.g. `Profile: Qwen2.5-7B-Instruct (Metal)`).
+  - Clicking either the pill or the user avatar opens the **System & Model Profile Dialog** (`ProfileModal.tsx`), giving instant access to:
+    1. **Hardware Discovery:** Host chip, cores, unified memory, live available RAM, and visual memory partition budget breakdown.
+    2. **Model Selection:** Operating Profile Matrix (Tier 1 Lean, Tier 2 Standard, Tier 3 Max Reasoning), local model GGUF weights library, and runtime generation controls (Context window, temperature, GPU layers).
+    3. **Inference Runners:** Live auto-discovery and latency checks for `llama-server:8080`, `Ollama:11434`, and `LM Studio:1234`.
+
 ## Layout Wireframe
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Research Studio  ─  [Notebook: Solid-State Battery Chemistry]                     [Profile: Standard] │
+│  RESEARCH STUDIO  ─  [Notebook: Solid-State Battery Chemistry]         [⚡ Airgap]  [Profile: Qwen2.5] 👤│
 ├───────────────────────┬───────────────────────────────────────────────┬────────────────────────────────┤
-│ PANEL 1: SOURCES      │ PANEL 2: NOTEBOOK CANVAS                      │ PANEL 3: RESEARCH CHAT         │
+│ SOURCES & SCOPE       │ NOTEBOOK CANVAS                               │ RESEARCH CHAT                  │
 │                       │                                               │                                │
 │ 📚 Corpus Grounding   │ # Comparative Electrolyte Breakdown           │ 💬 Assistant                   │
 │  [x] Global Wiki (12M)│                                               │                                │
@@ -41,9 +53,9 @@ The desktop UI provides a clean, distraction-free environment for exploratory sy
 │                       │ separators remains the principal failure      │ primarily mitigated using:     │
 │ 📎 Project Notes      │ mechanism during high-rate charging [2].      │ 1. Interlayer lithium alloys   │
 │  • Dendrites.md       │                                               │    (e.g., Li-In) [1].          │
-│  • Ionic_calc.md      │ [ + Extract Citation ]  [ ⚡ Synthesize ]     │ 2. Hot isostatic pressing [2]. │
+│  • Ionic_calc.md      │ [ Extract Citation ]  [ Synthesize ]          │ 2. Hot isostatic pressing [2]. │
 │                       │                                               │                                │
-│ ＋ Add Custom PDF/Doc │                                               │ Sources Used:                  │
+│ ＋ Add Custom PDF/Doc │ [ Preview ] [ TipTap ] [ Markdown ]           │ Sources Used:                  │
 │   (Drag & Drop)       │                                               │ • [1] Fast ion conductor § 4   │
 │                       │                                               │ • [2] Solid-state battery § 2  │
 │                       │                                               │                                │

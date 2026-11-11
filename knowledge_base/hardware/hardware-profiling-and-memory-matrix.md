@@ -4,15 +4,18 @@ title: "Hardware Detection Mechanics & Runtime Operating Profile Matrix"
 aliases: ["Hardware Profiling", "Operating Profiles", "Memory Matrix"]
 tags: [hardware, memory, profiles, os, sysctl, dxgi, metal, cuda]
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-08
 status: stable
 prerequisites:
   - "[[system-overview]]"
 related_docs:
   - "[[apple-silicon-memory-budget]]"
   - "[[llama-server-supervisor]]"
+  - "[[tri-pane-notebooklm-ui]]"
 affected_components:
   - "src-tauri/src/profiler/mod.rs"
+  - "src-tauri/src/lib.rs"
+  - "src/components/profile/ProfileModal.tsx"
 summary: >-
   OS-level hardware probing mechanics across macOS, Windows, and Linux, paired
   with the three-tier operating profile matrix dictating model weights and context sizes.
@@ -20,7 +23,13 @@ summary: >-
 
 # Hardware Detection & Operating Profile Matrix
 
-Upon startup, the native Rust core probes host hardware capabilities before initializing models, allocating memory buffers, or spawning the `llama-server` sidecar.
+Upon startup and on-demand via the **Profile** modal in the top right, the native Rust core probes host hardware capabilities before initializing models, allocating memory buffers, or spawning the `llama-server` sidecar.
+
+## Interactive Profile & Model Selection UI
+The UI is accessible by clicking the **Profile** pill or avatar button in the top right header:
+1. **Hardware Discovery Tab:** Shows real-time host CPU chip name, core count, total & available unified RAM, and a partitioned visual budget bar verifying the $\le 11.0\text{ GB}$ ceiling limit per [[apple-silicon-memory-budget]].
+2. **Model Selection Tab:** Presents the 3 Operating Profile Tiers (Tier 1 Lean, Tier 2 Standard, Tier 3 Max Reasoning), displaying local GGUF weights status, context window selection (2k, 4k, 8k tokens), and sampling temperature controls.
+3. **Inference Runners Tab:** Probes loopback ports (8080 for `llama-server`, 11434 for `Ollama`, 1234 for `LM Studio`) with live latency and online status checks.
 
 ## OS-Specific Detection Mechanics
 

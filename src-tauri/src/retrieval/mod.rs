@@ -1,46 +1,137 @@
 pub mod rrf;
 pub mod rerank;
 
+use std::collections::HashMap;
 use crate::GroundedChunkResult;
+use crate::storage::lance::LanceStorage;
+use crate::storage::tantivy::{TantivyHit, TantivySearcher};
+use rerank::FlashRankReranker;
 
 pub async fn execute_hybrid_search(
-    _query: &str,
+    query: &str,
     top_k: usize,
-    _pinned_articles: &[String],
+    pinned_articles: &[String],
 ) -> Result<Vec<GroundedChunkResult>, String> {
-    // 1. LanceDB Dense search (Top 30)
-    let dense_candidates = vec![(8849201, 1), (4920194, 2)];
-    
-    // 2. Tantivy Lexical search (Top 30)
-    let lexical_candidates = vec![(8849201, 1), (4920194, 2)];
+    let data_dir = crate::storage::resolve_data_dir();
+    let tantivy_path = data_dir.join("tantivy_index");
+    let lance_path = data_dir.join("corpus.lance");
+
+    // 1. Lexical BM25 search via Tantivy (Top 30 candidates)
+    let lexical_hits = if tantivy_path.exists() {
+        if let Ok(searcher) = TantivySearcher::open_or_create(&tantivy_path) {
+            searcher.search_bm25(query, 30).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let lexical_ranks: Vec<(u64, usize)> = lexical_hits
+        .iter()
+        .enumerate()
+        .map(|(idx, hit)| (hit.chunk_id, idx + 1))
+        .collect();
+
+    // Map chunk_id to TantivyHit for rapid content retrieval
+    let mut hit_map: HashMap<u64, TantivyHit> = lexical_hits
+        .into_iter()
+        .map(|hit| (hit.chunk_id, hit))
+        .collect();
+
+    // 2. Dense vector search via LanceDB (Top 30 candidates)
+    // Generates 256-dim Matryoshka query vector
+    let query_vector = rerank::generate_query_embedding(query);
+    let dense_hits = if lance_path.exists() {
+        let storage = LanceStorage::new(lance_path.clone());
+        storage.search_knn(&query_vector, 30).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let dense_ranks: Vec<(u64, usize)> = dense_hits
+        .iter()
+        .enumerate()
+        .map(|(idx, &(chunk_id, _))| (chunk_id, idx + 1))
+        .collect();
 
     // 3. Reciprocal Rank Fusion (k_rrf = 60)
-    let _fused = rrf::calculate_rrf(&dense_candidates, &lexical_candidates);
+    let mut fused = rrf::calculate_rrf(&dense_ranks, &lexical_ranks);
+
+    // Hydrate any chunks present in LanceDB that were not in Tantivy top hits
+    let missing_chunk_ids: Vec<u64> = fused
+        .iter()
+        .filter(|c| !hit_map.contains_key(&c.chunk_id))
+        .map(|c| c.chunk_id)
+        .collect();
+
+    if !missing_chunk_ids.is_empty() && lance_path.exists() {
+        let storage = LanceStorage::new(lance_path.clone());
+        if let Ok(lance_chunks) = storage.get_chunks_by_ids(&missing_chunk_ids).await {
+            for c in lance_chunks {
+                hit_map.insert(
+                    c.chunk_id,
+                    TantivyHit {
+                        chunk_id: c.chunk_id,
+                        bm25_score: 0.0,
+                        article_id: c.article_id,
+                        article_title: c.article_title,
+                        section_path: c.section_path,
+                        stratum: c.stratum,
+                        text: c.text,
+                    },
+                );
+            }
+        }
+    }
 
     // Apply pinned article bias boost if matched
-    // (Pinned articles inject an artificial boost during candidate scoring)
-
-    // 4. FlashRank Cross-Encoder rerank down to Top 5
-    let top_candidates: Vec<GroundedChunkResult> = vec![
-        GroundedChunkResult {
-            chunk_id: 8849201,
-            article_id: 28491,
-            article_title: "Fast ion conductor".to_string(),
-            section_path: "Applications > Solid electrolytes".to_string(),
-            stratum: 0,
-            text: "Solid ion conductors, often referred to as fast ion conductors or superionic conductors, allow the rapid migration of ions through a rigid crystal lattice. In solid-state battery applications, these materials substitute flammable liquid organic electrolytes to enhance electrochemical stability and energy density.".to_string(),
-            rrf_score: 0.0321,
-        },
-        GroundedChunkResult {
-            chunk_id: 4920194,
-            article_id: 19482,
-            article_title: "Solid-state battery".to_string(),
-            section_path: "Failure mechanisms > Dendrite growth".to_string(),
-            stratum: 0,
-            text: "Dendrite penetration across ceramic separators remains the principal failure mechanism during high-rate charging. Localized current constriction at grain boundaries induces non-uniform lithium dissolution and short-circuits.".to_string(),
-            rrf_score: 0.0298,
+    if !pinned_articles.is_empty() {
+        for candidate in &mut fused {
+            if let Some(hit) = hit_map.get(&candidate.chunk_id) {
+                if pinned_articles.iter().any(|p| p.eq_ignore_ascii_case(&hit.article_title)) {
+                    // Pinned boost (+0.05) per [[dual-path-hybrid-search]]
+                    candidate.rrf_score += 0.05;
+                }
+            }
         }
-    ];
+        fused.sort_by(|a, b| b.rrf_score.partial_cmp(&a.rrf_score).unwrap_or(std::cmp::Ordering::Equal));
+    }
 
-    Ok(top_candidates.into_iter().take(top_k.max(1)).collect())
+    // Convert top RRF candidates to GroundedChunkResults (up to Top 40)
+    let candidates: Vec<GroundedChunkResult> = fused
+        .into_iter()
+        .take(40)
+        .filter_map(|candidate| {
+            hit_map.remove(&candidate.chunk_id).map(|hit| GroundedChunkResult {
+                chunk_id: hit.chunk_id,
+                article_id: hit.article_id,
+                article_title: hit.article_title,
+                section_path: hit.section_path,
+                stratum: hit.stratum,
+                text: hit.text,
+                rrf_score: candidate.rrf_score,
+            })
+        })
+        .collect();
+
+    // 4. FlashRank Cross-Encoder reranking down to top_k (typically Top 5)
+    let reranker = FlashRankReranker::default_cpu();
+    let reranked = reranker.rerank(query, candidates, top_k);
+
+    Ok(reranked.into_iter().take(top_k.max(1)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_hybrid_search_execution() {
+        let results = execute_hybrid_search("battery", 3, &[]).await;
+        assert!(results.is_ok());
+        let hits = results.unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits.iter().any(|h| h.article_title.to_lowercase().contains("battery") || h.text.to_lowercase().contains("battery")));
+    }
 }

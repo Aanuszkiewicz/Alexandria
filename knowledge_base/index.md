@@ -38,6 +38,7 @@ This knowledge base acts as the permanent single source of truth for all system 
 
 ### 1. High-Level Architecture & Core Principles
 * [[system-overview]] — Architectural decoupling, Tauri v2 desktop runtime, Rust engine, and sidecar model.
+* [[security-and-airgap-hardening]] — Zero-network airgap verification, proxy isolation, CSP, and threat model.
 * [[open-empirical-verification-items]] — The 4 critical empirical test items (Tantivy RSS, DirectML throughput, Matryoshka recall, KV-cache fragmentation).
 * [[delivery-milestones]] — Phased implementation roadmap (Stages 1 through 3).
 
@@ -45,6 +46,7 @@ This knowledge base acts as the permanent single source of truth for all system 
 * [[stratified-corpus-storage]] — Stratum A (550k deep articles) vs Stratum B (6.25M lead chunks), chunking specifications, and storage budgets.
 * [[lancedb-and-arrow-schema]] — Apache Arrow / LanceDB columnar layout, SQ8 quantization, and IVF-PQ indexing.
 * [[tantivy-bm25-lexical-index]] — Tantivy full-text inverted index, field boosting rules, and memory footprint.
+* [[sqlite-app-state-schema]] — SQLite database schema (`app_state.sqlite`), notebook persistence, pinned sources, and user notes.
 
 ### 3. Retrieval, Fusion & Grounded Synthesis
 * [[dual-path-hybrid-search]] — Dual-path execution pipeline: Dense ONNX embedding path and Lexical Tantivy path.

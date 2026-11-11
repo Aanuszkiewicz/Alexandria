@@ -4,7 +4,7 @@ title: "LLM Sidecar Supervisor & Process Watchdog"
 aliases: ["Sidecar Supervisor", "llama-server", "Process Supervisor"]
 tags: [sidecar, llama-cpp, supervisor, rust, tauri]
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-08
 status: stable
 prerequisites:
   - "[[system-overview]]"
@@ -14,14 +14,33 @@ related_docs:
   - "[[cross-platform-matrix]]"
 affected_components:
   - "src-tauri/src/sidecar.rs"
+  - "src-tauri/src/generation/mod.rs"
 summary: >-
   Implementation contract and lifecycle specification for LlamaServerSupervisor,
-  managing the llama-server child process, port assignment, health checking, and crash recovery.
+  managing the llama-server child process, port assignment, health checking, multi-runner auto-discovery, and crash recovery.
 ---
 
 # LLM Sidecar Supervisor & Process Watchdog
 
-The application isolates the large-language model inference engine into an external child process (`llama-server` compiled from `llama.cpp`). This sandboxes native C/C++ SIMD/Metal/Vulkan execution away from the Tauri desktop shell.
+The application isolates large-language model neural inference into an external process (`llama-server` compiled from `llama.cpp` with Apple Silicon Metal acceleration). This sandboxes native C/C++ SIMD/Metal execution away from the Tauri desktop shell.
+
+## Supervised Architecture & Auto-Discovery
+
+1. **Auto-Discovery Multi-Runner Strategy:**
+   Before launching a child process, the supervisor probes standard loopback ports for an existing active neural inference runner:
+   - Port `8080`: `llama-server` native instance
+   - Port `11434`: `Ollama` local service
+   - Port `1234`: `LM Studio` local service
+   If any local runner is healthy, requests are automatically routed via standard `/v1/chat/completions`.
+
+2. **Automated Metal Sidecar Launch:**
+   If no existing runner is active, the supervisor locates:
+   - Binary: `data/bin/llama-server` (or Tauri externalBin `src-tauri/binaries/llama-server-aarch64-apple-darwin`)
+   - Weights: `data/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf` (~4.68 GB, Q4_K_M quantization)
+   And automatically spawns the process on `127.0.0.1:8080` with `-ngl 99` (all layers offloaded to Apple Silicon Metal) and context size `4096`.
+
+3. **Safe Teardown & Lifecycle:**
+   Processes are spawned with `kill_on_drop(true)` and an explicit `shutdown()` method to guarantee no orphan background processes when the user exits the application.
 
 ## Rust Supervisor Implementation Contract
 

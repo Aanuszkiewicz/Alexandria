@@ -40,6 +40,13 @@ The editor canvas uses the **TipTap** (ProseMirror-based) headless rich text fra
 - **Autocomplete Mechanism:** Typing `[[` triggers an asynchronous popup querying Tantivy for matching Wikipedia article titles in real time.
 - **Click Behavior:** Navigates to or pins the corresponding Wikipedia entry in the Sources Drawer.
 
+## Tri-Mode Canvas Architecture
+
+The canvas supports three synchronized views:
+1. **Preview:** Read-only rendered view highlighting interactive `[1]` citation chips and `[[WikiLinks]]`. Double-clicking anywhere on the preview canvas or clicking the edit quick-actions automatically switches to an editor.
+2. **TipTap (Rich WYSIWYG):** Visual editor using ProseMirror nodes, bidirectional HTML/Markdown synchronization, and formatted text editing.
+3. **Markdown:** Direct access to raw Markdown source code with instant bidirectional state synchronization.
+
 ## Export & Portability
 
 - The canvas natively serializes to standard GitHub Flavored Markdown (GFM).

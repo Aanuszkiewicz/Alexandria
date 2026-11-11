@@ -6,11 +6,38 @@ export interface HardwareProfile {
   tier: HardwareProfileTier;
   availableRamGb: number;
   totalRamGb: number;
-  accelerator: 'Metal' | 'DirectML' | 'CUDA' | 'Vulkan' | 'CPU';
+  cpuCores: number;
+  accelerator: 'Metal' | 'DirectML' | 'CUDA' | 'Vulkan' | 'CPU' | string;
+  chipName: string;
   generatorModel: string;
   quantization: string;
   contextWindow: number;
+  gpuLayers: number;
   rerankerEngine: string;
+}
+
+export interface ModelTierOption {
+  id: string;
+  tier: HardwareProfileTier;
+  tierName: string;
+  name: string;
+  filename: string;
+  sizeGb: number;
+  quantization: string;
+  contextWindow: number;
+  gpuLayers: number;
+  description: string;
+  recommendedRam: string;
+  isDownloaded: boolean;
+  isActive: boolean;
+}
+
+export interface RunnerInfo {
+  name: string;
+  port: number;
+  isOnline: boolean;
+  latencyMs?: number;
+  activeModel?: string;
 }
 
 export interface CitationEvidence {
@@ -34,6 +61,7 @@ export interface ProjectNote {
   id: string;
   title: string;
   filename: string;
+  content?: string;
   updatedAt: string;
 }
 

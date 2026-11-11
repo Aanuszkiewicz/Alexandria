@@ -22,6 +22,12 @@ reqwest = { version = "0.12", features = ["json"] }
 thiserror = "1.0"
 anyhow = "1.0"
 log = "0.4"
+tantivy = "0.22"
+lancedb = "0.41.0"
+arrow-array = "58.4"
+arrow-schema = "58.4"
+futures = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 # Platform detection
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -36,3 +42,6 @@ windows = { version = "0.58", features = [
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[dev-dependencies]
+tempfile = "3.10"

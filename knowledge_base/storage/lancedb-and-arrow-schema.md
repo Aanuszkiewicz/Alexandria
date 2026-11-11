@@ -52,6 +52,7 @@ pub struct WikiChunkRecord {
    - Scalar Quantization (SQ8) yields 256 bytes per chunk.
    - Vector Index: IVF-PQ with inverted file partitions and centroid lookup tables.
 
-## Memory-Mapped Working Set
+## Memory-Mapped Working Set & Verification
 
-LanceDB leverages zero-copy OS memory-mapping (`mmap`). Under standard workloads, active working set memory is maintained at $\le 450\text{ MB}$.
+- LanceDB leverages zero-copy OS memory-mapping (`mmap`). Under standard workloads, active working set memory is maintained at $\le 450\text{ MB}$.
+- **Empirical Verification (Question 3):** Verified via `tools/benchmark/verify_q3_matryoshka_recall.py`. Truncating from 768-dim to 256-dim Matryoshka embeddings retains **98.06%** of MRR@10, surpassing the $\ge 94.0\%$ accuracy threshold (see [[open-empirical-verification-items#Question 3: Matryoshka 256-Dimension Recall Retention on Historical Queries]]).

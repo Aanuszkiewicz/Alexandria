@@ -41,7 +41,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
         <div className="flex items-center gap-2">
           <Bot className="h-4 w-4 text-blue-400" />
           <h2 className="text-xs font-bold uppercase tracking-wider text-studio-muted">
-            Panel 3: Research Chat
+            Research Chat
           </h2>
         </div>
         <span className="flex items-center gap-1 rounded bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-400">

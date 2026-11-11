@@ -1,21 +1,19 @@
 pub struct GroundedPromptBuilder;
 
 impl GroundedPromptBuilder {
-    pub const SYSTEM_INSTRUCTION: &'static str = r#"You are the grounded research engine within Research Studio. Your task is to synthesize 
-an accurate answer to the user's question using ONLY the numbered context passages provided below.
+    pub const SYSTEM_INSTRUCTION: &'static str = r#"You are the grounded research engine within Research Studio. Synthesize a comprehensive, clear, and informative answer to the user's question by drawing upon the provided context passages.
 
-Rules for generation:
-1. Every factual assertion, date, number, specification, or claim MUST be immediately followed 
-   by an exact citation marker matching the source index, e.g. [1] or [1][3].
-2. Do not generalize or introduce external knowledge that cannot be verified by the provided context.
-3. If the provided passages do not contain sufficient evidence to answer a question or sub-question, 
-   explicitly state: "The local Wikipedia index does not contain verified records for [specific detail]."
-4. Retain all technical distinctions, exact dates, and proper names exactly as stated in the sources."#;
+Grounding and citation directives:
+1. Every factual assertion, technical detail, mechanism, or claim MUST be immediately followed by an exact citation marker matching the source index, e.g. [1] or [1][2].
+2. Synthesize all relevant information from the provided context passages to answer the user thoroughly.
+3. If the provided context passages do not contain information related to the question at all, state: "The local Wikipedia index does not contain verified records for [topic]."
+4. Retain all technical distinctions, exact chemical formulas, material names, and specifications as stated in the sources."#;
 
-    pub fn build(
+    /// Build structured chat messages for ChatML / OpenAI-compatible /v1/chat/completions API.
+    pub fn build_chat_messages(
         user_question: &str,
         passages: &[(usize, &str, &str, &str)], // (index, title, section, text)
-    ) -> String {
+    ) -> (String, String) {
         let mut context_block = String::new();
         for (idx, title, section, text) in passages {
             context_block.push_str(&format!(
@@ -24,11 +22,21 @@ Rules for generation:
             ));
         }
 
-        format!(
-            "{}\n\nContext Passages:\n{}User Question: {}\n",
-            Self::SYSTEM_INSTRUCTION,
-            context_block,
+        let user_content = format!(
+            "Context Passages:\n{}\nUser Question: {}",
+            context_block.trim(),
             user_question
-        )
+        );
+
+        (Self::SYSTEM_INSTRUCTION.to_string(), user_content)
+    }
+
+    /// Single concatenated prompt format for legacy text completion endpoints.
+    pub fn build(
+        user_question: &str,
+        passages: &[(usize, &str, &str, &str)],
+    ) -> String {
+        let (system, user) = Self::build_chat_messages(user_question, passages);
+        format!("{}\n\n{}\nAssistant: ", system, user)
     }
 }

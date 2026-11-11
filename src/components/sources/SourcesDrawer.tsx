@@ -5,10 +5,14 @@ import {
   FileText, 
   Plus, 
   Trash2, 
-  Search,
-  Upload
+  Search, 
+  Upload,
+  BookOpenCheck,
+  BookOpen,
+  Loader2
 } from 'lucide-react';
 import { PinnedSource, ProjectNote } from '../../types';
+import { api } from '../../services/tauri';
 
 interface SourcesDrawerProps {
   globalWikiEnabled: boolean;
@@ -17,7 +21,10 @@ interface SourcesDrawerProps {
   onRemovePinned: (id: string) => void;
   onAddPinned: (title: string) => void;
   projectNotes: ProjectNote[];
+  activeNoteId: string;
+  onSelectNote: (id: string) => void;
   onAddNote: () => void;
+  onDeleteNote: (id: string) => void;
   onSelectEvidence: (evidence: any) => void;
 }
 
@@ -28,9 +35,15 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
   onRemovePinned,
   onAddPinned,
   projectNotes,
+  activeNoteId,
+  onSelectNote,
+  onAddNote,
+  onDeleteNote,
+  onSelectEvidence,
 }) => {
   const [newPinInput, setNewPinInput] = useState('');
   const [isSearching, setIsSearching] = useState(false);
+  const [loadingPinId, setLoadingPinId] = useState<string | null>(null);
 
   const handleAddPin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,16 +53,41 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
     setIsSearching(false);
   };
 
+  const handlePinClick = async (pin: PinnedSource) => {
+    setLoadingPinId(pin.id);
+    try {
+      const candidates = await api.searchCorpus(pin.title, 1, [pin.title]);
+      if (candidates.length > 0) {
+        onSelectEvidence(candidates[0]);
+      } else {
+        onSelectEvidence({
+          index: 1,
+          chunkId: `pin_${pin.id}`,
+          articleId: 0,
+          articleTitle: pin.title,
+          sectionPath: 'Overview',
+          text: `Pinned reference: [[${pin.title}]]. Actively prioritized in dual-path hybrid search with +0.05 RRF bias boost.`,
+          score: 1.0,
+          stratum: 0,
+        });
+      }
+    } catch (err) {
+      console.error('Failed to load pinned evidence:', err);
+    } finally {
+      setLoadingPinId(null);
+    }
+  };
+
   return (
     <aside className="flex h-full w-72 flex-col border-r border-studio-border bg-studio-panel p-4 select-none">
       <div className="mb-4">
         <h2 className="text-xs font-bold uppercase tracking-wider text-studio-muted">
-          Panel 1: Sources & Scope
+          Sources & Scope
         </h2>
       </div>
 
       {/* Global Wikipedia Grounding */}
-      <div className="mb-6 rounded-lg border border-studio-border bg-studio-card/60 p-3">
+      <div className="mb-5 rounded-lg border border-studio-border bg-studio-card/60 p-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Globe2 className="h-4 w-4 text-blue-400" />
@@ -71,7 +109,7 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
       </div>
 
       {/* Pinned Wikipedia Articles */}
-      <div className="mb-6 flex-1 overflow-y-auto">
+      <div className="mb-4 flex-1 overflow-y-auto">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-muted">
             <BookMarked className="h-3.5 w-3.5 text-blue-400" />
@@ -79,8 +117,8 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
           </div>
           <button
             onClick={() => setIsSearching(!isSearching)}
-            className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text"
-            title="Pin an article"
+            className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all"
+            title="Pin an article to bias hybrid search (+0.05)"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -109,14 +147,27 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
             pinnedArticles.map((pin) => (
               <div
                 key={pin.id}
-                className="group flex items-center justify-between rounded px-2 py-1.5 text-xs hover:bg-studio-card"
+                onClick={() => handlePinClick(pin)}
+                className="group flex items-center justify-between rounded-md border border-studio-border/30 bg-studio-card/30 px-2.5 py-1.5 text-xs hover:border-blue-500/40 hover:bg-studio-card cursor-pointer transition-all"
+                title={`Click to inspect evidence for [[${pin.title}]]`}
               >
-                <span className="truncate text-studio-text font-mono text-[11px]">
-                  [[{pin.title}]]
-                </span>
+                <div className="flex items-center gap-2 truncate">
+                  {loadingPinId === pin.id ? (
+                    <Loader2 className="h-3.5 w-3.5 text-blue-400 animate-spin shrink-0" />
+                  ) : (
+                    <BookOpen className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                  )}
+                  <span className="truncate text-studio-text font-mono text-[11px] group-hover:text-blue-300">
+                    [[{pin.title}]]
+                  </span>
+                </div>
                 <button
-                  onClick={() => onRemovePinned(pin.id)}
-                  className="opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRemovePinned(pin.id);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-1 rounded hover:bg-studio-border"
+                  title="Unpin article"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -126,21 +177,62 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
         </div>
 
         {/* Project Notes Section */}
-        <div className="mt-6">
+        <div className="mt-6 border-t border-studio-border/60 pt-4">
           <div className="mb-2 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-muted">
               <FileText className="h-3.5 w-3.5 text-emerald-400" />
               <span>Project Notes</span>
             </div>
+            <button
+              onClick={onAddNote}
+              className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all"
+              title="Create new project note"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
           </div>
+
           <div className="space-y-1">
+            {/* Primary Synthesis Notebook */}
+            <button
+              onClick={() => onSelectNote('default_notebook')}
+              className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-left transition-all ${
+                activeNoteId === 'default_notebook'
+                  ? 'bg-blue-600/20 text-blue-300 font-semibold border border-blue-500/40'
+                  : 'text-studio-text hover:bg-studio-card'
+              }`}
+            >
+              <div className="flex items-center gap-2 truncate">
+                <BookOpenCheck className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                <span className="truncate">Comparative Electrolyte</span>
+              </div>
+            </button>
+
+            {/* Individual Project Notes */}
             {projectNotes.map((note) => (
               <div
                 key={note.id}
-                className="flex items-center gap-2 rounded px-2 py-1.5 text-xs text-studio-text hover:bg-studio-card cursor-pointer"
+                className={`group flex items-center justify-between rounded px-2.5 py-1.5 text-xs transition-all cursor-pointer ${
+                  activeNoteId === note.id
+                    ? 'bg-emerald-500/20 text-emerald-200 font-semibold border border-emerald-500/40'
+                    : 'text-studio-text hover:bg-studio-card'
+                }`}
+                onClick={() => onSelectNote(note.id)}
               >
-                <FileText className="h-3 w-3 text-studio-muted" />
-                <span className="truncate">{note.filename}</span>
+                <div className="flex items-center gap-2 truncate flex-1">
+                  <FileText className={`h-3.5 w-3.5 shrink-0 ${activeNoteId === note.id ? 'text-emerald-400' : 'text-studio-muted'}`} />
+                  <span className="truncate">{note.filename}</span>
+                </div>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteNote(note.id);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-0.5 ml-1"
+                  title="Delete note"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
               </div>
             ))}
           </div>
@@ -148,13 +240,16 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
       </div>
 
       {/* Drag & Drop Import Target */}
-      <div className="rounded-lg border border-dashed border-studio-border p-3 text-center hover:border-blue-500/50 hover:bg-studio-card/30 transition-all cursor-pointer">
+      <div 
+        onClick={onAddNote}
+        className="rounded-lg border border-dashed border-studio-border p-3 text-center hover:border-blue-500/50 hover:bg-studio-card/30 transition-all cursor-pointer select-none"
+      >
         <Upload className="mx-auto h-5 w-5 text-studio-muted" />
         <span className="mt-1 block text-xs font-medium text-studio-text">
-          Drop PDF / Markdown
+          + New Note / Drop Doc
         </span>
         <span className="text-[10px] text-studio-muted">
-          Locally indexed to app_state.sqlite
+          Persisted to app_state.sqlite
         </span>
       </div>
     </aside>

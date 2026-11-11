@@ -11,15 +11,22 @@ src-tauri/gen/
 **/*.rs.bk
 Cargo.lock
 
-# Embedded Data Stores & Model Weights (Zero-commit for large binaries)
+# Embedded Data Stores, Binaries & Model Weights (Zero-commit for large binaries)
 models/
 corpus.lance/
 tantivy_index/
+data/bin/
+src-tauri/binaries/*
+!src-tauri/binaries/.gitkeep
 app_state.sqlite*
 *.gguf
 *.onnx
 *.tar.gz
 *.bz2
+*.dylib
+*.so
+*.dll
+*.exe
 
 # Operating System & IDE
 .DS_Store
