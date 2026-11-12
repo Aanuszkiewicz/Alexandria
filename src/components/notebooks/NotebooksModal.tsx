@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookMarked, Plus, X, Trash2, ArrowRight, BookOpen, Clock } from 'lucide-react';
+import { BookMarked, Plus, X, Trash2, ArrowRight, Clock } from 'lucide-react';
 import { NotebookSummary } from '../../types';
 
 interface NotebooksModalProps {
@@ -43,8 +43,8 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({
         {/* Header */}
         <div className="flex h-14 shrink-0 items-center justify-between border-b border-studio-border bg-studio-card/80 px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-400">
-              <BookOpen className="h-4 w-4" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg overflow-hidden border border-amber-500/30 shadow-sm bg-studio-bg">
+              <img src="/alexandria-icon.png" alt="Alexandria" className="h-full w-full object-cover" />
             </div>
             <div>
               <div className="flex items-center gap-2">

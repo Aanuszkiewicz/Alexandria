@@ -650,9 +650,14 @@ export const App: React.FC = () => {
             {/* Clickable ALEXANDRIA Button Opening All Notebooks */}
             <button
               onClick={() => setIsNotebooksModalOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg px-2 py-0.5 -ml-1 text-white hover:bg-studio-card hover:text-blue-300 transition-colors cursor-pointer group"
+              className="flex items-center gap-2 rounded-lg px-2 py-0.5 -ml-1 text-white hover:bg-studio-card hover:text-blue-300 transition-colors cursor-pointer group"
               title="Click to view and switch Alexandria Notebooks"
             >
+              <img
+                src="/alexandria-icon.png"
+                alt="Alexandria"
+                className="h-4 w-4 rounded object-cover shadow-sm transition-transform group-hover:scale-110"
+              />
               <span className="text-xs font-black tracking-widest text-white group-hover:text-blue-400 transition-colors">
                 ALEXANDRIA
               </span>
