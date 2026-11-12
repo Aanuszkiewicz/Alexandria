@@ -27,18 +27,10 @@ struct LlamaCompletionResponse {
     content: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-struct OpenAiChatRequest<'a> {
-    messages: Vec<OpenAiMessage<'a>>,
-    max_tokens: u32,
-    temperature: f32,
-    stream: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct OpenAiMessage<'a> {
-    role: &'a str,
-    content: &'a str,
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ChatTurnMessage {
+    pub role: String,
+    pub content: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,33 +115,23 @@ impl LlamaClient {
         false
     }
 
-    /// Execute a chat completion against the local inference engine (prioritizes /v1/chat/completions).
-    pub async fn complete_chat(
+    /// Execute a chat completion with a full message array against local LLM (/v1/chat/completions).
+    pub async fn chat(
         &self,
-        system_prompt: &str,
-        user_prompt: &str,
+        messages: &[ChatTurnMessage],
         max_tokens: u32,
         temperature: f32,
     ) -> Result<String, String> {
         // 1. Try standard OpenAI-compatible /v1/chat/completions first (llama-server, Ollama, LM Studio)
         let chat_url = format!("{}/v1/chat/completions", self.base_url);
-        let chat_request = OpenAiChatRequest {
-            messages: vec![
-                OpenAiMessage {
-                    role: "system",
-                    content: system_prompt,
-                },
-                OpenAiMessage {
-                    role: "user",
-                    content: user_prompt,
-                },
-            ],
-            max_tokens,
-            temperature,
-            stream: false,
-        };
+        let payload = serde_json::json!({
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": false,
+        });
 
-        if let Ok(response) = self.http_client.post(&chat_url).json(&chat_request).send().await {
+        if let Ok(response) = self.http_client.post(&chat_url).json(&payload).send().await {
             if response.status().is_success() {
                 if let Ok(body) = response.json::<OpenAiChatResponse>().await {
                     if let Some(choice) = body.choices.first() {
@@ -166,13 +148,25 @@ impl LlamaClient {
 
         // 2. Fallback to llama.cpp native /completion
         let completion_url = format!("{}/completion", self.base_url);
-        let combined_prompt = format!("{}\n\n{}\nAssistant: ", system_prompt, user_prompt);
+        let mut prompt = String::new();
+        for msg in messages {
+            let role_prefix = match msg.role.as_str() {
+                "system" => "<|im_start|>system\n",
+                "assistant" => "<|im_start|>assistant\n",
+                _ => "<|im_start|>user\n",
+            };
+            prompt.push_str(role_prefix);
+            prompt.push_str(&msg.content);
+            prompt.push_str("<|im_end|>\n");
+        }
+        prompt.push_str("<|im_start|>assistant\n");
+
         let request = LlamaCompletionRequest {
-            prompt: &combined_prompt,
+            prompt: &prompt,
             n_predict: max_tokens,
             temperature,
             stream: false,
-            stop: vec!["\n\n\n\n", "User Question:", "<|im_end|>", "</s>"],
+            stop: vec!["<|im_end|>", "</s>", "\n\nUser:"],
         };
 
         if let Ok(response) = self.http_client.post(&completion_url).json(&request).send().await {
@@ -189,6 +183,81 @@ impl LlamaClient {
         }
 
         Err("Local inference engine failed to respond.".to_string())
+    }
+
+    /// Execute a chat completion against the local inference engine (prioritizes /v1/chat/completions).
+    pub async fn complete_chat(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Result<String, String> {
+        self.chat(
+            &[
+                ChatTurnMessage {
+                    role: "system".into(),
+                    content: system_prompt.into(),
+                },
+                ChatTurnMessage {
+                    role: "user".into(),
+                    content: user_prompt.into(),
+                },
+            ],
+            max_tokens,
+            temperature,
+        )
+        .await
+    }
+
+    /// Direct LLM chat mode: directly queries the LLM to answer any question without RAG or synthesis mode.
+    pub async fn direct_chat(
+        &self,
+        question: &str,
+        history: &[ChatTurnMessage],
+    ) -> Result<String, String> {
+        // 1. Instant math evaluation
+        if let Some(math_ans) = Self::try_eval_simple_math(question) {
+            return Ok(math_ans);
+        }
+
+        // 2. Conversational greetings
+        if let Some(greeting) = Self::check_conversational(question) {
+            return Ok(greeting);
+        }
+
+        let system_prompt = "You are Alexandria, an advanced, highly knowledgeable, articulate personal AI assistant. Answer the user's inquiry directly, accurately, and thoroughly based on your extensive knowledge. Do not use citation brackets or refer to external retrieval passages.";
+
+        let mut messages = Vec::new();
+        messages.push(ChatTurnMessage {
+            role: "system".into(),
+            content: system_prompt.into(),
+        });
+
+        // Add history turns
+        for turn in history {
+            messages.push(turn.clone());
+        }
+
+        // Ensure current question is the last message
+        if history.last().map(|m| m.content.as_str()) != Some(question) {
+            messages.push(ChatTurnMessage {
+                role: "user".into(),
+                content: question.to_string(),
+            });
+        }
+
+        if self.check_health().await {
+            if let Ok(answer) = self.chat(&messages, 2048, 0.7).await {
+                return Ok(answer);
+            }
+        }
+
+        // Fallback when sidecar is booting
+        Ok(format!(
+            "I'm ready to answer: \"{}\".\n\nThe local inference engine is initializing with your selected model. Once loaded, direct responses will generate locally on your Apple Silicon hardware.",
+            question
+        ))
     }
 
     /// Execute a non-streaming grounded completion against the local inference engine.
@@ -287,17 +356,8 @@ impl LlamaClient {
         }
 
         if passages.is_empty() {
-            // Direct generation mode (RAG Grounding bypassed)
-            let direct_system_prompt = "You are Alexandria, an advanced, privacy-first AI research studio assistant. The user has disabled external RAG knowledge grounding for this query. Provide a direct, thorough, articulate, and accurate response based entirely on your neural weights. Do not include citation brackets [1] because no external source passages were retrieved.";
-            if self.check_health().await {
-                if let Ok(answer) = self.complete_chat(direct_system_prompt, question, 1024, 0.7).await {
-                    return Ok(answer);
-                }
-            }
-            return Ok(format!(
-                "Direct synthesis for inquiry: \"{}\"\n\nAlexandria responded in Direct Synthesis Mode with RAG retrieval disabled. Knowledge search across the local vector database was bypassed.\n\n*(To verify claims and generate exact [1] citation chips linking to source passages, enable the Knowledge Grounding (RAG) slider in the Sources panel.)*",
-                question
-            ));
+            // Direct generation mode (RAG Grounding bypassed) - invoke LLM directly
+            return self.direct_chat(question, &[]).await;
         }
 
         let passage_tuples: Vec<(usize, &str, &str, &str)> = passages
@@ -445,6 +505,8 @@ mod tests {
     async fn test_empty_passages_fallback() {
         let client = LlamaClient::new(8080);
         let result = client.synthesize_grounded("Unknown topic", &[]).await.unwrap();
-        assert!(result.contains("Direct synthesis"));
+        assert!(!result.is_empty());
+        // Direct mode must never hallucinate citation brackets when no passages exist
+        assert!(!result.contains("[1]"));
     }
 }

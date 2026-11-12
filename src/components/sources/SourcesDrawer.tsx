@@ -10,7 +10,9 @@ import {
   BookOpenCheck,
   BookOpen,
   Loader2,
-  Sparkles
+  Sparkles,
+  Folder,
+  FolderPlus
 } from 'lucide-react';
 import { PinnedSource, ProjectNote } from '../../types';
 import { api } from '../../services/tauri';
@@ -25,7 +27,7 @@ interface SourcesDrawerProps {
   projectNotes: ProjectNote[];
   activeNoteId: string;
   onSelectNote: (id: string) => void;
-  onAddNote: () => void;
+  onAddNote: (folder?: string) => void;
   onDeleteNote: (id: string) => void;
   onSelectEvidence: (evidence: any) => void;
 }
@@ -47,6 +49,9 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
   const [newPinInput, setNewPinInput] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [loadingPinId, setLoadingPinId] = useState<string | null>(null);
+  const [selectedFolder, setSelectedFolder] = useState<string>('all');
+  const [isAddingFolder, setIsAddingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
 
   const handleAddPin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,11 +195,11 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
           )}
         </div>
 
-        {/* Synthesize Pinned Sources Action Button (Directly inside Pinned section!) */}
+        {/* Synthesize Pinned Sources Action Button (Understated & Selectable) */}
         {pinnedArticles.length > 0 && (
           <button
             onClick={onSynthesizePinned}
-            className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/15 py-2 px-3 text-xs font-semibold text-blue-300 hover:bg-blue-600/25 hover:border-blue-400 transition-all shadow-sm cursor-pointer group"
+            className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-studio-border bg-studio-card/70 py-1.5 px-3 text-xs font-medium text-studio-text hover:bg-studio-border hover:border-studio-border/90 hover:text-white transition-all shadow-sm cursor-pointer group"
             title="Synthesize state of knowledge across all pinned Wikipedia articles into chat & active note"
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-400 group-hover:scale-110 transition-transform" />
@@ -202,72 +207,131 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
           </button>
         )}
 
-        {/* Project Notes Section */}
+        {/* Project Notes Section with Folders */}
         <div className="mt-6 border-t border-studio-border/60 pt-4">
           <div className="mb-2 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-muted">
               <FileText className="h-3.5 w-3.5 text-emerald-400" />
               <span>Project Notes</span>
             </div>
-            <button
-              onClick={onAddNote}
-              className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all"
-              title="Create new project note"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setIsAddingFolder(!isAddingFolder)}
+                className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all cursor-pointer"
+                title="Create a new folder for notes"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => onAddNote(selectedFolder === 'all' ? undefined : selectedFolder)}
+                className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all cursor-pointer"
+                title="Create new project note in current folder"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* New Folder Inline Form */}
+          {isAddingFolder && (
+            <div className="mb-2 flex items-center gap-1 rounded border border-emerald-500/50 bg-studio-bg px-2 py-1">
+              <Folder className="h-3 w-3 text-emerald-400 shrink-0" />
+              <input
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="Folder name (press Enter)..."
+                className="w-full bg-transparent text-xs text-white outline-none"
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && newFolderName.trim()) {
+                    e.preventDefault();
+                    setSelectedFolder(newFolderName.trim());
+                    setIsAddingFolder(false);
+                    onAddNote(newFolderName.trim());
+                    setNewFolderName('');
+                  } else if (e.key === 'Escape') {
+                    setIsAddingFolder(false);
+                  }
+                }}
+              />
+            </div>
+          )}
+
+          {/* Folder Pills Bar */}
+          <div className="flex items-center gap-1 overflow-x-auto pb-1.5 mb-2 text-[10px]">
+            {['all', ...Array.from(new Set(projectNotes.map((n) => n.folder || 'General')))].map((f) => (
+              <button
+                key={f}
+                onClick={() => setSelectedFolder(f)}
+                className={`rounded px-2 py-0.5 font-medium transition-colors cursor-pointer shrink-0 ${
+                  selectedFolder === f 
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' 
+                    : 'bg-studio-card/80 text-studio-muted hover:text-white border border-studio-border/50'
+                }`}
+              >
+                {f === 'all' ? 'All Notes' : f}
+              </button>
+            ))}
           </div>
 
           <div className="space-y-1">
             {/* Primary Synthesis Notebook */}
-            <button
-              onClick={() => onSelectNote('default_notebook')}
-              className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-left transition-all ${
-                activeNoteId === 'default_notebook'
-                  ? 'bg-blue-600/20 text-blue-300 font-semibold border border-blue-500/40'
-                  : 'text-studio-text hover:bg-studio-card'
-              }`}
-            >
-              <div className="flex items-center gap-2 truncate">
-                <BookOpenCheck className="h-3.5 w-3.5 text-blue-400 shrink-0" />
-                <span className="truncate">Comparative Electrolyte</span>
-              </div>
-            </button>
-
-            {/* Individual Project Notes */}
-            {projectNotes.map((note) => (
-              <div
-                key={note.id}
-                className={`group flex items-center justify-between rounded px-2.5 py-1.5 text-xs transition-all cursor-pointer ${
-                  activeNoteId === note.id
-                    ? 'bg-emerald-500/20 text-emerald-200 font-semibold border border-emerald-500/40'
+            {(selectedFolder === 'all' || selectedFolder === 'General') && (
+              <button
+                onClick={() => onSelectNote('default_notebook')}
+                className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-left transition-all ${
+                  activeNoteId === 'default_notebook'
+                    ? 'bg-blue-600/20 text-blue-300 font-semibold border border-blue-500/40'
                     : 'text-studio-text hover:bg-studio-card'
                 }`}
-                onClick={() => onSelectNote(note.id)}
               >
-                <div className="flex items-center gap-2 truncate flex-1">
-                  <FileText className={`h-3.5 w-3.5 shrink-0 ${activeNoteId === note.id ? 'text-emerald-400' : 'text-studio-muted'}`} />
-                  <span className="truncate">{note.filename}</span>
+                <div className="flex items-center gap-2 truncate">
+                  <BookOpenCheck className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                  <span className="truncate">Comparative Electrolyte</span>
                 </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteNote(note.id);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-0.5 ml-1"
-                  title="Delete note"
+              </button>
+            )}
+
+            {/* Individual Project Notes */}
+            {projectNotes
+              .filter((note) => selectedFolder === 'all' || (note.folder || 'General') === selectedFolder)
+              .map((note) => (
+                <div
+                  key={note.id}
+                  className={`group flex items-center justify-between rounded px-2.5 py-1.5 text-xs transition-all cursor-pointer ${
+                    activeNoteId === note.id
+                      ? 'bg-emerald-500/20 text-emerald-200 font-semibold border border-emerald-500/40'
+                      : 'text-studio-text hover:bg-studio-card'
+                  }`}
+                  onClick={() => onSelectNote(note.id)}
                 >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
+                  <div className="flex items-center gap-2 truncate flex-1 min-w-0">
+                    <FileText className={`h-3.5 w-3.5 shrink-0 ${activeNoteId === note.id ? 'text-emerald-400' : 'text-studio-muted'}`} />
+                    <span className="truncate">{note.filename}</span>
+                    <span className="text-[9px] text-studio-muted bg-studio-bg px-1 rounded border border-studio-border/40 shrink-0">
+                      {note.folder || 'General'}
+                    </span>
+                  </div>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteNote(note.id);
+                    }}
+                    className="opacity-40 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-0.5 ml-1 cursor-pointer"
+                    title="Delete note"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
           </div>
         </div>
       </div>
 
       {/* Drag & Drop Import Target */}
       <div 
-        onClick={onAddNote}
+        onClick={() => onAddNote()}
         className="rounded-lg border border-dashed border-studio-border p-3 text-center hover:border-blue-500/50 hover:bg-studio-card/30 transition-all cursor-pointer select-none"
       >
         <Upload className="mx-auto h-5 w-5 text-studio-muted" />

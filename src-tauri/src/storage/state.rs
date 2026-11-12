@@ -26,6 +26,18 @@ pub struct ProjectNoteRecord {
     pub filename: String,
     pub content: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatThreadRecord {
+    pub id: String,
+    pub notebook_id: String,
+    pub title: String,
+    pub messages_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 pub struct AppStateStore {
@@ -73,10 +85,22 @@ impl AppStateStore {
                  title TEXT NOT NULL,
                  filename TEXT NOT NULL,
                  content TEXT NOT NULL,
-                 updated_at TEXT NOT NULL
+                 updated_at TEXT NOT NULL,
+                 folder TEXT
+             );
+             CREATE TABLE IF NOT EXISTS chat_threads (
+                 id TEXT PRIMARY KEY,
+                 notebook_id TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 messages_json TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
              );",
         )
         .map_err(|e| format!("Failed initializing SQLite tables and pragma settings: {}", e))?;
+
+        // Safely ensure folder column exists on project_notes if migrated from older version
+        let _ = conn.execute("ALTER TABLE project_notes ADD COLUMN folder TEXT;", []);
 
         let mut lock = self.conn.lock().map_err(|e| e.to_string())?;
         *lock = Some(conn);
@@ -141,6 +165,35 @@ impl AppStateStore {
         })
     }
 
+    pub fn list_notebooks(&self) -> Result<Vec<NotebookRecord>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT id, title, content, created_at, updated_at FROM notebooks ORDER BY updated_at DESC")?;
+            let rows = stmt.query_map([], |row| {
+                Ok(NotebookRecord {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    content: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })?;
+
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r?);
+            }
+            Ok(list)
+        })
+    }
+
+    pub fn delete_notebook(&self, id: &str) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM notebooks WHERE id = ?1;", params![id])?;
+            conn.execute("DELETE FROM chat_threads WHERE notebook_id = ?1;", params![id])?;
+            Ok(())
+        })
+    }
+
     pub fn list_pinned_sources(&self) -> Result<Vec<PinnedSourceRecord>, String> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare("SELECT id, title, pinned_at FROM pinned_sources ORDER BY pinned_at ASC")?;
@@ -191,7 +244,7 @@ impl AppStateStore {
 
     pub fn list_project_notes(&self) -> Result<Vec<ProjectNoteRecord>, String> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT id, title, filename, content, updated_at FROM project_notes ORDER BY updated_at DESC")?;
+            let mut stmt = conn.prepare("SELECT id, title, filename, content, updated_at, folder FROM project_notes ORDER BY updated_at DESC")?;
             let rows = stmt.query_map([], |row| {
                 Ok(ProjectNoteRecord {
                     id: row.get(0)?,
@@ -199,6 +252,7 @@ impl AppStateStore {
                     filename: row.get(2)?,
                     content: row.get(3)?,
                     updated_at: row.get(4)?,
+                    folder: row.get(5).ok(),
                 })
             })?;
 
@@ -213,14 +267,15 @@ impl AppStateStore {
     pub fn save_project_note(&self, note: &ProjectNoteRecord) -> Result<(), String> {
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO project_notes (id, title, filename, content, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO project_notes (id, title, filename, content, updated_at, folder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     filename = excluded.filename,
                     content = excluded.content,
-                    updated_at = excluded.updated_at;",
-                params![note.id, note.title, note.filename, note.content, note.updated_at],
+                    updated_at = excluded.updated_at,
+                    folder = excluded.folder;",
+                params![note.id, note.title, note.filename, note.content, note.updated_at, note.folder],
             )?;
             Ok(())
         })
@@ -229,7 +284,7 @@ impl AppStateStore {
     pub fn get_project_note(&self, id: &str) -> Result<Option<ProjectNoteRecord>, String> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, title, filename, content, updated_at FROM project_notes WHERE id = ?1",
+                "SELECT id, title, filename, content, updated_at, folder FROM project_notes WHERE id = ?1",
             )?;
             let mut rows = stmt.query(params![id])?;
 
@@ -240,10 +295,65 @@ impl AppStateStore {
                     filename: row.get(2)?,
                     content: row.get(3)?,
                     updated_at: row.get(4)?,
+                    folder: row.get(5).ok(),
                 }))
             } else {
                 Ok(None)
             }
+        })
+    }
+
+    pub fn list_chat_threads(&self, notebook_id: &str) -> Result<Vec<ChatThreadRecord>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, notebook_id, title, messages_json, created_at, updated_at 
+                 FROM chat_threads WHERE notebook_id = ?1 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map(params![notebook_id], |row| {
+                Ok(ChatThreadRecord {
+                    id: row.get(0)?,
+                    notebook_id: row.get(1)?,
+                    title: row.get(2)?,
+                    messages_json: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })?;
+
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r?);
+            }
+            Ok(list)
+        })
+    }
+
+    pub fn save_chat_thread(&self, thread: &ChatThreadRecord) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO chat_threads (id, notebook_id, title, messages_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    messages_json = excluded.messages_json,
+                    updated_at = excluded.updated_at;",
+                params![
+                    thread.id,
+                    thread.notebook_id,
+                    thread.title,
+                    thread.messages_json,
+                    thread.created_at,
+                    thread.updated_at
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_chat_thread(&self, id: &str) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM chat_threads WHERE id = ?1;", params![id])?;
+            Ok(())
         })
     }
 

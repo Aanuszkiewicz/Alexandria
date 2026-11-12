@@ -325,6 +325,69 @@ impl TantivySearcher {
         Ok(None)
     }
 
+    /// Retrieve all chunk records belonging to an article by exact/case-insensitive title.
+    pub fn get_article_chunks_by_title(&self, title: &str) -> Result<Vec<TantivyHit>, String> {
+        let searcher = self.reader.searcher();
+        let query_parser = QueryParser::for_index(&self.index, vec![self.article_title_field]);
+        let safe_title = title.replace('"', "").replace(':', " ");
+        let query_str = format!("\"{}\"", safe_title);
+        let parsed_query = query_parser
+            .parse_query(&query_str)
+            .or_else(|_| query_parser.parse_query(&safe_title))
+            .map_err(|e| format!("Failed parsing title query: {}", e))?;
+
+        let top_docs = searcher
+            .search(&parsed_query, &TopDocs::with_limit(100))
+            .map_err(|e| format!("Error querying tantivy for article chunks: {}", e))?;
+
+        let mut hits = Vec::new();
+        for (_score, doc_address) in top_docs {
+            let doc: TantivyDocument = searcher
+                .doc(doc_address)
+                .map_err(|e| format!("Error retrieving doc: {}", e))?;
+
+            let chunk_id = doc
+                .get_first(self.chunk_id_field)
+                .and_then(|v| match v { OwnedValue::U64(n) => Some(*n), _ => None })
+                .unwrap_or_default();
+            let article_id = doc
+                .get_first(self.article_id_field)
+                .and_then(|v| match v { OwnedValue::U64(n) => Some(*n as u32), _ => None })
+                .unwrap_or(0);
+            let article_title = doc
+                .get_first(self.article_title_field)
+                .and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None })
+                .unwrap_or_default();
+            let section_path = doc
+                .get_first(self.section_path_field)
+                .and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None })
+                .unwrap_or_default();
+            let text = doc
+                .get_first(self.chunk_text_field)
+                .and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None })
+                .unwrap_or_default();
+            let stratum = doc
+                .get_first(self.stratum_field)
+                .and_then(|v| match v { OwnedValue::U64(n) => Some(*n as u8), _ => None })
+                .unwrap_or(0);
+
+            if article_title.eq_ignore_ascii_case(title) {
+                hits.push(TantivyHit {
+                    chunk_id,
+                    bm25_score: 1.0,
+                    article_id,
+                    article_title,
+                    section_path,
+                    stratum,
+                    text,
+                });
+            }
+        }
+
+        hits.sort_by_key(|h| h.chunk_id);
+        Ok(hits)
+    }
+
     pub fn index_path(&self) -> &Path {
         &self.index_path
     }

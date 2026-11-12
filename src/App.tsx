@@ -3,14 +3,19 @@ import { SourcesDrawer } from './components/sources/SourcesDrawer';
 import { NotebookCanvas } from './components/editor/NotebookCanvas';
 import { ResearchChat } from './components/chat/ResearchChat';
 import { EvidenceCard } from './components/evidence/EvidenceCard';
+import { FullArticleModal } from './components/evidence/FullArticleModal';
+import { NotebooksModal } from './components/notebooks/NotebooksModal';
 import { 
   CitationEvidence, 
   ChatMessage, 
   PinnedSource, 
   ProjectNote,
-  HardwareProfile 
+  HardwareProfile,
+  NotebookSummary,
+  ChatThread,
+  FullArticleRecord
 } from './types';
-import { Cpu, ShieldCheck, User } from 'lucide-react';
+import { Cpu, ShieldCheck, User, ChevronDown } from 'lucide-react';
 import { api } from './services/tauri';
 import { ProfileModal } from './components/profile/ProfileModal';
 
@@ -59,7 +64,8 @@ Localized current constriction at grain boundaries induces non-uniform lithium d
 ## Experimental Countermeasures
 1. Iso-static compression during electrolyte sintering.
 2. Interfacial coatings utilizing [[Fast ion conductor]] ceramics to block preferential lithium nucleation paths [1].`,
-    updatedAt: new Date().toISOString()
+    updatedAt: new Date().toISOString(),
+    folder: 'Literature'
   },
   {
     id: 'note_ionic_calc',
@@ -75,17 +81,67 @@ Lithium transference number $t_{\\text{Li}^+} \\ge 0.85$ required for suppressio
 ## Target Specifications
 - Minimum ionic conductivity: $10^{-3}\\text{ S/cm}$ at $25^\\circ\\text{C}$.
 - Shear modulus: $> 8.5\\text{ GPa}$ to prevent mechanical puncture.`,
-    updatedAt: new Date().toISOString()
+    updatedAt: new Date().toISOString(),
+    folder: 'Calculations'
   }
 ];
 
 export const App: React.FC = () => {
+  // Notebooks state
+  const [notebooks, setNotebooks] = useState<NotebookSummary[]>([
+    {
+      id: 'default_notebook',
+      title: 'Solid-State Battery Chemistry',
+      content: INITIAL_NOTEBOOK_MARKDOWN,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+  ]);
+  const [activeNotebookId, setActiveNotebookId] = useState<string>('default_notebook');
+  const [isNotebooksModalOpen, setIsNotebooksModalOpen] = useState(false);
+
+  // Active note / canvas state
   const [activeNoteId, setActiveNoteId] = useState<string>('default_notebook');
   const [markdownContent, setMarkdownContent] = useState(INITIAL_NOTEBOOK_MARKDOWN);
   const [globalWikiEnabled, setGlobalWikiEnabled] = useState(true);
   const [selectedEvidence, setSelectedEvidence] = useState<CitationEvidence | null>(null);
   const [evidenceRegistry, setEvidenceRegistry] = useState<Record<number, CitationEvidence>>(INITIAL_EVIDENCE);
   const [isGenerating, setIsGenerating] = useState(false);
+
+  // Full Article Modal state
+  const [fullArticleRecord, setFullArticleRecord] = useState<FullArticleRecord | null>(null);
+  const [isFullArticleModalOpen, setIsFullArticleModalOpen] = useState(false);
+
+  // Chat Threads state
+  const [chatThreads, setChatThreads] = useState<ChatThread[]>([
+    {
+      id: 'thread_1',
+      notebookId: 'default_notebook',
+      title: 'Dendrite Mitigation Chat',
+      messages: [
+        {
+          id: '1',
+          role: 'user',
+          content: 'What are the primary dendrite mitigation techniques?',
+          timestamp: '11:40 AM'
+        },
+        {
+          id: '2',
+          role: 'assistant',
+          content: `Ceramic separator dendrites are primarily mitigated using:\n1. Interlayer lithium alloys (e.g., Li-In) [1].\n2. Hot isostatic pressing during electrolyte sintering [2].`,
+          timestamp: '11:41 AM',
+          sources: [
+            INITIAL_EVIDENCE[1],
+            INITIAL_EVIDENCE[2]
+          ]
+        }
+      ],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+  ]);
+  const [activeThreadId, setActiveThreadId] = useState<string>('thread_1');
+  const [isChatCollapsed, setIsChatCollapsed] = useState(false);
 
   const [pinnedArticles, setPinnedArticles] = useState<PinnedSource[]>([
     { id: '1', title: 'Solid-state battery', pinnedAt: '2026-11-06' },
@@ -94,27 +150,6 @@ export const App: React.FC = () => {
   ]);
 
   const [projectNotes, setProjectNotes] = useState<ProjectNote[]>(DEFAULT_PROJECT_NOTES);
-
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: '1',
-      role: 'user',
-      content: 'What are the primary dendrite mitigation techniques?',
-      timestamp: '11:40 AM'
-    },
-    {
-      id: '2',
-      role: 'assistant',
-      content: `Ceramic separator dendrites are primarily mitigated using:
-1. Interlayer lithium alloys (e.g., Li-In) [1].
-2. Hot isostatic pressing during electrolyte sintering [2].`,
-      timestamp: '11:41 AM',
-      sources: [
-        INITIAL_EVIDENCE[1],
-        INITIAL_EVIDENCE[2]
-      ]
-    }
-  ]);
 
   const [hardwareProfile, setHardwareProfile] = useState<HardwareProfile>({
     tier: 'Tier2_Standard',
@@ -141,27 +176,10 @@ export const App: React.FC = () => {
       const profile = await api.getHardwareProfile();
       setHardwareProfile(profile);
 
-      // 2. Load pinned sources from SQLite
-      const sources = await api.getPinnedSources();
-      if (sources.length > 0) {
-        setPinnedArticles(sources);
-      }
-
-      // 3. Load project notes from SQLite
-      const notes = await api.listProjectNotes();
-      if (notes.length > 0) {
-        setProjectNotes(notes);
-      } else {
-        // Seed default project notes into SQLite
-        for (const note of DEFAULT_PROJECT_NOTES) {
-          await api.saveProjectNote(note);
-        }
-      }
-
-      // 4. Load saved main notebook
-      const saved = await api.loadNotebookState('default_notebook');
-      if (saved && saved.content) {
-        setMarkdownContent(saved.content);
+      // 2. Load notebooks list from SQLite
+      const nbs = await api.listNotebooks();
+      if (nbs.length > 0) {
+        setNotebooks(nbs);
       } else {
         await api.saveNotebookState({
           id: 'default_notebook',
@@ -170,6 +188,61 @@ export const App: React.FC = () => {
           created_at: Date.now(),
           updated_at: Date.now(),
         });
+      }
+
+      // 3. Load pinned sources from SQLite
+      const sources = await api.getPinnedSources();
+      if (sources.length > 0) {
+        setPinnedArticles(sources);
+      }
+
+      // 4. Load project notes from SQLite
+      const notes = await api.listProjectNotes();
+      if (notes.length > 0) {
+        setProjectNotes(notes);
+      } else {
+        for (const note of DEFAULT_PROJECT_NOTES) {
+          await api.saveProjectNote(note);
+        }
+      }
+
+      // 5. Load saved main notebook content
+      const saved = await api.loadNotebookState('default_notebook');
+      if (saved && saved.content) {
+        setMarkdownContent(saved.content);
+      }
+
+      // 6. Load chat threads for default notebook from SQLite
+      const threads = await api.listChatThreads('default_notebook');
+      if (threads.length > 0) {
+        setChatThreads(threads);
+        setActiveThreadId(threads[0].id);
+      } else {
+        const initialThread: ChatThread = {
+          id: `thread_${Date.now()}`,
+          notebookId: 'default_notebook',
+          title: 'Dendrite Mitigation Chat',
+          messages: [
+            {
+              id: '1',
+              role: 'user',
+              content: 'What are the primary dendrite mitigation techniques?',
+              timestamp: '11:40 AM'
+            },
+            {
+              id: '2',
+              role: 'assistant',
+              content: `Ceramic separator dendrites are primarily mitigated using:\n1. Interlayer lithium alloys (e.g., Li-In) [1].\n2. Hot isostatic pressing during electrolyte sintering [2].`,
+              timestamp: '11:41 AM',
+              sources: [INITIAL_EVIDENCE[1], INITIAL_EVIDENCE[2]]
+            }
+          ],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        await api.saveChatThread(initialThread);
+        setChatThreads([initialThread]);
+        setActiveThreadId(initialThread.id);
       }
     }
 
@@ -183,10 +256,11 @@ export const App: React.FC = () => {
     }
 
     saveTimeoutRef.current = window.setTimeout(() => {
-      if (activeNoteId === 'default_notebook') {
+      if (activeNoteId === activeNotebookId || activeNoteId === 'default_notebook') {
+        const currentTitle = notebooks.find(n => n.id === activeNotebookId)?.title || 'Notebook';
         api.saveNotebookState({
-          id: 'default_notebook',
-          title: 'Solid-State Battery Chemistry',
+          id: activeNotebookId,
+          title: currentTitle,
           content: markdownContent,
           created_at: Date.now(),
           updated_at: Date.now(),
@@ -212,19 +286,94 @@ export const App: React.FC = () => {
         window.clearTimeout(saveTimeoutRef.current);
       }
     };
-  }, [markdownContent, activeNoteId, projectNotes]);
+  }, [markdownContent, activeNoteId, activeNotebookId, projectNotes, notebooks]);
 
-  // Handle switching between notes
-  const handleSelectNote = async (id: string) => {
-    // 1. Flush-save current active note first
-    if (activeNoteId === 'default_notebook') {
+  // Handle switching active notebook
+  const handleSelectNotebook = async (notebookId: string) => {
+    // 1. Flush save current note
+    const activeNb = notebooks.find(n => n.id === activeNotebookId);
+    if (activeNb) {
       await api.saveNotebookState({
-        id: 'default_notebook',
-        title: 'Solid-State Battery Chemistry',
+        id: activeNotebookId,
+        title: activeNb.title,
         content: markdownContent,
-        created_at: Date.now(),
+        created_at: activeNb.createdAt,
         updated_at: Date.now(),
       });
+    }
+
+    // 2. Switch notebook
+    setActiveNotebookId(notebookId);
+    setActiveNoteId(notebookId);
+
+    // 3. Load target notebook content
+    const target = await api.loadNotebookState(notebookId);
+    setMarkdownContent(target?.content || `# ${target?.title || 'Notebook'}\n\nStart your research synthesis...`);
+
+    // 4. Load chat threads for this notebook from SQLite
+    const threads = await api.listChatThreads(notebookId);
+    if (threads.length > 0) {
+      setChatThreads(threads);
+      setActiveThreadId(threads[0].id);
+    } else {
+      const freshThread: ChatThread = {
+        id: `thread_${Date.now()}`,
+        notebookId,
+        title: 'Research Chat 1',
+        messages: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await api.saveChatThread(freshThread);
+      setChatThreads([freshThread]);
+      setActiveThreadId(freshThread.id);
+    }
+  };
+
+  // Create a new notebook
+  const handleCreateNotebook = async (title: string) => {
+    const id = `nb_${Date.now()}`;
+    const newNb: NotebookSummary = {
+      id,
+      title,
+      content: `# ${title}\n\nSynthesize research claims and ground facts with [[WikiLinks]] and citations.`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await api.saveNotebookState({
+      id,
+      title,
+      content: newNb.content,
+      created_at: newNb.createdAt,
+      updated_at: newNb.updatedAt,
+    });
+    setNotebooks(prev => [newNb, ...prev]);
+    await handleSelectNotebook(id);
+  };
+
+  // Delete a notebook
+  const handleDeleteNotebook = async (id: string) => {
+    await api.deleteNotebook(id);
+    const updated = notebooks.filter(n => n.id !== id);
+    setNotebooks(updated);
+    if (activeNotebookId === id && updated.length > 0) {
+      await handleSelectNotebook(updated[0].id);
+    }
+  };
+
+  // Handle switching between notes in the sidebar
+  const handleSelectNote = async (id: string) => {
+    if (activeNoteId === activeNotebookId) {
+      const activeNb = notebooks.find(n => n.id === activeNotebookId);
+      if (activeNb) {
+        await api.saveNotebookState({
+          id: activeNotebookId,
+          title: activeNb.title,
+          content: markdownContent,
+          created_at: activeNb.createdAt,
+          updated_at: Date.now(),
+        });
+      }
     } else {
       const currentNote = projectNotes.find((n) => n.id === activeNoteId);
       if (currentNote) {
@@ -236,10 +385,9 @@ export const App: React.FC = () => {
       }
     }
 
-    // 2. Load target note
     setActiveNoteId(id);
-    if (id === 'default_notebook') {
-      const saved = await api.loadNotebookState('default_notebook');
+    if (id === activeNotebookId || id === 'default_notebook') {
+      const saved = await api.loadNotebookState(id);
       setMarkdownContent(saved?.content || INITIAL_NOTEBOOK_MARKDOWN);
     } else {
       const note = projectNotes.find((n) => n.id === id);
@@ -252,8 +400,8 @@ export const App: React.FC = () => {
     }
   };
 
-  // Create a new project note
-  const handleAddNote = async () => {
+  // Create a new project note with folder
+  const handleAddNote = async (folder?: string) => {
     const rawTitle = prompt("Enter note title:") || `Note_${Date.now().toString().slice(-4)}`;
     const title = rawTitle.trim();
     const filename = title.endsWith('.md') ? title : `${title}.md`;
@@ -263,6 +411,7 @@ export const App: React.FC = () => {
       filename,
       content: `# ${title}\n\nStart writing grounded notes with [[WikiLinks]] and [1] citations...`,
       updatedAt: new Date().toISOString(),
+      folder: folder || 'General',
     };
 
     await api.saveProjectNote(newNote);
@@ -276,11 +425,53 @@ export const App: React.FC = () => {
     await api.deleteProjectNote(id);
     setProjectNotes((prev) => prev.filter((n) => n.id !== id));
     if (activeNoteId === id) {
-      handleSelectNote('default_notebook');
+      handleSelectNote(activeNotebookId);
     }
   };
 
-  // Handle grounded chat message synthesis
+  // Active chat thread helpers
+  const activeThread = chatThreads.find(t => t.id === activeThreadId) || chatThreads[0];
+  const activeMessages = activeThread?.messages || [];
+
+  // Create new research chat thread
+  const handleCreateChatThread = async () => {
+    const threadCount = chatThreads.length + 1;
+    const newThread: ChatThread = {
+      id: `thread_${Date.now()}`,
+      notebookId: activeNotebookId,
+      title: `Research Chat ${threadCount}`,
+      messages: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await api.saveChatThread(newThread);
+    setChatThreads(prev => [newThread, ...prev]);
+    setActiveThreadId(newThread.id);
+  };
+
+  // Delete / Clear chat thread
+  const handleDeleteChatThread = async (id: string) => {
+    await api.deleteChatThread(id);
+    const remaining = chatThreads.filter(t => t.id !== id);
+    if (remaining.length > 0) {
+      setChatThreads(remaining);
+      setActiveThreadId(remaining[0].id);
+    } else {
+      const freshThread: ChatThread = {
+        id: `thread_${Date.now()}`,
+        notebookId: activeNotebookId,
+        title: 'Research Chat 1',
+        messages: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await api.saveChatThread(freshThread);
+      setChatThreads([freshThread]);
+      setActiveThreadId(freshThread.id);
+    }
+  };
+
+  // Handle sending chat message
   const handleSendMessage = async (query: string) => {
     const userMsg: ChatMessage = {
       id: Date.now().toString(),
@@ -288,18 +479,40 @@ export const App: React.FC = () => {
       content: query,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
-    setMessages((prev) => [...prev, userMsg]);
+
+    // Update active thread locally
+    const currentThread = activeThread;
+    const updatedMessages = [...(currentThread?.messages || []), userMsg];
+    
+    // Auto-update thread title if it's currently generic
+    let nextTitle = currentThread?.title || 'Research Chat';
+    if (nextTitle.startsWith('Research Chat') || nextTitle.startsWith('New Chat')) {
+      nextTitle = query.slice(0, 32);
+    }
+
+    const updatedThread: ChatThread = {
+      ...(currentThread || {
+        id: `thread_${Date.now()}`,
+        notebookId: activeNotebookId,
+        createdAt: Date.now(),
+      }),
+      title: nextTitle,
+      messages: updatedMessages,
+      updatedAt: Date.now(),
+    };
+
+    setChatThreads(prev => prev.map(t => t.id === updatedThread.id ? updatedThread : t));
     setIsGenerating(true);
 
     try {
       let registeredSources: CitationEvidence[] = [];
+      let answer = '';
 
-      // 1. Dual-path hybrid search only executed when Knowledge Grounding (RAG) is enabled
+      // Dual-path hybrid search only executed when Knowledge Grounding (RAG) is enabled
       if (globalWikiEnabled) {
         const pinnedTitles = pinnedArticles.map((p) => p.title);
         const candidates = await api.searchCorpus(query, 5, pinnedTitles);
 
-        // Synchronously assign new citation indices
         const currentIndices = Object.keys(evidenceRegistry).map(Number);
         const startIndex = currentIndices.length > 0 ? Math.max(...currentIndices) : 0;
 
@@ -308,7 +521,6 @@ export const App: React.FC = () => {
           index: startIndex + idx + 1,
         }));
 
-        // Update registry with all newly registered sources
         setEvidenceRegistry((prev) => {
           const next = { ...prev };
           registeredSources.forEach((ev) => {
@@ -316,10 +528,17 @@ export const App: React.FC = () => {
           });
           return next;
         });
-      }
 
-      // 2. Synthesize answer: grounded with citations if RAG is on, direct if RAG is disabled
-      const answer = await api.synthesizeAnswer(query, registeredSources);
+        // Synthesize answer: grounded with citations
+        answer = await api.synthesizeAnswer(query, registeredSources);
+      } else {
+        // Direct LLM mode: directly invoke the LLM to answer without corpus retrieval or synthesis constraints
+        const historyPayload = updatedMessages.slice(-8).map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
+        answer = await api.directChat(query, historyPayload);
+      }
 
       const assistantMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),
@@ -329,16 +548,33 @@ export const App: React.FC = () => {
         sources: registeredSources.length > 0 ? registeredSources.slice(0, 3) : undefined,
       };
 
-      setMessages((prev) => [...prev, assistantMsg]);
+      const finalMessages = [...updatedMessages, assistantMsg];
+      const finalThread: ChatThread = {
+        ...updatedThread,
+        messages: finalMessages,
+        updatedAt: Date.now(),
+      };
+
+      setChatThreads(prev => prev.map(t => t.id === finalThread.id ? finalThread : t));
+      await api.saveChatThread(finalThread);
     } catch (err) {
-      console.error('Failed to generate synthesis:', err);
+      console.error('Failed to generate response:', err);
       const errorMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: 'Unable to complete local synthesis. Please ensure the local inference sidecar is initialized.',
+        content: globalWikiEnabled
+          ? 'Unable to complete local synthesis. Please ensure the local inference sidecar is initialized.'
+          : 'Unable to communicate with the local model. Please ensure a model is selected and activated in the Model Selection menu.',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
-      setMessages((prev) => [...prev, errorMsg]);
+      const finalMessages = [...updatedMessages, errorMsg];
+      const finalThread: ChatThread = {
+        ...updatedThread,
+        messages: finalMessages,
+        updatedAt: Date.now(),
+      };
+      setChatThreads(prev => prev.map(t => t.id === finalThread.id ? finalThread : t));
+      await api.saveChatThread(finalThread);
     } finally {
       setIsGenerating(false);
     }
@@ -367,9 +603,20 @@ export const App: React.FC = () => {
     setPinnedArticles((prev) => prev.filter((p) => p.id !== id));
   };
 
-  // Compute active document title for top application bar
-  const activeDocTitle = activeNoteId === 'default_notebook'
-    ? 'Notebook: Solid-State Battery Chemistry'
+  // Open Full Article reader modal
+  const handleOpenFullArticle = async (title: string) => {
+    try {
+      const article = await api.getFullArticle(title);
+      setFullArticleRecord(article);
+      setIsFullArticleModalOpen(true);
+    } catch (err) {
+      console.error('Failed opening full article:', err);
+    }
+  };
+
+  const currentNotebookTitle = notebooks.find(n => n.id === activeNotebookId)?.title || 'Notebook';
+  const activeDocTitle = activeNoteId === activeNotebookId
+    ? `Notebook: ${currentNotebookTitle}`
     : `Project Note: ${projectNotes.find((n) => n.id === activeNoteId)?.filename || 'Untitled.md'}`;
 
   return (
@@ -378,14 +625,26 @@ export const App: React.FC = () => {
       <header className="flex h-11 items-center justify-between border-b border-studio-border bg-studio-panel px-4 select-none">
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-black tracking-widest text-white">
-              ALEXANDRIA
-            </span>
-            <span className="hidden md:inline text-[9px] uppercase font-semibold tracking-wider text-amber-400 border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 rounded">
+            {/* Clickable ALEXANDRIA Button Opening All Notebooks */}
+            <button
+              onClick={() => setIsNotebooksModalOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg px-2 py-0.5 -ml-1 text-white hover:bg-studio-card hover:text-blue-300 transition-colors cursor-pointer group"
+              title="Click to view and switch Alexandria Notebooks"
+            >
+              <span className="text-xs font-black tracking-widest text-white group-hover:text-blue-400 transition-colors">
+                ALEXANDRIA
+              </span>
+              <ChevronDown className="h-3 w-3 text-studio-muted group-hover:text-blue-300 transition-colors" />
+            </button>
+
+            {/* Thin Branding Tagline (No yellow box) */}
+            <span className="hidden md:inline text-[10px] uppercase font-light tracking-widest text-studio-muted">
               Own your intelligence
             </span>
           </div>
+
           <span className="text-studio-muted">/</span>
+
           <span className="rounded bg-studio-card px-2.5 py-0.5 text-xs font-medium text-studio-text border border-studio-border">
             {activeDocTitle}
           </span>
@@ -448,21 +707,49 @@ export const App: React.FC = () => {
         />
 
         <ResearchChat
-          messages={messages}
+          threads={chatThreads}
+          activeThreadId={activeThreadId}
+          onSelectThread={setActiveThreadId}
+          onCreateThread={handleCreateChatThread}
+          onDeleteThread={handleDeleteChatThread}
+          messages={activeMessages}
           onSendMessage={handleSendMessage}
           onInsertToCanvas={handleInsertToCanvas}
           onCitationClick={setSelectedEvidence}
           isGenerating={isGenerating}
           isRagEnabled={globalWikiEnabled}
           onToggleRag={setGlobalWikiEnabled}
+          isCollapsed={isChatCollapsed}
+          onToggleCollapse={() => setIsChatCollapsed(prev => !prev)}
         />
       </div>
 
-      {/* Interactive Evidence Card Modal */}
+      {/* Interactive Evidence Card Modal with Full Article Action */}
       <EvidenceCard
         evidence={selectedEvidence}
         onClose={() => setSelectedEvidence(null)}
         onPinArticle={(title) => handleAddPinned(title)}
+        onOpenFullArticle={handleOpenFullArticle}
+      />
+
+      {/* Full Article Reader Modal */}
+      <FullArticleModal
+        article={fullArticleRecord}
+        isOpen={isFullArticleModalOpen}
+        onClose={() => setIsFullArticleModalOpen(false)}
+        onPinArticle={(title) => handleAddPinned(title)}
+        isPinned={pinnedArticles.some(p => p.title.toLowerCase() === fullArticleRecord?.title.toLowerCase())}
+      />
+
+      {/* Notebooks Switcher Modal */}
+      <NotebooksModal
+        isOpen={isNotebooksModalOpen}
+        onClose={() => setIsNotebooksModalOpen(false)}
+        notebooks={notebooks}
+        activeNotebookId={activeNotebookId}
+        onSelectNotebook={handleSelectNotebook}
+        onCreateNotebook={handleCreateNotebook}
+        onDeleteNotebook={handleDeleteNotebook}
       />
 
       {/* Hardware Discovery & Model Selection Profile Modal */}
@@ -478,3 +765,4 @@ export const App: React.FC = () => {
     </div>
   );
 };
+export default App;

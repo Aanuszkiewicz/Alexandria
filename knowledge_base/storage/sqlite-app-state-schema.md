@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS pinned_sources (
 | `pinned_at` | `TEXT` | ISO 8601 or epoch timestamp when pinned. |
 
 ### 3. `project_notes`
-Stores custom user notes imported via drag-and-drop or created inside the project.
+Stores custom user notes imported via drag-and-drop or created inside the project, organized by custom folders.
 
 ```sql
 CREATE TABLE IF NOT EXISTS project_notes (
@@ -83,9 +83,42 @@ CREATE TABLE IF NOT EXISTS project_notes (
     title TEXT NOT NULL,
     filename TEXT NOT NULL,
     content TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    folder TEXT NOT NULL DEFAULT 'General'
 );
 ```
+
+| Column | Type | Description |
+| :--- | :--- | :--- |
+| `id` | `TEXT PRIMARY KEY` | Note ID (UUID or monotonic string). |
+| `title` | `TEXT` | Document title. |
+| `filename` | `TEXT` | Target filename. |
+| `content` | `TEXT` | Markdown text content. |
+| `updated_at` | `TEXT` | ISO 8601 modification timestamp. |
+| `folder` | `TEXT` | Folder name for hierarchical note organization (defaults to `General`). |
+
+### 4. `chat_threads`
+Persists multiple independent research chat threads per notebook, supporting instant switching and permanent clearing/deletion.
+
+```sql
+CREATE TABLE IF NOT EXISTS chat_threads (
+    id TEXT PRIMARY KEY,
+    notebook_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    messages_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+```
+
+| Column | Type | Description |
+| :--- | :--- | :--- |
+| `id` | `TEXT PRIMARY KEY` | Thread identifier (e.g. `thread_<timestamp>`). |
+| `notebook_id` | `TEXT NOT NULL` | Owning notebook ID. |
+| `title` | `TEXT NOT NULL` | Thread display title (first 32 chars of query or numbered). |
+| `messages_json` | `TEXT NOT NULL` | JSON-serialized array of `ChatMessage` objects. |
+| `created_at` | `INTEGER NOT NULL` | Epoch milliseconds when created. |
+| `updated_at` | `INTEGER NOT NULL` | Epoch milliseconds when updated. |
 
 ## Concurrency & Thread-Safety Pattern
 

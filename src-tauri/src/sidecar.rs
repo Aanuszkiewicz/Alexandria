@@ -90,8 +90,6 @@ impl LlamaServerSupervisor {
             &ctx_size.to_string(),
             "--parallel",
             "1",
-            "--embeddings",
-            "false",
         ]);
         cmd.kill_on_drop(true);
 
@@ -150,8 +148,6 @@ impl LlamaServerSupervisor {
                 &ctx_size.to_string(),
                 "--parallel",
                 "1",
-                "--embeddings",
-                "false",
             ])
             .spawn()
             .map_err(|e| format!("Failed spawning llama-server process: {}", e))?;

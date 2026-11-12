@@ -16,6 +16,16 @@ export interface HardwareProfile {
   rerankerEngine: string;
 }
 
+export interface ModelBenchmarks {
+  mmlu: number;
+  gsm8k: number;
+  math: number;
+  humaneval: number;
+  gpqa: number;
+  tokensPerSec: number;
+  strengths: string;
+}
+
 export interface ModelTierOption {
   id: string;
   tier: HardwareProfileTier;
@@ -34,6 +44,7 @@ export interface ModelTierOption {
   isActive: boolean;
   downloadProgressPct?: number;
   isDownloading?: boolean;
+  benchmarks?: ModelBenchmarks;
 }
 
 export interface DownloadStatus {
@@ -78,6 +89,7 @@ export interface ProjectNote {
   filename: string;
   content?: string;
   updatedAt: string;
+  folder?: string;
 }
 
 export interface ChatMessage {
@@ -87,6 +99,34 @@ export interface ChatMessage {
   timestamp: string;
   sources?: CitationEvidence[];
   isStreaming?: boolean;
+}
+
+export interface ChatThread {
+  id: string;
+  notebookId: string;
+  title: string;
+  messages: ChatMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NotebookSummary {
+  id: string;
+  title: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FullArticleSection {
+  sectionPath: string;
+  text: string;
+}
+
+export interface FullArticleRecord {
+  title: string;
+  sections: FullArticleSection[];
+  fullText: string;
 }
 
 export interface NotebookState {

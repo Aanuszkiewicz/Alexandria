@@ -88,6 +88,15 @@ export const api = {
           recommendedRam: '12 – 18 GB',
           isDownloaded: false,
           isActive: false,
+          benchmarks: {
+            mmlu: 77.4,
+            gsm8k: 92.8,
+            math: 82.3,
+            humaneval: 78.0,
+            gpqa: 49.1,
+            tokensPerSec: 38.0,
+            strengths: 'Elite chain-of-thought mathematical and academic synthesis. Rivals 70B non-reasoning models in STEM tasks.',
+          },
         },
         {
           id: 'qwen-2.5-7b',
@@ -105,6 +114,15 @@ export const api = {
           recommendedRam: '10 – 18 GB',
           isDownloaded: true,
           isActive: true,
+          benchmarks: {
+            mmlu: 76.2,
+            gsm8k: 85.5,
+            math: 72.8,
+            humaneval: 81.7,
+            gpqa: 44.5,
+            tokensPerSec: 38.0,
+            strengths: 'Alexandria default: exceptional citation attribution, low hallucination, and high code quality.',
+          },
         },
         {
           id: 'llama-3.2-3b',
@@ -122,6 +140,15 @@ export const api = {
           recommendedRam: '< 10 GB',
           isDownloaded: false,
           isActive: false,
+          benchmarks: {
+            mmlu: 63.4,
+            gsm8k: 77.0,
+            math: 48.0,
+            humaneval: 61.0,
+            gpqa: 32.5,
+            tokensPerSec: 56.0,
+            strengths: 'Meta edge model with low latency, natural conversational cadence, and rapid question answering.',
+          },
         },
         {
           id: 'qwen-2.5-14b',
@@ -139,6 +166,15 @@ export const api = {
           recommendedRam: '> 18 GB',
           isDownloaded: false,
           isActive: false,
+          benchmarks: {
+            mmlu: 81.2,
+            gsm8k: 89.7,
+            math: 80.2,
+            humaneval: 84.8,
+            gpqa: 53.8,
+            tokensPerSec: 22.0,
+            strengths: 'Heavyweight reasoning model with 16k context retention, top-tier coding ability, and master-level technical depth.',
+          },
         },
       ];
     }
@@ -163,6 +199,17 @@ export const api = {
         isActive: m.is_active,
         downloadProgressPct: m.download_progress_pct,
         isDownloading: m.is_downloading,
+        benchmarks: m.benchmarks
+          ? {
+              mmlu: m.benchmarks.mmlu,
+              gsm8k: m.benchmarks.gsm8k,
+              math: m.benchmarks.math,
+              humaneval: m.benchmarks.humaneval,
+              gpqa: m.benchmarks.gpqa,
+              tokensPerSec: m.benchmarks.tokens_per_sec,
+              strengths: m.benchmarks.strengths,
+            }
+          : undefined,
       }));
     } catch (err) {
       console.warn('Failed to list models via IPC:', err);
@@ -273,6 +320,32 @@ export const api = {
     }
   },
 
+  async directChat(query: string, history: Array<{ role: string; content: string }> = [], port: number = 8080): Promise<string> {
+    if (!isTauri()) {
+      const clean = query.trim().toLowerCase();
+      if (clean.includes('hello') || clean.includes('hi') || clean.includes('hey')) {
+        return "Hello! I am Alexandria, your privacy-first local AI assistant. How can I help you today?";
+      }
+      if (clean.includes('1+1') || clean.includes('1 + 1')) {
+        return "1 + 1 = 2.";
+      }
+      return `Direct response: I received your inquiry "${query}". In Direct LLM Mode, Alexandria invokes the local neural model directly without corpus retrieval or synthesis constraints.`;
+    }
+
+    try {
+      return await invoke<string>('direct_chat', {
+        request: {
+          query,
+          history,
+          port,
+        },
+      });
+    } catch (err) {
+      console.warn('direct_chat IPC failed:', err);
+      return `Direct response: ${err}`;
+    }
+  },
+
   async synthesizeAnswer(query: string, passages: CitationEvidence[], port: number = 8080): Promise<string> {
     if (!isTauri()) {
       return `According to verified local sources, dendrite penetration across ceramic separators is the principal degradation mode [2]. Solid ion conductors provide high ionic transference numbers which significantly suppresses electrodeposition instability [1].`;
@@ -379,14 +452,16 @@ export const api = {
           title: 'Dendrites',
           filename: 'Dendrites.md',
           content: `# Dendrite Formation Analysis\n\nLocalized current constriction at grain boundaries induces non-uniform lithium dissolution and short-circuits [2].\n\nMitigation relies on interfacial mechanical pressure and [[Fast ion conductor]] solid electrolytes.`,
-          updatedAt: '2026-11-06'
+          updatedAt: '2026-11-06',
+          folder: 'Literature',
         },
         {
           id: 'note_ionic_calc',
           title: 'Ionic Calculations',
           filename: 'Ionic_calc.md',
           content: `# Ionic Transport Dynamics\n\nNernst-Einstein conductivity calculation:\n$$\\sigma = \\frac{n q^2 D}{k_B T}$$\n\nLithium transference number $t_{\\text{Li}^+} \\ge 0.85$ required for suppression of space-charge layer growth [1].`,
-          updatedAt: '2026-11-06'
+          updatedAt: '2026-11-06',
+          folder: 'Calculations',
         }
       ];
     }
@@ -398,6 +473,7 @@ export const api = {
         filename: r.filename,
         content: r.content,
         updatedAt: r.updated_at,
+        folder: r.folder || 'General',
       }));
     } catch (err) {
       console.error('list_project_notes IPC error:', err);
@@ -415,6 +491,7 @@ export const api = {
           filename: note.filename,
           content: note.content || '',
           updated_at: note.updatedAt,
+          folder: note.folder || 'General',
         }
       });
     } catch (err) {
@@ -433,6 +510,7 @@ export const api = {
         filename: record.filename,
         content: record.content,
         updatedAt: record.updated_at,
+        folder: record.folder || 'General',
       };
     } catch (err) {
       console.error('get_project_note IPC error:', err);
@@ -446,6 +524,164 @@ export const api = {
       await invoke('delete_project_note', { id });
     } catch (err) {
       console.error('delete_project_note IPC error:', err);
+    }
+  },
+
+  async listNotebooks(): Promise<import('../types').NotebookSummary[]> {
+    if (!isTauri()) {
+      return [
+        {
+          id: 'default_notebook',
+          title: 'Solid-State Battery Chemistry',
+          content: '',
+          createdAt: Date.now() - 86400000,
+          updatedAt: Date.now(),
+        },
+        {
+          id: 'quantum_computing',
+          title: 'Quantum Topological Qubits',
+          content: '# Quantum Error Correction\n\nSurface code fault tolerance and Majorana fermions.',
+          createdAt: Date.now() - 172800000,
+          updatedAt: Date.now() - 40000000,
+        },
+      ];
+    }
+    try {
+      const records = await invoke<any[]>('list_notebooks');
+      return records.map((r) => ({
+        id: r.id,
+        title: r.title,
+        content: r.content,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      }));
+    } catch (err) {
+      console.error('list_notebooks IPC error:', err);
+      return [];
+    }
+  },
+
+  async deleteNotebook(id: string): Promise<void> {
+    if (!isTauri()) return;
+    try {
+      await invoke('delete_notebook', { id });
+    } catch (err) {
+      console.error('delete_notebook IPC error:', err);
+    }
+  },
+
+  async listChatThreads(notebookId: string): Promise<import('../types').ChatThread[]> {
+    if (!isTauri()) {
+      return [
+        {
+          id: 'default_thread',
+          notebookId,
+          title: 'Solid-State Electrolyte Synthesis',
+          messages: [
+            {
+              id: '1',
+              role: 'user',
+              content: 'What are the main degradation mechanisms in solid-state lithium batteries?',
+              timestamp: '10:42 AM',
+            },
+            {
+              id: '2',
+              role: 'assistant',
+              content: 'Dendrite penetration across ceramic separators remains the principal failure mechanism during high-rate charging [2]. Solid ion conductors with high shear modulus provide mechanical suppression against lithium filament propagation [1].',
+              timestamp: '10:42 AM',
+            },
+          ],
+          createdAt: Date.now() - 86400000,
+          updatedAt: Date.now(),
+        },
+      ];
+    }
+    try {
+      const records = await invoke<any[]>('list_chat_threads', { notebookId });
+      return records.map((r) => {
+        let messages = [];
+        try {
+          messages = JSON.parse(r.messages_json);
+        } catch {
+          messages = [];
+        }
+        return {
+          id: r.id,
+          notebookId: r.notebook_id,
+          title: r.title,
+          messages,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        };
+      });
+    } catch (err) {
+      console.error('list_chat_threads IPC error:', err);
+      return [];
+    }
+  },
+
+  async saveChatThread(thread: import('../types').ChatThread): Promise<void> {
+    if (!isTauri()) return;
+    try {
+      await invoke('save_chat_thread', {
+        thread: {
+          id: thread.id,
+          notebook_id: thread.notebookId,
+          title: thread.title,
+          messages_json: JSON.stringify(thread.messages),
+          created_at: thread.createdAt,
+          updated_at: thread.updatedAt,
+        },
+      });
+    } catch (err) {
+      console.error('save_chat_thread IPC error:', err);
+    }
+  },
+
+  async deleteChatThread(id: string): Promise<void> {
+    if (!isTauri()) return;
+    try {
+      await invoke('delete_chat_thread', { id });
+    } catch (err) {
+      console.error('delete_chat_thread IPC error:', err);
+    }
+  },
+
+  async getFullArticle(title: string): Promise<import('../types').FullArticleRecord> {
+    if (!isTauri()) {
+      return {
+        title,
+        sections: [
+          {
+            sectionPath: 'Overview',
+            text: `Comprehensive encyclopedia document for [[${title}]]. Fully indexed within the local Alexandria repository with dense vectors and BM25 postings lists.`,
+          },
+          {
+            sectionPath: 'Historical Context & Fundamentals',
+            text: `First synthesized and investigated in academic literature to overcome interfacial impedance bottlenecks. Demonstrates high ionic conductivity at ambient room temperatures.`,
+          },
+          {
+            sectionPath: 'Electrochemical Performance',
+            text: `Exhibits broad electrochemical stability window up to 4.5V vs Li/Li+. Compatible with high-nickel NMC-811 cathodes and pure lithium metal anodes.`,
+          },
+        ],
+        fullText: `# ${title}\n\nComprehensive local encyclopedia document.\n\n## Overview\n\nFully indexed within the local Alexandria repository with dense vectors and BM25 postings lists.\n\n## Historical Context\n\nFirst synthesized to overcome interfacial impedance.\n\n## Electrochemical Performance\n\nExhibits broad electrochemical stability window.`,
+      };
+    }
+    try {
+      return await invoke<import('../types').FullArticleRecord>('get_full_article', { title });
+    } catch (err) {
+      console.error('get_full_article IPC error:', err);
+      return {
+        title,
+        sections: [
+          {
+            sectionPath: 'Overview',
+            text: `Local reference entry for [[${title}]].`,
+          },
+        ],
+        fullText: `# ${title}\n\nLocal reference entry.`,
+      };
     }
   },
 };

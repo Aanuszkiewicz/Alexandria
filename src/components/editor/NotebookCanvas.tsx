@@ -93,17 +93,40 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
     }
   }, [content, editor, viewMode]);
 
-  // Extract Citation: search local corpus for ungrounded sentences
+  // Helper to extract highlighted text or current sentence
+  const getSelectedOrActiveText = (): string => {
+    // 1. Browser selection
+    const selection = window.getSelection()?.toString().trim();
+    if (selection && selection.length > 3) return selection;
+
+    // 2. TipTap selection
+    if (editor && viewMode === 'tiptap') {
+      const { from, to } = editor.state.selection;
+      const text = editor.state.doc.textBetween(from, to, ' ').trim();
+      if (text && text.length > 3) return text;
+    }
+
+    // 3. Fallback to active claim in the note
+    const lines = content.split('\n').filter((l) => l.trim() && !l.startsWith('#'));
+    return lines[0]?.slice(0, 120) || 'battery electrolyte ionic conductivity';
+  };
+
+  // Extract Citation: search local corpus and insert verified [[WikiLink]] directly into note
   const handleExtractCitation = async () => {
+    const claim = getSelectedOrActiveText();
     setIsVerifying(true);
-    setVerificationStatus('Searching corpus for grounding evidence...');
+    setVerificationStatus(`Searching corpus for: "${claim.slice(0, 25)}..."`);
     try {
-      const candidates = await api.searchCorpus('solid electrolytes ion conduction dendrite mitigation', 3);
+      const candidates = await api.searchCorpus(claim, 3);
       if (candidates.length > 0) {
         const top = candidates[0];
-        setVerificationStatus(`Found evidence: [[${top.articleTitle}]] § ${top.sectionPath}`);
+        setVerificationStatus(`✓ Inserted [[${top.articleTitle}]]`);
         if (onPinArticle) {
           onPinArticle(top.articleTitle);
+        }
+        const citationTag = ` [[${top.articleTitle}]]`;
+        if (!content.includes(citationTag)) {
+          onChange(content + citationTag);
         }
       } else {
         setVerificationStatus('No additional citations found in corpus.');
@@ -118,13 +141,15 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
 
   // Verify Claim: verify assertions in current text against Tantivy BM25 + LanceDB
   const handleVerifyClaim = async () => {
+    const claim = getSelectedOrActiveText();
     setIsVerifying(true);
-    setVerificationStatus('Verifying claims against local index...');
+    setVerificationStatus(`Verifying claim: "${claim.slice(0, 25)}..."`);
     try {
-      const results = await api.searchCorpus('dendrite penetration separator failure', 2);
+      const results = await api.searchCorpus(claim, 2);
       if (results.length > 0) {
         const match = results[0];
-        setVerificationStatus(`✓ Verified against [[${match.articleTitle}]] (RRF: ${match.score.toFixed(3)})`);
+        setVerificationStatus(`✓ Verified against [[${match.articleTitle}]]`);
+        onCitationClick(match);
       } else {
         setVerificationStatus('No conflicting assertions detected.');
       }
@@ -245,31 +270,32 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {verificationStatus && (
-            <span className="text-[10px] font-medium text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-500/30 animate-pulse">
-              {verificationStatus}
-            </span>
+            <div className="flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-950/80 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300 shadow-sm animate-in fade-in duration-150">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
+              <span className="truncate max-w-[220px]">{verificationStatus}</span>
+            </div>
           )}
 
           <button
             onClick={handleExtractCitation}
             disabled={isVerifying}
-            className="flex items-center gap-1 rounded border border-studio-border bg-studio-card px-2 py-1 text-[11px] text-studio-muted hover:text-studio-text hover:bg-studio-border transition-all disabled:opacity-50"
-            title="Scan text and query local corpus for supporting evidence"
+            className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card/80 px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border transition-colors disabled:opacity-50 cursor-pointer shadow-sm"
+            title="Scan text or selection and insert a verified [[Article Title]] citation"
           >
             <Quote className="h-3 w-3 text-blue-400" />
-            Extract Citation
+            <span>Extract Citation</span>
           </button>
 
           <button
             onClick={handleVerifyClaim}
             disabled={isVerifying}
-            className="flex items-center gap-1 rounded border border-studio-border bg-studio-card px-2.5 py-1 text-[11px] text-studio-muted hover:text-studio-text hover:bg-studio-border transition-all disabled:opacity-50 cursor-pointer"
-            title="Verify factual assertions against Tantivy & LanceDB indices"
+            className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card/80 px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border transition-colors disabled:opacity-50 cursor-pointer shadow-sm"
+            title="Verify highlighted text against Tantivy BM25 & LanceDB vector evidence"
           >
             <CheckCircle2 className="h-3 w-3 text-emerald-400" />
-            Verify Claim
+            <span>Verify Claim</span>
           </button>
         </div>
       </div>

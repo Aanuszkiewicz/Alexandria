@@ -6,12 +6,14 @@ interface EvidenceCardProps {
   evidence: CitationEvidence | null;
   onClose: () => void;
   onPinArticle?: (title: string) => void;
+  onOpenFullArticle?: (title: string) => void;
 }
 
 export const EvidenceCard: React.FC<EvidenceCardProps> = ({
   evidence,
   onClose,
   onPinArticle,
+  onOpenFullArticle,
 }) => {
   if (!evidence) return null;
 
@@ -63,9 +65,11 @@ export const EvidenceCard: React.FC<EvidenceCardProps> = ({
             )}
             <button
               onClick={() => {
-                alert(`Viewing full article: ${evidence.articleTitle}`);
+                if (onOpenFullArticle) {
+                  onOpenFullArticle(evidence.articleTitle);
+                }
               }}
-              className="flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+              className="flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-500 cursor-pointer shadow-sm transition-all"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Full Article

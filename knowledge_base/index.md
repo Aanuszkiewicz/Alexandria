@@ -60,6 +60,7 @@ This knowledge base acts as the permanent single source of truth for all system 
 ### 4. Hardware Profiling & Resource Management
 * [[hardware-profiling-and-memory-matrix]] — Hardware detection routines (`sysctl`, DXGI, `/proc/meminfo`), tier profiles (Lean, Standard, Max Reasoning).
 * [[apple-silicon-memory-budget]] — Baseline memory allocation breakdown for M5 16GB Unified Memory hardware.
+* [[model-benchmarks-and-evaluations]] — Standardized benchmark matrix (MMLU, GSM8K, MATH, HumanEval, GPQA, tok/s) and evaluation suite.
 
 ### 5. LLM Sidecar & Process Supervision
 * [[llama-server-supervisor]] — `llama.cpp` sidecar child process supervisor, port allocation, health-check polling, and crash recovery.

@@ -15,7 +15,11 @@ import {
   Trash2,
   Search,
   SlidersHorizontal,
-  Brain
+  Brain,
+  BarChart3,
+  ChevronDown,
+  ChevronUp,
+  TrendingUp
 } from 'lucide-react';
 import { HardwareProfile, ModelTierOption, RunnerInfo } from '../../types';
 import { api } from '../../services/tauri';
@@ -45,6 +49,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTierFilter, setSelectedTierFilter] = useState<'all' | 'Tier1_Lean' | 'Tier2_Standard' | 'Tier3_MaxReasoning'>('all');
   const [selectedArchFilter, setSelectedArchFilter] = useState<string>('all');
+  const [expandedBenchmarks, setExpandedBenchmarks] = useState<Record<string, boolean>>({});
 
   const pollIntervalRef = useRef<number | null>(null);
 
@@ -214,6 +219,24 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     return matchesSearch && matchesTier && matchesArch;
   });
 
+  const areAllExpanded =
+    filteredModels.length > 0 && filteredModels.every((m) => expandedBenchmarks[m.id]);
+
+  const toggleBenchmark = (modelId: string) => {
+    setExpandedBenchmarks((prev) => ({
+      ...prev,
+      [modelId]: !prev[modelId],
+    }));
+  };
+
+  const toggleAllBenchmarks = (expand: boolean) => {
+    const next: Record<string, boolean> = {};
+    filteredModels.forEach((m) => {
+      next[m.id] = expand;
+    });
+    setExpandedBenchmarks(next);
+  };
+
   const totalRam = hardwareProfile.totalRamGb || 16.0;
   const availRam = hardwareProfile.availableRamGb || 12.0;
   const usedRam = Math.max(0, totalRam - availRam);
@@ -372,22 +395,33 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
               </div>
 
-              {/* Architecture Filter Pills */}
-              <div className="flex items-center gap-1.5 overflow-x-auto text-[11px] pb-1">
-                <span className="text-studio-muted text-[10px] uppercase font-bold tracking-wider mr-1">Family:</span>
-                {architectures.map((arch) => (
-                  <button
-                    key={arch}
-                    onClick={() => setSelectedArchFilter(arch)}
-                    className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
-                      selectedArchFilter === arch
-                        ? 'bg-blue-600/30 text-blue-300 border border-blue-500/50 font-semibold'
-                        : 'bg-studio-card/60 text-studio-muted hover:text-white border border-studio-border/50'
-                    }`}
-                  >
-                    {arch === 'all' ? 'All Families' : arch}
-                  </button>
-                ))}
+              {/* Architecture Filter Pills and Benchmark Compare Toggle */}
+              <div className="flex items-center justify-between gap-2 overflow-x-auto text-[11px] pb-1">
+                <div className="flex items-center gap-1.5 overflow-x-auto">
+                  <span className="text-studio-muted text-[10px] uppercase font-bold tracking-wider mr-1">Family:</span>
+                  {architectures.map((arch) => (
+                    <button
+                      key={arch}
+                      onClick={() => setSelectedArchFilter(arch)}
+                      className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                        selectedArchFilter === arch
+                          ? 'bg-blue-600/30 text-blue-300 border border-blue-500/50 font-semibold'
+                          : 'bg-studio-card/60 text-studio-muted hover:text-white border border-studio-border/50'
+                      }`}
+                    >
+                      {arch === 'all' ? 'All Families' : arch}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  onClick={() => toggleAllBenchmarks(!areAllExpanded)}
+                  className="flex items-center gap-1.5 shrink-0 rounded-md border border-studio-border/60 bg-studio-card/70 px-2.5 py-0.5 text-[11px] text-studio-muted hover:text-white hover:border-blue-500/40 transition-colors cursor-pointer"
+                  title={areAllExpanded ? 'Collapse all model benchmark dropdowns' : 'Expand all model benchmark dropdowns'}
+                >
+                  <BarChart3 className="h-3 w-3 text-blue-400" />
+                  <span>{areAllExpanded ? 'Collapse All Benchmarks' : 'Compare All Benchmarks'}</span>
+                </button>
               </div>
 
               {/* Models List */}
@@ -500,6 +534,164 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           )}
                         </div>
                       </div>
+
+                      {/* Benchmarks Dropdown Toggle & Mini Stats */}
+                      {model.benchmarks && (
+                        <div className="mt-2.5 pt-2 border-t border-studio-border/30">
+                          <div className="flex items-center justify-between flex-wrap gap-2">
+                            <button
+                              onClick={() => toggleBenchmark(model.id)}
+                              className="flex items-center gap-1.5 text-[11px] font-medium text-studio-muted hover:text-blue-300 transition-colors py-0.5 cursor-pointer group/btn"
+                            >
+                              <BarChart3 className="h-3.5 w-3.5 text-blue-400 group-hover/btn:scale-110 transition-transform" />
+                              <span className="font-semibold text-studio-text group-hover/btn:text-blue-300">
+                                {expandedBenchmarks[model.id] ? 'Hide Benchmarks' : 'Model Benchmarks & Metrics'}
+                              </span>
+                              {expandedBenchmarks[model.id] ? (
+                                <ChevronUp className="h-3.5 w-3.5 text-blue-400" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5 text-studio-muted group-hover/btn:text-blue-300" />
+                              )}
+                            </button>
+
+                            {/* Mini quick badges visible when collapsed */}
+                            {!expandedBenchmarks[model.id] && (
+                              <div className="flex items-center gap-2 text-[10px] text-studio-muted">
+                                <span className="bg-studio-bg/90 border border-studio-border/60 px-2 py-0.5 rounded font-mono">
+                                  MMLU: <strong className="text-white font-bold">{model.benchmarks.mmlu}%</strong>
+                                </span>
+                                <span className="bg-studio-bg/90 border border-studio-border/60 px-2 py-0.5 rounded font-mono">
+                                  MATH: <strong className="text-purple-300 font-bold">{model.benchmarks.math}%</strong>
+                                </span>
+                                <span className="bg-studio-bg/90 border border-studio-border/60 px-2 py-0.5 rounded font-mono text-emerald-400 flex items-center gap-1">
+                                  <Zap className="h-2.5 w-2.5" />
+                                  ~{model.benchmarks.tokensPerSec} t/s
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Expanded Benchmark Panel */}
+                          {expandedBenchmarks[model.id] && (
+                            <div className="mt-3 rounded-xl border border-studio-border/80 bg-studio-bg/95 p-3.5 space-y-3 shadow-inner">
+                              {/* Highlight & Spec Banner */}
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-studio-border/40">
+                                <div className="flex items-start sm:items-center gap-2">
+                                  <TrendingUp className="h-4 w-4 text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
+                                  <span className="text-[11px] text-studio-text font-medium leading-relaxed">
+                                    {model.benchmarks.strengths}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0 text-[10px] flex-wrap">
+                                  <span className="rounded bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 font-semibold text-emerald-400 flex items-center gap-1">
+                                    <Zap className="h-3 w-3" />
+                                    ~{model.benchmarks.tokensPerSec} tok/s (Metal/GPU)
+                                  </span>
+                                  <span className="rounded bg-blue-500/10 border border-blue-500/30 px-2 py-0.5 font-semibold text-blue-300">
+                                    {model.quantization} (Quant Loss &lt; 0.5%)
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* 5-Column Benchmark Metrics Grid */}
+                              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                                {/* Metric 1: MMLU */}
+                                <div className="rounded-lg border border-studio-border/60 bg-studio-card/80 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-studio-muted font-medium">MMLU</span>
+                                    <span className="font-bold text-white font-mono">{model.benchmarks.mmlu}%</span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-studio-bg overflow-hidden">
+                                    <div
+                                      className="h-full bg-blue-500 rounded-full transition-all duration-500"
+                                      style={{ width: `${Math.min(100, model.benchmarks.mmlu)}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[9px] text-studio-muted block">General Knowledge</span>
+                                </div>
+
+                                {/* Metric 2: MATH */}
+                                <div className="rounded-lg border border-studio-border/60 bg-studio-card/80 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-studio-muted font-medium">MATH</span>
+                                    <span className="font-bold text-purple-300 font-mono">{model.benchmarks.math}%</span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-studio-bg overflow-hidden">
+                                    <div
+                                      className="h-full bg-purple-500 rounded-full transition-all duration-500"
+                                      style={{ width: `${Math.min(100, model.benchmarks.math)}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[9px] text-studio-muted block">Competition Math</span>
+                                </div>
+
+                                {/* Metric 3: GSM8K */}
+                                <div className="rounded-lg border border-studio-border/60 bg-studio-card/80 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-studio-muted font-medium">GSM8K</span>
+                                    <span className="font-bold text-amber-300 font-mono">{model.benchmarks.gsm8k}%</span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-studio-bg overflow-hidden">
+                                    <div
+                                      className="h-full bg-amber-500 rounded-full transition-all duration-500"
+                                      style={{ width: `${Math.min(100, model.benchmarks.gsm8k)}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[9px] text-studio-muted block">Word Problem Logic</span>
+                                </div>
+
+                                {/* Metric 4: HumanEval */}
+                                <div className="rounded-lg border border-studio-border/60 bg-studio-card/80 p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-studio-muted font-medium">HumanEval</span>
+                                    <span className="font-bold text-emerald-300 font-mono">{model.benchmarks.humaneval}%</span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-studio-bg overflow-hidden">
+                                    <div
+                                      className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+                                      style={{ width: `${Math.min(100, model.benchmarks.humaneval)}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[9px] text-studio-muted block">Code & Syntax Logic</span>
+                                </div>
+
+                                {/* Metric 5: GPQA */}
+                                <div className="rounded-lg border border-studio-border/60 bg-studio-card/80 p-2.5 space-y-1.5 col-span-2 sm:col-span-1">
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-studio-muted font-medium">GPQA</span>
+                                    <span className="font-bold text-rose-300 font-mono">{model.benchmarks.gpqa}%</span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-studio-bg overflow-hidden">
+                                    <div
+                                      className="h-full bg-rose-500 rounded-full transition-all duration-500"
+                                      style={{ width: `${Math.min(100, model.benchmarks.gpqa)}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[9px] text-studio-muted block">Graduate Science QA</span>
+                                </div>
+                              </div>
+
+                              {/* Execution Budget & Compatibility Strip */}
+                              <div className="flex items-center justify-between text-[10px] text-studio-muted pt-1">
+                                <div className="flex items-center gap-3">
+                                  <span>
+                                    RAM Requirement: <strong className="text-studio-text">{model.recommendedRam}</strong>
+                                  </span>
+                                  <span>
+                                    Context Buffer: <strong className="text-studio-text">{(model.contextWindow / 1024).toFixed(0)}k Tokens</strong>
+                                  </span>
+                                  <span>
+                                    GPU Offload: <strong className="text-studio-text">{model.gpuLayers} Layers</strong>
+                                  </span>
+                                </div>
+                                <span className="text-blue-400 font-medium">
+                                  Airgapped Local Inference
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
