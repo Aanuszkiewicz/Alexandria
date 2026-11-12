@@ -493,21 +493,28 @@ pub struct DirectChatRequest {
 
 #[tauri::command]
 async fn direct_chat(request: DirectChatRequest) -> Result<String, String> {
-    if let Err(e) = sidecar::ensure_llama_server_running().await {
-        log::info!("[Sidecar] ensure_llama_server_running in direct_chat: {}", e);
-    }
-    let client = generation::LlamaClient::discover_or_new(request.port).await;
+    let port = match sidecar::ensure_llama_server_running().await {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log::warn!("[Sidecar] ensure_llama_server_running in direct_chat: {}", e);
+            request.port
+        }
+    };
+    let client = generation::LlamaClient::discover_or_new(port).await;
     let history = request.history.unwrap_or_default();
     client.direct_chat(&request.query, &history).await
 }
 
 #[tauri::command]
 async fn synthesize_answer(request: SynthesisRequest) -> Result<String, String> {
-    // Automatically ensure native Metal inference sidecar is running if local model exists
-    if let Err(e) = sidecar::ensure_llama_server_running().await {
-        log::info!("[Sidecar] ensure_llama_server_running: {}", e);
-    }
-    let client = generation::LlamaClient::discover_or_new(request.port).await;
+    let port = match sidecar::ensure_llama_server_running().await {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log::warn!("[Sidecar] ensure_llama_server_running in synthesize_answer: {}", e);
+            request.port
+        }
+    };
+    let client = generation::LlamaClient::discover_or_new(port).await;
     client.synthesize_grounded(&request.query, &request.passages).await
 }
 

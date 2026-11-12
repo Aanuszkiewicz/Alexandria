@@ -90,7 +90,7 @@ impl LlamaClient {
     pub async fn check_health(&self) -> bool {
         // 1. llama-server native health
         let health_url = format!("{}/health", self.base_url);
-        if let Ok(res) = self.http_client.get(&health_url).timeout(Duration::from_millis(400)).send().await {
+        if let Ok(res) = self.http_client.get(&health_url).timeout(Duration::from_millis(1500)).send().await {
             if res.status().is_success() {
                 return true;
             }
@@ -98,7 +98,7 @@ impl LlamaClient {
 
         // 2. OpenAI-compatible /v1/models (supported by llama-server, Ollama, LM Studio)
         let models_url = format!("{}/v1/models", self.base_url);
-        if let Ok(res) = self.http_client.get(&models_url).timeout(Duration::from_millis(400)).send().await {
+        if let Ok(res) = self.http_client.get(&models_url).timeout(Duration::from_millis(1500)).send().await {
             if res.status().is_success() {
                 return true;
             }
@@ -106,7 +106,7 @@ impl LlamaClient {
 
         // 3. Ollama native /api/version
         let ollama_url = format!("{}/api/version", self.base_url);
-        if let Ok(res) = self.http_client.get(&ollama_url).timeout(Duration::from_millis(400)).send().await {
+        if let Ok(res) = self.http_client.get(&ollama_url).timeout(Duration::from_millis(1500)).send().await {
             if res.status().is_success() {
                 return true;
             }
@@ -248,8 +248,12 @@ impl LlamaClient {
         }
 
         if self.check_health().await {
-            if let Ok(answer) = self.chat(&messages, 2048, 0.7).await {
-                return Ok(answer);
+            match self.chat(&messages, 2048, 0.7).await {
+                Ok(answer) => return Ok(answer),
+                Err(err) => {
+                    log::warn!("[DirectChat] chat error: {}", err);
+                    return Err(format!("Local model error: {}", err));
+                }
             }
         }
 

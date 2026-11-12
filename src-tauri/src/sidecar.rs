@@ -67,16 +67,22 @@ impl LlamaServerSupervisor {
         let crash_count = Arc::new(AtomicU32::new(0));
         let is_shutting_down = Arc::new(AtomicBool::new(false));
 
-        let model_str = model_path
+        let binary_canonical = std::fs::canonicalize(binary_path)
+            .unwrap_or_else(|_| binary_path.to_path_buf());
+        let model_canonical = std::fs::canonicalize(model_path)
+            .unwrap_or_else(|_| model_path.to_path_buf());
+
+        let model_str = model_canonical
             .to_str()
             .ok_or_else(|| "Invalid model path UTF-8 sequence".to_string())?;
 
-        let binary_dir = binary_path
+        let binary_dir = binary_canonical
             .parent()
             .ok_or_else(|| "Invalid binary parent directory".to_string())?;
 
-        let mut cmd = tokio::process::Command::new(binary_path);
+        let mut cmd = tokio::process::Command::new(&binary_canonical);
         cmd.current_dir(binary_dir);
+        cmd.env("DYLD_LIBRARY_PATH", binary_dir);
         cmd.args([
             "--host",
             "127.0.0.1",
@@ -95,7 +101,7 @@ impl LlamaServerSupervisor {
 
         let child = cmd
             .spawn()
-            .map_err(|e| format!("Failed spawning llama-server process at {:?}: {}", binary_path, e))?;
+            .map_err(|e| format!("Failed spawning llama-server process at {:?}: {}", binary_canonical, e))?;
 
         // Block until health endpoint returns HTTP 200 OK
         Self::poll_health_check(assigned_port, Duration::from_secs(45)).await?;
@@ -103,7 +109,7 @@ impl LlamaServerSupervisor {
         Ok(Self {
             child_process: Some(SupervisorChild::Process(child)),
             port: assigned_port,
-            model_path: model_path.to_path_buf(),
+            model_path: model_canonical,
             gpu_layers,
             ctx_size,
             crash_count,
@@ -249,11 +255,17 @@ impl Drop for LlamaServerSupervisor {
 pub fn resolve_server_binary() -> Option<PathBuf> {
     let data_dir = crate::storage::resolve_data_dir();
     let data_bin = data_dir.join("bin").join("llama-server");
+    if let Ok(canon) = std::fs::canonicalize(&data_bin) {
+        return Some(canon);
+    }
     if data_bin.exists() {
         return Some(data_bin);
     }
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let dev_bin = project_root.join("data").join("bin").join("llama-server");
+    if let Ok(canon) = std::fs::canonicalize(&dev_bin) {
+        return Some(canon);
+    }
     if dev_bin.exists() {
         return Some(dev_bin);
     }
@@ -264,11 +276,17 @@ pub fn resolve_server_binary() -> Option<PathBuf> {
 pub fn resolve_model_path() -> Option<PathBuf> {
     let data_dir = crate::storage::resolve_data_dir();
     let data_model = data_dir.join("models").join("Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+    if let Ok(canon) = std::fs::canonicalize(&data_model) {
+        return Some(canon);
+    }
     if data_model.exists() {
         return Some(data_model);
     }
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let dev_model = project_root.join("data").join("models").join("Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+    if let Ok(canon) = std::fs::canonicalize(&dev_model) {
+        return Some(canon);
+    }
     if dev_model.exists() {
         return Some(dev_model);
     }
@@ -302,7 +320,11 @@ pub async fn ensure_llama_server_running() -> Result<u16, String> {
     let model = resolve_model_path()
         .ok_or_else(|| "GGUF model not found on local system (checked data/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf)".to_string())?;
 
-    let port = DEFAULT_LLAMA_PORT;
+    let port = if std::net::TcpListener::bind(format!("127.0.0.1:{}", DEFAULT_LLAMA_PORT)).is_ok() {
+        DEFAULT_LLAMA_PORT
+    } else {
+        LlamaServerSupervisor::find_available_port()
+    };
     let sup = LlamaServerSupervisor::spawn_process(&binary, &model, Some(port), 99, 4096).await?;
     let assigned_port = sup.port;
     *guard = Some(sup);
@@ -326,5 +348,18 @@ mod tests {
         let unused_port = LlamaServerSupervisor::find_available_port();
         let res = LlamaServerSupervisor::poll_health_check(unused_port, Duration::from_millis(250)).await;
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_ensure_llama_server_and_query() {
+        let port_res = ensure_llama_server_running().await;
+        assert!(port_res.is_ok(), "Failed ensuring llama-server: {:?}", port_res.err());
+        let port = port_res.unwrap();
+        let client = crate::generation::LlamaClient::new(port);
+        assert!(client.check_health().await);
+        let answer = client.complete_chat("You are a helpful assistant.", "Answer in one word: what is 2+2?", 64, 0.1).await;
+        assert!(answer.is_ok(), "Chat failed: {:?}", answer.err());
+        let text = answer.unwrap();
+        assert!(text.contains("4"));
     }
 }
