@@ -24,7 +24,7 @@ summary: >-
 
 # Security Model & Zero-Network Airgap Hardening
 
-The **Local Wikipedia Research Studio** is built on a strict zero-network mandate: knowledge synthesis must run entirely on consumer hardware without remote dependencies, telemetry, or network exposure.
+**Alexandria** is built on a strict zero-network mandate: knowledge synthesis must run entirely on consumer hardware without remote dependencies, telemetry, or network exposure.
 
 ## 1. Network Airgap Guarantees
 

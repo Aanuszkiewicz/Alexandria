@@ -10,8 +10,8 @@ use std::io::BufReader;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use research_studio_lib::storage::lance::{LanceStorage, WikiChunkRecord};
-use research_studio_lib::storage::tantivy::TantivySearcher;
+use alexandria_lib::storage::lance::{LanceStorage, WikiChunkRecord};
+use alexandria_lib::storage::tantivy::TantivySearcher;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

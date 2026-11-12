@@ -18,14 +18,14 @@ affected_components:
   - "src-tauri/"
   - "src/"
 summary: >-
-  Architectural overview of the Local Wikipedia Research Studio, specifying the
+  Architectural overview of Alexandria, specifying the
   decoupled Tauri v2 desktop shell, native Rust storage/retrieval engine, and
   isolated llama.cpp inference sidecar.
 ---
 
 # High-Level System Architecture
 
-The **Local Wikipedia Research Studio** is a zero-network, privacy-first desktop application engineered for local knowledge synthesis, evidence-grounded question answering, and exploratory note-taking. It runs entirely on local consumer hardware without sending telemetry, queries, or documents to remote servers.
+**Alexandria** is a zero-network, privacy-first desktop application engineered for local knowledge synthesis, evidence-grounded question answering, and exploratory note-taking. It runs entirely on local consumer hardware without sending telemetry, queries, or documents to remote servers.
 
 ## Core Design Principles
 

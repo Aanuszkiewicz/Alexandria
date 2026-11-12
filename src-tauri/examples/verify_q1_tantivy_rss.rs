@@ -8,8 +8,8 @@
 
 use std::time::Instant;
 use tempfile::tempdir;
-use research_studio_lib::storage::lance::WikiChunkRecord;
-use research_studio_lib::storage::tantivy::TantivySearcher;
+use alexandria_lib::storage::lance::WikiChunkRecord;
+use alexandria_lib::storage::tantivy::TantivySearcher;
 
 /// Retrieve current resident set size (RSS) in megabytes on macOS / Unix.
 fn get_resident_set_size_mb() -> f64 {

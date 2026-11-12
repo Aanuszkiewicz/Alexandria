@@ -24,7 +24,7 @@ summary: >-
 
 # SQLite Application State & Local Notebook Schema
 
-The **Local Wikipedia Research Studio** maintains distinct storage layers:
+The **Alexandria Research Engine** maintains distinct storage layers:
 1. `data/corpus.lance`: Read-heavy, immutable Stratified vector database.
 2. `data/tantivy_index`: Read-heavy, inverted BM25 lexical index.
 3. `data/app_state.sqlite`: Read/write embedded SQLite store managing user work products, active research notebooks, project notes, and scoped sources.

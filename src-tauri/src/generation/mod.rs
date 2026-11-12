@@ -272,7 +272,7 @@ impl LlamaClient {
         temperature: f32,
     ) -> Result<String, String> {
         self.complete_chat(
-            "You are the grounded research engine within Research Studio.",
+            "You are Alexandria, the evidence-grounded research engine. Own your intelligence.",
             prompt,
             max_tokens,
             temperature,
@@ -428,7 +428,7 @@ impl LlamaClient {
                         format!("{:.4}", result)
                     };
                     return Some(format!(
-                        "{} = {}\n\n*(Note: Research Studio is an evidence-grounded research assistant. For encyclopedic research, ask about topics in your indexed Wikipedia library.)*",
+                        "{} = {}\n\n*(Note: Alexandria is an evidence-grounded research assistant. For encyclopedic research, ask about topics in your indexed library.)*",
                         trimmed, formatted
                     ));
                 }
@@ -443,7 +443,7 @@ impl LlamaClient {
         let cleaned = q.trim_end_matches('?').trim_end_matches('!').trim();
         match cleaned {
             "hi" | "hello" | "hey" | "greetings" => Some(
-                "Hello! I am your Local Wikipedia Research Assistant. I synthesize grounded answers with citations based on your indexed corpus (currently loaded with solid-state battery & materials science research).\n\nTry asking: *\"What are the primary dendrite mitigation techniques?\"* or *\"How do fast ion conductors work?\"*".to_string()
+                "Hello! I am Alexandria, your privacy-first local AI assistant. I synthesize grounded answers with citations based on your indexed corpus (currently loaded with solid-state battery & materials science research).\n\nTry asking: *\"What are the primary dendrite mitigation techniques?\"* or *\"How do fast ion conductors work?\"*".to_string()
             ),
             "who are you" | "what are you" | "what is this" | "help" => Some(
                 "I am the Alexandria research assistant. I run 100% locally on your hardware with zero telemetry. My answers are strictly grounded in your local Wikipedia index with interactive [1] citations linking directly to verified source passages.".to_string()
