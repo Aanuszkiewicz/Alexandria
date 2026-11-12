@@ -30,6 +30,7 @@ interface SourcesDrawerProps {
   onAddNote: (folder?: string) => void;
   onDeleteNote: (id: string) => void;
   onSelectEvidence: (evidence: any) => void;
+  onSelectArticle?: (title: string) => void;
 }
 
 export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
@@ -45,6 +46,7 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
   onAddNote,
   onDeleteNote,
   onSelectEvidence,
+  onSelectArticle,
 }) => {
   const [newPinInput, setNewPinInput] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -62,6 +64,10 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
   };
 
   const handlePinClick = async (pin: PinnedSource) => {
+    if (onSelectArticle) {
+      onSelectArticle(pin.title);
+      return;
+    }
     setLoadingPinId(pin.id);
     try {
       const candidates = await api.searchCorpus(pin.title, 1, [pin.title]);

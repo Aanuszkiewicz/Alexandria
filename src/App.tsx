@@ -2,8 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { SourcesDrawer } from './components/sources/SourcesDrawer';
 import { NotebookCanvas } from './components/editor/NotebookCanvas';
 import { ResearchChat } from './components/chat/ResearchChat';
-import { EvidenceCard } from './components/evidence/EvidenceCard';
-import { FullArticleModal } from './components/evidence/FullArticleModal';
+import { SourceNoteCanvas } from './components/evidence/SourceNoteCanvas';
 import { NotebooksModal } from './components/notebooks/NotebooksModal';
 import { 
   CitationEvidence, 
@@ -15,7 +14,7 @@ import {
   ChatThread,
   FullArticleRecord
 } from './types';
-import { Cpu, ShieldCheck, User, ChevronDown } from 'lucide-react';
+import { Cpu, ShieldCheck, User, ChevronDown, FileText, BookOpen, Lock, X } from 'lucide-react';
 import { api } from './services/tauri';
 import { ProfileModal } from './components/profile/ProfileModal';
 
@@ -104,13 +103,17 @@ export const App: React.FC = () => {
   const [activeNoteId, setActiveNoteId] = useState<string>('default_notebook');
   const [markdownContent, setMarkdownContent] = useState(INITIAL_NOTEBOOK_MARKDOWN);
   const [globalWikiEnabled, setGlobalWikiEnabled] = useState(true);
-  const [selectedEvidence, setSelectedEvidence] = useState<CitationEvidence | null>(null);
   const [evidenceRegistry, setEvidenceRegistry] = useState<Record<number, CitationEvidence>>(INITIAL_EVIDENCE);
   const [isGenerating, setIsGenerating] = useState(false);
 
-  // Full Article Modal state
-  const [fullArticleRecord, setFullArticleRecord] = useState<FullArticleRecord | null>(null);
-  const [isFullArticleModalOpen, setIsFullArticleModalOpen] = useState(false);
+  // Active Source Document state (displayed in center pane where notes usually are)
+  const [activeSource, setActiveSource] = useState<{
+    title: string;
+    sectionPath?: string;
+    evidence?: CitationEvidence;
+    fullArticle?: FullArticleRecord;
+    mode: 'passage' | 'full';
+  } | null>(null);
 
   // Chat Threads state
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([
@@ -305,6 +308,7 @@ export const App: React.FC = () => {
     // 2. Switch notebook
     setActiveNotebookId(notebookId);
     setActiveNoteId(notebookId);
+    setActiveSource(null);
 
     // 3. Load target notebook content
     const target = await api.loadNotebookState(notebookId);
@@ -386,6 +390,7 @@ export const App: React.FC = () => {
     }
 
     setActiveNoteId(id);
+    setActiveSource(null);
     if (id === activeNotebookId || id === 'default_notebook') {
       const saved = await api.loadNotebookState(id);
       setMarkdownContent(saved?.content || INITIAL_NOTEBOOK_MARKDOWN);
@@ -417,6 +422,7 @@ export const App: React.FC = () => {
     await api.saveProjectNote(newNote);
     setProjectNotes((prev) => [newNote, ...prev]);
     setActiveNoteId(newNote.id);
+    setActiveSource(null);
     setMarkdownContent(newNote.content || '');
   };
 
@@ -603,21 +609,37 @@ export const App: React.FC = () => {
     setPinnedArticles((prev) => prev.filter((p) => p.id !== id));
   };
 
-  // Open Full Article reader modal
-  const handleOpenFullArticle = async (title: string) => {
+  // Open Source Document inside center canvas where notes usually are (no pop-outs)
+  const handleOpenSource = async (
+    title: string,
+    evidence?: CitationEvidence,
+    defaultMode: 'passage' | 'full' = 'passage'
+  ) => {
+    let fullArt: FullArticleRecord | undefined = undefined;
     try {
-      const article = await api.getFullArticle(title);
-      setFullArticleRecord(article);
-      setIsFullArticleModalOpen(true);
+      fullArt = await api.getFullArticle(title);
     } catch (err) {
-      console.error('Failed opening full article:', err);
+      console.warn('Failed opening full article for source view:', err);
     }
+
+    setActiveSource({
+      title,
+      sectionPath: evidence?.sectionPath || (fullArt?.sections?.[0]?.sectionPath ?? 'Overview'),
+      evidence,
+      fullArticle: fullArt,
+      mode: evidence ? defaultMode : 'full',
+    });
   };
 
   const currentNotebookTitle = notebooks.find(n => n.id === activeNotebookId)?.title || 'Notebook';
-  const activeDocTitle = activeNoteId === activeNotebookId
-    ? `Notebook: ${currentNotebookTitle}`
-    : `Project Note: ${projectNotes.find((n) => n.id === activeNoteId)?.filename || 'Untitled.md'}`;
+  const activeNoteTitle = activeNoteId === activeNotebookId
+    ? currentNotebookTitle
+    : (projectNotes.find((n) => n.id === activeNoteId)?.title || 'Project Note');
+  const activeDocTitle = activeSource
+    ? `Source: [[${activeSource.title}]] (Read-Only)`
+    : (activeNoteId === activeNotebookId
+        ? `Notebook: ${currentNotebookTitle}`
+        : `Project Note: ${projectNotes.find((n) => n.id === activeNoteId)?.filename || 'Untitled.md'}`);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-studio-bg text-studio-text">
@@ -692,19 +714,91 @@ export const App: React.FC = () => {
           onSynthesizePinned={() => handleSendMessage(`Synthesize a comprehensive research overview across pinned sources: ${pinnedArticles.map(p => `[[${p.title}]]`).join(", ")}`)}
           projectNotes={projectNotes}
           activeNoteId={activeNoteId}
-          onSelectNote={handleSelectNote}
-          onAddNote={handleAddNote}
+          onSelectNote={(id) => {
+            handleSelectNote(id);
+            setActiveSource(null);
+          }}
+          onAddNote={(folder) => {
+            handleAddNote(folder);
+            setActiveSource(null);
+          }}
           onDeleteNote={handleDeleteNote}
-          onSelectEvidence={setSelectedEvidence}
+          onSelectEvidence={(evidence) => handleOpenSource(evidence.articleTitle, evidence, 'passage')}
+          onSelectArticle={(title) => handleOpenSource(title, undefined, 'full')}
         />
 
-        <NotebookCanvas
-          content={markdownContent}
-          onChange={setMarkdownContent}
-          onCitationClick={setSelectedEvidence}
-          evidenceRegistry={evidenceRegistry}
-          onPinArticle={handleAddPinned}
-        />
+        {/* Center Panel: Seamless Tab Bar + Note Canvas OR Read-Only Source Canvas */}
+        <div className="flex flex-1 flex-col overflow-hidden bg-studio-bg">
+          {/* Top Tab Bar: Seamlessly switch between active note and read-only source document */}
+          <div className="flex h-10 shrink-0 items-center justify-between border-b border-studio-border bg-studio-panel/80 px-4 select-none">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                onClick={() => setActiveSource(null)}
+                className={`flex items-center gap-2 px-3 py-1 text-xs rounded-lg transition-colors cursor-pointer ${
+                  !activeSource 
+                    ? 'bg-studio-card text-white font-semibold border border-studio-border shadow-xs' 
+                    : 'text-studio-muted hover:text-studio-text hover:bg-studio-card/50'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                <span className="truncate max-w-[200px]">{activeNoteTitle}</span>
+              </button>
+
+              {activeSource && (
+                <div className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-300 font-semibold shadow-xs">
+                  <BookOpen className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                  <span className="truncate max-w-[200px]">{activeSource.title}</span>
+                  <span className="text-[10px] text-blue-400/80 font-normal ml-0.5 shrink-0">
+                    ({activeSource.mode === 'full' ? 'Full Article' : 'Source Excerpt'})
+                  </span>
+                  <button
+                    onClick={() => setActiveSource(null)}
+                    className="ml-1 p-0.5 rounded hover:bg-blue-500/20 text-blue-300 hover:text-white transition-colors cursor-pointer"
+                    title="Close source view and return to note"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="text-[11px] text-studio-muted shrink-0">
+              {activeSource ? (
+                <span className="flex items-center gap-1 text-blue-400/90 font-mono text-[10px]">
+                  <Lock className="h-3 w-3" />
+                  <span>READ ONLY SOURCE</span>
+                </span>
+              ) : (
+                <span>Auto-saved to SQLite</span>
+              )}
+            </div>
+          </div>
+
+          {/* Active Canvas Body: View source where notes usually are, or view editable note */}
+          {activeSource ? (
+            <SourceNoteCanvas
+              title={activeSource.title}
+              sectionPath={activeSource.sectionPath}
+              evidence={activeSource.evidence}
+              fullArticle={activeSource.fullArticle}
+              mode={activeSource.mode}
+              onModeChange={(mode) => setActiveSource(prev => prev ? { ...prev, mode } : null)}
+              onClose={() => setActiveSource(null)}
+              onPinArticle={(title) => handleAddPinned(title)}
+              isPinned={pinnedArticles.some(p => p.title.toLowerCase() === activeSource.title.toLowerCase())}
+              onInsertToNote={(text) => handleInsertToCanvas(text)}
+              onAskChat={(query) => handleSendMessage(query)}
+            />
+          ) : (
+            <NotebookCanvas
+              content={markdownContent}
+              onChange={setMarkdownContent}
+              onCitationClick={(evidence) => handleOpenSource(evidence.articleTitle, evidence, 'passage')}
+              evidenceRegistry={evidenceRegistry}
+              onPinArticle={handleAddPinned}
+            />
+          )}
+        </div>
 
         <ResearchChat
           threads={chatThreads}
@@ -715,7 +809,7 @@ export const App: React.FC = () => {
           messages={activeMessages}
           onSendMessage={handleSendMessage}
           onInsertToCanvas={handleInsertToCanvas}
-          onCitationClick={setSelectedEvidence}
+          onCitationClick={(evidence) => handleOpenSource(evidence.articleTitle, evidence, 'passage')}
           isGenerating={isGenerating}
           isRagEnabled={globalWikiEnabled}
           onToggleRag={setGlobalWikiEnabled}
@@ -723,23 +817,6 @@ export const App: React.FC = () => {
           onToggleCollapse={() => setIsChatCollapsed(prev => !prev)}
         />
       </div>
-
-      {/* Interactive Evidence Card Modal with Full Article Action */}
-      <EvidenceCard
-        evidence={selectedEvidence}
-        onClose={() => setSelectedEvidence(null)}
-        onPinArticle={(title) => handleAddPinned(title)}
-        onOpenFullArticle={handleOpenFullArticle}
-      />
-
-      {/* Full Article Reader Modal */}
-      <FullArticleModal
-        article={fullArticleRecord}
-        isOpen={isFullArticleModalOpen}
-        onClose={() => setIsFullArticleModalOpen(false)}
-        onPinArticle={(title) => handleAddPinned(title)}
-        isPinned={pinnedArticles.some(p => p.title.toLowerCase() === fullArticleRecord?.title.toLowerCase())}
-      />
 
       {/* Notebooks Switcher Modal */}
       <NotebooksModal
