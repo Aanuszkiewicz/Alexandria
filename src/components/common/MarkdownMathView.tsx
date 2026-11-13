@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import katex from 'katex';
-import { BookOpen } from 'lucide-react';
+import { BookOpen, Copy, Check } from 'lucide-react';
 import { CitationEvidence } from '../../types';
 
 interface MarkdownMathViewProps {
@@ -16,6 +16,7 @@ interface MarkdownMathViewProps {
 interface MarkdownBlock {
   type: 'h1' | 'h2' | 'h3' | 'blockquote' | 'math-block' | 'code-block' | 'list-item' | 'paragraph' | 'blank';
   content: string;
+  lang?: string;
 }
 
 function renderKatexHtml(tex: string, displayMode: boolean): string {
@@ -30,6 +31,59 @@ function renderKatexHtml(tex: string, displayMode: boolean): string {
   }
 }
 
+const CodeBlockCard: React.FC<{ code: string; lang?: string }> = ({ code, lang }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="my-3 rounded-xl border border-studio-border bg-[#0a0b10] shadow-sm overflow-hidden text-xs font-mono">
+      {/* Terminal Title Bar */}
+      <div className="flex h-8 items-center justify-between border-b border-studio-border/60 bg-studio-card/60 px-3 select-none">
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 opacity-60">
+            <span className="h-2 w-2 rounded-full bg-red-400" />
+            <span className="h-2 w-2 rounded-full bg-amber-400" />
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+          </div>
+          {lang && (
+            <span className="text-[10px] uppercase font-bold tracking-wider text-amber-400/90 ml-1">
+              {lang}
+            </span>
+          )}
+        </div>
+
+        <button
+          onClick={handleCopy}
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-studio-muted hover:text-white hover:bg-studio-border transition-colors cursor-pointer"
+          title="Copy code to clipboard"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" />
+              <span className="text-emerald-400 font-sans font-medium">Copied!</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span className="font-sans">Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Code Content */}
+      <pre className="p-3.5 overflow-x-auto text-xs leading-relaxed text-gray-200 selection:bg-amber-500/30">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+};
+
 function parseMarkdownBlocks(md: string): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   const lines = md.split('\n');
@@ -37,6 +91,7 @@ function parseMarkdownBlocks(md: string): MarkdownBlock[] {
   let mathBuffer: string[] = [];
   let inCodeBlock = false;
   let codeBuffer: string[] = [];
+  let currentCodeLang = '';
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -77,11 +132,17 @@ function parseMarkdownBlocks(md: string): MarkdownBlock[] {
     if (!inMathBlock && trimmed.startsWith('```')) {
       if (!inCodeBlock) {
         inCodeBlock = true;
+        currentCodeLang = trimmed.slice(3).trim();
         codeBuffer = [];
       } else {
         inCodeBlock = false;
-        blocks.push({ type: 'code-block', content: codeBuffer.join('\n') });
+        blocks.push({ 
+          type: 'code-block', 
+          content: codeBuffer.join('\n'),
+          lang: currentCodeLang
+        });
         codeBuffer = [];
+        currentCodeLang = '';
       }
       continue;
     }
@@ -113,7 +174,11 @@ function parseMarkdownBlocks(md: string): MarkdownBlock[] {
     blocks.push({ type: 'math-block', content: mathBuffer.join('\n').trim() });
   }
   if (inCodeBlock && codeBuffer.length > 0) {
-    blocks.push({ type: 'code-block', content: codeBuffer.join('\n') });
+    blocks.push({ 
+      type: 'code-block', 
+      content: codeBuffer.join('\n'),
+      lang: currentCodeLang
+    });
   }
 
   return blocks;
@@ -133,9 +198,10 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
   // Regex to detect:
   // 1. Inline display math: $$...$$
   // 2. Inline math: $...$ (requires non-space bounds)
-  // 3. WikiLink: [[...]]
-  // 4. Citation marker: [1], [2], etc.
-  const inlineTokenRegex = /(\$\$[\s\S]*?\$\$|(?<!\\)\$(?!\s)(?:[^\$\n]+?)(?<!\s)\$|\[\[.*?\]\]|\[\d+\])/g;
+  // 3. Inline code: `...`
+  // 4. WikiLink: [[...]]
+  // 5. Citation marker: [1], [2], etc.
+  const inlineTokenRegex = /(\$\$[\s\S]*?\$\$|(?<!\\)\$(?!\s)(?:[^\$\n]+?)(?<!\s)\$|`[^`\n]+`|\[\[.*?\]\]|\[\d+\])/g;
 
   const renderInlineElements = (text: string, blockKey: string | number) => {
     const parts = text.split(inlineTokenRegex);
@@ -167,7 +233,19 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
         );
       }
 
-      // 3. WikiLink: [[Article Title]]
+      // 3. Inline Code: `...`
+      if (part.startsWith('`') && part.endsWith('`') && part.length > 1) {
+        return (
+          <code
+            key={key}
+            className="rounded px-1.5 py-0.5 text-[11px] font-mono font-medium bg-amber-500/10 text-amber-300 border border-amber-500/25 mx-0.5 select-text"
+          >
+            {part.slice(1, -1)}
+          </code>
+        );
+      }
+
+      // 4. WikiLink: [[Article Title]]
       const wikiMatch = part.match(/^\[\[(.*?)\]\]$/);
       if (wikiMatch) {
         const articleTitle = wikiMatch[1];
@@ -184,7 +262,7 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
         );
       }
 
-      // 4. Citation Badge: [1], [2]
+      // 5. Citation Badge: [1], [2]
       const citeMatch = part.match(/^\[(\d+)\]$/);
       if (citeMatch) {
         const num = parseInt(citeMatch[1], 10);
@@ -201,7 +279,7 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
         );
       }
 
-      // 5. Normal text
+      // 6. Normal text
       return <span key={key}>{part}</span>;
     });
   };
@@ -240,6 +318,14 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
                 dangerouslySetInnerHTML={{ __html: renderKatexHtml(block.content, true) }}
               />
             );
+          case 'code-block':
+            return (
+              <CodeBlockCard
+                key={bIdx}
+                code={block.content}
+                lang={block.lang}
+              />
+            );
           case 'blockquote':
             return (
               <blockquote
@@ -248,15 +334,6 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
               >
                 {renderInlineElements(block.content, bIdx)}
               </blockquote>
-            );
-          case 'code-block':
-            return (
-              <pre
-                key={bIdx}
-                className="rounded-lg bg-studio-card/80 border border-studio-border p-3 overflow-x-auto text-xs font-mono text-gray-200 my-2"
-              >
-                <code>{block.content}</code>
-              </pre>
             );
           case 'list-item':
             return (

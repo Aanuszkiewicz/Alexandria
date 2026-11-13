@@ -360,16 +360,12 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
                 )}
               </div>
 
-              {msg.role === 'assistant' ? (
-                <MarkdownMathView
-                  content={msg.content}
-                  evidenceRegistry={msg.sources ? Object.fromEntries(msg.sources.map((s) => [s.index, s])) : {}}
-                  onCitationClick={onCitationClick}
-                  className="text-xs"
-                />
-              ) : (
-                <div className="whitespace-pre-wrap select-text">{msg.content}</div>
-              )}
+              <MarkdownMathView
+                content={msg.content}
+                evidenceRegistry={msg.sources ? Object.fromEntries(msg.sources.map((s) => [s.index, s])) : {}}
+                onCitationClick={onCitationClick}
+                className="text-xs"
+              />
 
               {/* Render Sources Used if RAG was active */}
               {msg.sources && msg.sources.length > 0 && (

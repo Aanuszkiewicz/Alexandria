@@ -120,3 +120,35 @@ body {
   margin: 0.85rem 0;
   overflow-x: auto;
 }
+
+/* Code Blocks and Monospace Inline Code in TipTap and Preview */
+.tiptap pre {
+  background: #0a0b10;
+  border: 1px solid #242735;
+  border-radius: 0.75rem;
+  padding: 0.875rem 1.125rem;
+  margin: 0.85rem 0;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: #e2e8f0;
+}
+
+.tiptap pre code {
+  background: transparent;
+  padding: 0;
+  border: none;
+  font-size: inherit;
+  color: inherit;
+}
+
+.tiptap code {
+  background: rgba(217, 119, 6, 0.12);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 0.375rem;
+  padding: 0.15rem 0.35rem;
+  font-size: 0.85em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}

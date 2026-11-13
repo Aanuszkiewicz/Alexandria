@@ -25,31 +25,75 @@ type ViewMode = 'preview' | 'tiptap' | 'markdown';
 
 function markdownToHtml(md: string): string {
   if (!md) return '<p></p>';
-  return md
-    .split('\n\n')
+
+  // 1. Extract and preserve code blocks before paragraph splitting
+  const codeBlocks: string[] = [];
+  let processed = md.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_match, lang, code) => {
+    const idx = codeBlocks.length;
+    const cleanCode = code.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    codeBlocks.push(`<pre><code class="${lang ? `language-${lang}` : ''}">${cleanCode}</code></pre>`);
+    return `\n\n___CODE_BLOCK_${idx}___\n\n`;
+  });
+
+  // 2. Ensure headings have paragraph boundaries
+  processed = processed.replace(/^(#{1,3}\s+.*$)/gm, '\n\n$1\n\n');
+
+  // 3. Process blocks
+  let html = processed
+    .split(/\n\s*\n/)
     .map((block) => {
       const trimmed = block.trim();
       if (!trimmed) return '';
+      if (trimmed.startsWith('___CODE_BLOCK_') && trimmed.endsWith('___')) {
+        return trimmed;
+      }
       if (trimmed.startsWith('# ')) {
-        return `<h1>${trimmed.replace('# ', '')}</h1>`;
+        return `<h1>${trimmed.replace(/^#\s+/, '')}</h1>`;
       }
       if (trimmed.startsWith('## ')) {
-        return `<h2>${trimmed.replace('## ', '')}</h2>`;
+        return `<h2>${trimmed.replace(/^##\s+/, '')}</h2>`;
       }
       if (trimmed.startsWith('### ')) {
-        return `<h3>${trimmed.replace('### ', '')}</h3>`;
+        return `<h3>${trimmed.replace(/^###\s+/, '')}</h3>`;
       }
-      return `<p>${trimmed.replace(/\n/g, '<br>')}</p>`;
+      if (trimmed.startsWith('> ')) {
+        return `<blockquote>${trimmed.replace(/^>\s*/gm, '')}</blockquote>`;
+      }
+
+      // Inline code
+      const inline = trimmed.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+      return `<p>${inline.replace(/\n/g, '<br>')}</p>`;
     })
     .join('');
+
+  // 4. Restore preserved code blocks
+  html = html.replace(/___CODE_BLOCK_(\d+)___/g, (_match, idx) => {
+    return codeBlocks[parseInt(idx, 10)] || '';
+  });
+
+  return html;
 }
 
 function htmlToMarkdown(html: string): string {
   if (!html) return '';
-  return html
+
+  // 1. Convert code blocks (<pre><code>)
+  let md = html.replace(/<pre><code(?:\s+class="language-([a-zA-Z0-9_-]*)")?>([\s\S]*?)<\/code><\/pre>/gi, (_match, lang, code) => {
+    const decoded = code
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&')
+      .replace(/<br\s*\/?>/gi, '\n');
+    return `\n\n\`\`\`${lang || ''}\n${decoded.trim()}\n\`\`\`\n\n`;
+  });
+
+  // 2. Convert headings, blockquotes, inline formatting
+  md = md
     .replace(/<h1>(.*?)<\/h1>/gi, '# $1\n\n')
     .replace(/<h2>(.*?)<\/h2>/gi, '## $1\n\n')
     .replace(/<h3>(.*?)<\/h3>/gi, '### $1\n\n')
+    .replace(/<blockquote>(.*?)<\/blockquote>/gi, '> $1\n\n')
+    .replace(/<code>(.*?)<\/code>/gi, '`$1`')
     .replace(/<p><br><\/p>/gi, '\n')
     .replace(/<p>(.*?)<\/p>/gi, '$1\n\n')
     .replace(/<br\s*\/?>/gi, '\n')
@@ -57,6 +101,8 @@ function htmlToMarkdown(html: string): string {
     .replace(/<em>(.*?)<\/em>/gi, '*$1*')
     .replace(/<[^>]+>/g, '')
     .trim();
+
+  return md.replace(/\n{3,}/g, '\n\n');
 }
 
 export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({

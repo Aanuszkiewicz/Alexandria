@@ -36,7 +36,14 @@ $$
 \\sigma(T) = \\frac{\\sigma_0}{T} \\exp\\left(-\\frac{E_a}{k_B T}\\right)
 $$
 
-Where $E_a$ is the activation barrier and $k_B$ is the Boltzmann constant.`;
+Where $E_a$ is the activation barrier and $k_B$ is the Boltzmann constant.
+
+\`\`\`python
+def arrhenius_conductivity(sigma_0: float, e_a: float, temp_k: float) -> float:
+    """Computes ionic conductivity using Arrhenius parameterization."""
+    k_b = 8.617e-5  # Boltzmann constant in eV/K
+    return (sigma_0 / temp_k) * np.exp(-e_a / (k_b * temp_k))
+\`\`\``;
 
 const INITIAL_EVIDENCE: Record<number, CitationEvidence> = {
   1: {
@@ -89,7 +96,22 @@ Lithium transference number $t_{\\text{Li}^+} \\ge 0.85$ required for suppressio
 
 ## Target Specifications
 - Minimum ionic conductivity: $10^{-3}\\text{ S/cm}$ at $25^\\circ\\text{C}$.
-- Shear modulus: $> 8.5\\text{ GPa}$ to prevent mechanical puncture.`,
+- Shear modulus: $> 8.5\\text{ GPa}$ to prevent mechanical puncture.
+
+## Simulation Script
+
+\`\`\`python
+import numpy as np
+
+def calculate_conductivity(D: float, n: float, T_kelvin: float = 298.15) -> float:
+    """Nernst-Einstein ionic conductivity calculation."""
+    q = 1.602e-19  # Elementary charge (Coulombs)
+    k_B = 1.3806e-23  # Boltzmann constant (J/K)
+    return (n * (q ** 2) * D) / (k_B * T_kelvin)
+
+sigma = calculate_conductivity(D=2.4e-8, n=1.8e28)
+print(f"Conductivity: {sigma:.4e} S/cm")
+\`\`\``,
     updatedAt: new Date().toISOString(),
     folder: 'Calculations'
   }
