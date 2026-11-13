@@ -40,10 +40,20 @@ The editor canvas uses the **TipTap** (ProseMirror-based) headless rich text fra
 - **Autocomplete Mechanism:** Typing `[[` triggers an asynchronous popup querying Tantivy for matching Wikipedia article titles in real time.
 - **Click Behavior:** Navigates to or pins the corresponding Wikipedia entry in the Sources Drawer.
 
+## LaTeX Math Rendering Engine (KaTeX)
+
+Both Preview Mode and Research Chat utilize an embedded **KaTeX** math engine (`src/components/common/MarkdownMathView.tsx`) with zero-latency client-side rendering:
+1. **Display Math Blocks (`$$ ... $$`):**
+   - Centered mathematical display equations with overflow scroll protection (`.math-block-container`).
+   - Supports multiline blocks, fractions, summations, integrals, Greek symbols, and matrices.
+2. **Inline Math (`$ ... $`):**
+   - Evaluates LaTeX expressions inline (e.g. `$E=mc^2$`, `$\sigma(T)$`) while safely discriminating against currency figures (`$100`).
+3. **Typography & Styling:** Bundled with KaTeX webfonts (`KaTeX_Main`, `KaTeX_Math`, `KaTeX_AMS`) styled for dark-scholar contrast (`#fef3c7` display math glow).
+
 ## Tri-Mode Canvas Architecture
 
 The canvas supports three synchronized views:
-1. **Preview:** Read-only rendered view highlighting interactive `[1]` citation chips and `[[WikiLinks]]`. Double-clicking anywhere on the preview canvas or clicking the edit quick-actions automatically switches to an editor.
+1. **Preview:** Read-only rendered view highlighting interactive `[1]` citation chips, `[[WikiLinks]]`, and full **KaTeX LaTeX math equations**. Double-clicking anywhere on the preview canvas automatically switches to the TipTap editor.
 2. **TipTap (Rich WYSIWYG):** Visual editor using ProseMirror nodes, bidirectional HTML/Markdown synchronization, and formatted text editing.
 3. **Markdown:** Direct access to raw Markdown source code with instant bidirectional state synchronization.
 
