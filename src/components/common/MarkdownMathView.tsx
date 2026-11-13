@@ -300,13 +300,13 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
             );
           case 'h2':
             return (
-              <h2 key={bIdx} className="text-xl font-semibold text-amber-200 mb-2 mt-4 tracking-tight">
+              <h2 key={bIdx} className="text-xl font-semibold text-slate-100 mb-2 mt-4 tracking-tight">
                 {renderInlineElements(block.content, bIdx)}
               </h2>
             );
           case 'h3':
             return (
-              <h3 key={bIdx} className="text-lg font-medium text-gray-200 mb-1.5 mt-3">
+              <h3 key={bIdx} className="text-lg font-medium text-slate-200 mb-1.5 mt-3">
                 {renderInlineElements(block.content, bIdx)}
               </h3>
             );

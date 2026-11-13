@@ -59,6 +59,14 @@ body {
   color: #f1f5f9;
 }
 
+.tiptap h3 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin-top: 0.85rem;
+  margin-bottom: 0.35rem;
+  color: #e2e8f0;
+}
+
 .tiptap blockquote {
   border-left: 3px solid #d97706;
   padding-left: 1rem;
