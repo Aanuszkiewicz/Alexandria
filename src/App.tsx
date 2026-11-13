@@ -14,7 +14,7 @@ import {
   ChatThread,
   FullArticleRecord
 } from './types';
-import { Cpu, ShieldCheck, User, ChevronDown, FileText, BookOpen, Lock, X } from 'lucide-react';
+import { Cpu, ShieldCheck, User, ChevronDown, FileText, BookOpen, X, Bookmark, FilePlus, MessageSquare, Check } from 'lucide-react';
 import { api } from './services/tauri';
 import { ProfileModal } from './components/profile/ProfileModal';
 
@@ -641,22 +641,75 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDropNoteId = (noteId: string) => {
+  const handleDropNoteId = async (noteId: string) => {
     if (noteId === 'default_notebook' || noteId === activeNotebookId) {
       setReferencedNote({
         id: noteId,
         title: currentNotebookTitle,
         content: markdownContent,
       });
-    } else {
-      const note = projectNotes.find((n) => n.id === noteId);
-      if (note) {
-        setReferencedNote({
-          id: note.id,
-          title: note.filename || note.title,
-          content: note.content || '',
-        });
+      return;
+    }
+
+    // Check project notes
+    const note = projectNotes.find((n) => n.id === noteId);
+    if (note) {
+      let content = note.content;
+      if (!content) {
+        try {
+          const fetched = await api.getProjectNote(noteId);
+          if (fetched && fetched.content) {
+            content = fetched.content;
+          }
+        } catch (err) {
+          console.warn('Failed to load project note for drop reference:', err);
+        }
       }
+      setReferencedNote({
+        id: note.id,
+        title: note.filename || note.title,
+        content: content || `# ${note.title}\n\n`,
+      });
+      return;
+    }
+
+    // Check notebooks
+    const nb = notebooks.find((n) => n.id === noteId);
+    if (nb) {
+      try {
+        const loaded = await api.loadNotebookState(nb.id);
+        setReferencedNote({
+          id: nb.id,
+          title: nb.title,
+          content: loaded?.content || '',
+        });
+      } catch (err) {
+        console.warn('Failed to load notebook for drop reference:', err);
+      }
+    }
+  };
+
+  const handleDropArticleTitle = async (title: string) => {
+    try {
+      const full = await api.getFullArticle(title);
+      let content = full?.fullText || '';
+      if (!content && full?.sections && full.sections.length > 0) {
+        content = full.sections.map((s) => `## ${s.sectionPath || 'Overview'}\n${s.text}`).join('\n\n');
+      }
+      if (!content) {
+        const candidates = await api.searchCorpus(title, 2);
+        const match = candidates.find((c) => c.articleTitle.toLowerCase() === title.toLowerCase()) || candidates[0];
+        if (match) {
+          content = match.text;
+        }
+      }
+      setReferencedNote({
+        id: `article_${title}`,
+        title: `[[${title}]]`,
+        content: content || `Overview of [[${title}]]`,
+      });
+    } catch (err) {
+      console.warn('Failed to load article for drag reference:', err);
     }
   };
 
@@ -805,31 +858,35 @@ export const App: React.FC = () => {
         {/* Center Panel: Seamless Tab Bar + Note Canvas OR Read-Only Source Canvas */}
         <div className="flex flex-1 flex-col overflow-hidden bg-studio-bg">
           {/* Top Tab Bar: Seamlessly switch between active note and read-only source document */}
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-studio-border bg-studio-panel/80 px-4 select-none">
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-studio-border bg-studio-panel/90 px-4 select-none backdrop-blur-sm">
+            {/* Left: Tab Switcher (Active Note vs Open Source Document) */}
             <div className="flex items-center gap-2 min-w-0">
+              {/* Tab 1: Active Editable Note */}
               <button
                 onClick={() => setActiveSource(null)}
-                className={`flex items-center gap-2 px-3 py-1 text-xs rounded-lg transition-colors cursor-pointer ${
+                className={`flex items-center gap-2 px-3 py-1.5 text-xs rounded-lg transition-all cursor-pointer ${
                   !activeSource 
-                    ? 'bg-studio-card text-amber-200 font-semibold border border-amber-500/30 shadow-xs' 
-                    : 'text-studio-muted hover:text-studio-text hover:bg-studio-card/50'
+                    ? 'bg-amber-600/20 text-amber-200 font-semibold border border-amber-500/40 shadow-xs' 
+                    : 'text-studio-muted hover:text-studio-text hover:bg-studio-card/60 border border-transparent'
                 }`}
+                title="Return to your editable note"
               >
                 <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                <span className="truncate max-w-[200px]">{activeNoteTitle}</span>
+                <span className="truncate max-w-[170px]">{activeNoteTitle}</span>
               </button>
 
+              {/* Tab 2: Open Source Document (if any) */}
               {activeSource && (
-                <div className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 font-semibold shadow-xs">
+                <div className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold shadow-xs">
                   <BookOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                  <span className="truncate max-w-[200px]">{activeSource.title}</span>
-                  <span className="text-[10px] text-amber-400/80 font-normal ml-0.5 shrink-0">
-                    ({activeSource.mode === 'full' ? 'Full Article' : 'Source Excerpt'})
+                  <span className="truncate max-w-[190px]">[[{activeSource.title}]]</span>
+                  <span className="text-[10px] text-amber-400/80 font-normal ml-0.5 shrink-0 hidden sm:inline">
+                    ({activeSource.mode === 'full' ? 'Full Article' : 'Excerpt'})
                   </span>
                   <button
                     onClick={() => setActiveSource(null)}
-                    className="ml-1 p-0.5 rounded hover:bg-amber-500/20 text-amber-300 hover:text-white transition-colors cursor-pointer"
-                    title="Close source view and return to note"
+                    className="ml-1 p-0.5 rounded hover:bg-amber-500/25 text-amber-300 hover:text-white transition-colors cursor-pointer"
+                    title="Close source tab and return to note"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -837,14 +894,82 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            <div className="text-[11px] text-studio-muted shrink-0">
+            {/* Right: Actions */}
+            <div className="flex items-center gap-2 shrink-0">
               {activeSource ? (
-                <span className="flex items-center gap-1 text-amber-400/90 font-mono text-[10px]">
-                  <Lock className="h-3 w-3" />
-                  <span>READ ONLY SOURCE</span>
-                </span>
+                <>
+                  {/* Segmented Mode Switcher (Passage | Full Article) if evidence passage exists */}
+                  {activeSource.evidence && (
+                    <div className="flex items-center rounded-lg border border-studio-border bg-studio-card p-0.5 text-xs">
+                      <button
+                        onClick={() => setActiveSource(prev => prev ? { ...prev, mode: 'passage' } : null)}
+                        className={`rounded-md px-2.5 py-0.5 text-xs font-medium transition-all cursor-pointer ${
+                          activeSource.mode === 'passage'
+                            ? 'bg-amber-600 text-white shadow-xs'
+                            : 'text-studio-muted hover:text-studio-text'
+                        }`}
+                      >
+                        Passage
+                      </button>
+                      <button
+                        onClick={() => setActiveSource(prev => prev ? { ...prev, mode: 'full' } : null)}
+                        className={`rounded-md px-2.5 py-0.5 text-xs font-medium transition-all cursor-pointer ${
+                          activeSource.mode === 'full'
+                            ? 'bg-amber-600 text-white shadow-xs'
+                            : 'text-studio-muted hover:text-studio-text'
+                        }`}
+                      >
+                        Full Article
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Insert excerpt to note */}
+                  <button
+                    onClick={() => {
+                      const excerpt = activeSource.evidence 
+                        ? `\n\n> "${activeSource.evidence.text}"\n> — [[${activeSource.title}]] (${activeSource.sectionPath || 'Overview'})\n`
+                        : `\n\n[[${activeSource.title}]]\n`;
+                      handleInsertToCanvas(excerpt);
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card px-2.5 py-1 text-xs font-medium text-studio-text hover:bg-studio-border hover:text-white transition-all cursor-pointer"
+                    title="Insert excerpt or wikilink into note"
+                  >
+                    <FilePlus className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="hidden sm:inline">Insert to Note</span>
+                  </button>
+
+                  {/* Pin Source Toggle */}
+                  <button
+                    onClick={() => handleAddPinned(activeSource.title)}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-all cursor-pointer ${
+                      pinnedArticles.some(p => p.title.toLowerCase() === activeSource.title.toLowerCase())
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                        : 'border-studio-border bg-studio-card text-studio-text hover:bg-studio-border hover:text-white'
+                    }`}
+                    title={pinnedArticles.some(p => p.title.toLowerCase() === activeSource.title.toLowerCase()) ? 'Pinned in research scope' : 'Pin to research scope'}
+                  >
+                    <Bookmark className="h-3.5 w-3.5 text-amber-400" />
+                    <span className="hidden md:inline">{pinnedArticles.some(p => p.title.toLowerCase() === activeSource.title.toLowerCase()) ? 'Pinned' : 'Pin'}</span>
+                  </button>
+
+                  {/* Ask Chat */}
+                  <button
+                    onClick={() => handleSendMessage(`What does [[${activeSource.title}]] say about ${activeSource.sectionPath || 'this topic'}?`)}
+                    className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-all cursor-pointer"
+                    title="Ask Research Chat about this source"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">Ask Chat</span>
+                  </button>
+                </>
               ) : (
-                <span>Auto-saved to SQLite</span>
+                <div className="flex items-center gap-2 text-[11px] text-studio-muted">
+                  <span className="flex items-center gap-1.5 text-studio-muted/80">
+                    <Check className="h-3 w-3 text-emerald-400" />
+                    <span>Auto-saved to SQLite</span>
+                  </span>
+                </div>
               )}
             </div>
           </div>
@@ -858,7 +983,6 @@ export const App: React.FC = () => {
               fullArticle={activeSource.fullArticle}
               mode={activeSource.mode}
               onModeChange={(mode) => setActiveSource(prev => prev ? { ...prev, mode } : null)}
-              onClose={() => setActiveSource(null)}
               onPinArticle={(title) => handleAddPinned(title)}
               isPinned={pinnedArticles.some(p => p.title.toLowerCase() === activeSource.title.toLowerCase())}
               onInsertToNote={(text) => handleInsertToCanvas(text)}
@@ -899,6 +1023,7 @@ export const App: React.FC = () => {
           }}
           onSetReferencedNote={setReferencedNote}
           onDropNoteId={handleDropNoteId}
+          onDropArticleTitle={handleDropArticleTitle}
         />
       </div>
 

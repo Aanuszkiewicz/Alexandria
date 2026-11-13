@@ -39,6 +39,7 @@ interface ResearchChatProps {
   activeNote?: { id: string; title: string; content: string } | null;
   onSetReferencedNote?: (note: { id: string; title: string; content: string } | null) => void;
   onDropNoteId?: (noteId: string) => void;
+  onDropArticleTitle?: (articleTitle: string) => void;
 }
 
 export const ResearchChat: React.FC<ResearchChatProps> = ({
@@ -60,11 +61,68 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
   activeNote = null,
   onSetReferencedNote,
   onDropNoteId,
+  onDropArticleTitle,
 }) => {
   const [input, setInput] = useState('');
   const [isThreadDropdownOpen, setIsThreadDropdownOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const dragCounterRef = useRef<number>(0);
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+      setIsDragOver(true);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!isDragOver) {
+      setIsDragOver(true);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current -= 1;
+    if (dragCounterRef.current <= 0) {
+      dragCounterRef.current = 0;
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDragOver(false);
+
+    const noteId = e.dataTransfer.getData('text/alexandria-note-id');
+    const articleTitle = e.dataTransfer.getData('text/alexandria-article-title');
+    const plainText = e.dataTransfer.getData('text/plain');
+
+    if (noteId && onDropNoteId) {
+      onDropNoteId(noteId);
+      return;
+    }
+    if (articleTitle && onDropArticleTitle) {
+      onDropArticleTitle(articleTitle);
+      return;
+    }
+    if (plainText) {
+      if (plainText.startsWith('alexandria-note:') && onDropNoteId) {
+        onDropNoteId(plainText.replace('alexandria-note:', ''));
+      } else if (plainText.startsWith('alexandria-article:') && onDropArticleTitle) {
+        onDropArticleTitle(plainText.replace('alexandria-article:', ''));
+      }
+    }
+  };
 
   // Auto-scroll to bottom whenever messages update or new tokens stream in
   useEffect(() => {
@@ -110,23 +168,26 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
 
   return (
     <aside 
-      onDragOver={(e) => {
-        e.preventDefault();
-        setIsDragOver(true);
-      }}
-      onDragLeave={() => setIsDragOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setIsDragOver(false);
-        const noteId = e.dataTransfer.getData('text/alexandria-note-id');
-        if (noteId && onDropNoteId) {
-          onDropNoteId(noteId);
-        }
-      }}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
       className={`relative flex h-full w-[410px] flex-col border-l border-studio-border bg-studio-panel select-none transition-all ${
-        isDragOver ? 'ring-2 ring-amber-500/50 bg-amber-950/10' : ''
+        isDragOver ? 'ring-2 ring-amber-500/80 bg-amber-950/20' : ''
       }`}
     >
+      {/* Visual Drop Overlay */}
+      {isDragOver && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-studio-panel/95 border-2 border-dashed border-amber-500 rounded-xl p-6 text-center backdrop-blur-md pointer-events-none animate-in fade-in duration-150">
+          <div className="rounded-2xl bg-amber-500/20 p-4 border border-amber-500/40 text-amber-300 mb-3 shadow-lg animate-bounce">
+            <FileText className="h-8 w-8" />
+          </div>
+          <h4 className="text-sm font-bold text-white tracking-wide">Drop Source to Reference</h4>
+          <p className="text-xs text-amber-300/80 mt-1.5 max-w-[220px]">
+            Inject note or article into LLM prompt context for grounded analysis
+          </p>
+        </div>
+      )}
       {/* Top Header */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-studio-border px-3 bg-studio-panel/70">
         {/* Chat Thread Selector Dropdown */}

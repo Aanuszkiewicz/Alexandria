@@ -12,7 +12,8 @@ import {
   Loader2,
   Sparkles,
   Folder,
-  FolderPlus
+  FolderPlus,
+  GripVertical
 } from 'lucide-react';
 import { PinnedSource, ProjectNote } from '../../types';
 import { api } from '../../services/tauri';
@@ -172,11 +173,19 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
             pinnedArticles.map((pin) => (
               <div
                 key={pin.id}
+                draggable={true}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/plain', `alexandria-article:${pin.title}`);
+                  e.dataTransfer.setData('text/alexandria-article-title', pin.title);
+                  e.dataTransfer.setData('text/alexandria-source-type', 'article');
+                  e.dataTransfer.effectAllowed = 'copy';
+                }}
                 onClick={() => handlePinClick(pin)}
-                className="group flex items-center justify-between rounded-md border border-studio-border/30 bg-studio-card/30 px-2.5 py-1.5 text-xs hover:border-amber-500/40 hover:bg-studio-card cursor-pointer transition-all"
-                title={`Click to inspect evidence for [[${pin.title}]]`}
+                className="group flex items-center justify-between rounded-md border border-studio-border/30 bg-studio-card/30 px-2 py-1.5 text-xs hover:border-amber-500/40 hover:bg-studio-card cursor-grab active:cursor-grabbing select-none transition-all"
+                title={`Click to inspect evidence or drag to Research Chat: [[${pin.title}]]`}
               >
-                <div className="flex items-center gap-2 truncate">
+                <div className="flex items-center gap-1.5 truncate flex-1 min-w-0">
+                  <GripVertical className="h-3 w-3 text-studio-muted/40 group-hover:text-amber-400/70 shrink-0" />
                   {loadingPinId === pin.id ? (
                     <Loader2 className="h-3.5 w-3.5 text-amber-400 animate-spin shrink-0" />
                   ) : (
@@ -284,26 +293,37 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
           <div className="space-y-1">
             {/* Primary Synthesis Notebook */}
             {(selectedFolder === 'all' || selectedFolder === 'General') && (
-              <button
+              <div
+                role="button"
+                tabIndex={0}
                 draggable={true}
                 onDragStart={(e) => {
+                  e.dataTransfer.setData('text/plain', 'alexandria-note:default_notebook');
                   e.dataTransfer.setData('text/alexandria-note-id', 'default_notebook');
                   e.dataTransfer.setData('text/alexandria-note-title', 'Comparative Electrolyte');
+                  e.dataTransfer.setData('text/alexandria-source-type', 'note');
                   e.dataTransfer.effectAllowed = 'copy';
                 }}
                 onClick={() => onSelectNote('default_notebook')}
-                className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-left transition-all cursor-grab active:cursor-grabbing ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectNote('default_notebook');
+                  }
+                }}
+                className={`group flex w-full items-center justify-between rounded px-2 py-1.5 text-xs text-left transition-all cursor-grab active:cursor-grabbing select-none ${
                   activeNoteId === 'default_notebook'
                     ? 'bg-amber-600/20 text-amber-300 font-semibold border border-amber-500/40'
-                    : 'text-studio-text hover:bg-studio-card'
+                    : 'text-studio-text hover:bg-studio-card border border-transparent'
                 }`}
-                title="Drag to Chat to reference this note"
+                title="Click to open or drag to Research Chat to reference"
               >
-                <div className="flex items-center gap-2 truncate">
+                <div className="flex items-center gap-1.5 truncate">
+                  <GripVertical className="h-3 w-3 text-studio-muted/40 group-hover:text-amber-400/70 shrink-0" />
                   <BookOpenCheck className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                   <span className="truncate">Comparative Electrolyte</span>
                 </div>
-              </button>
+              </div>
             )}
 
             {/* Individual Project Notes */}
@@ -312,21 +332,32 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
               .map((note) => (
                 <div
                   key={note.id}
+                  role="button"
+                  tabIndex={0}
                   draggable={true}
                   onDragStart={(e) => {
+                    e.dataTransfer.setData('text/plain', `alexandria-note:${note.id}`);
                     e.dataTransfer.setData('text/alexandria-note-id', note.id);
-                    e.dataTransfer.setData('text/alexandria-note-title', note.filename);
+                    e.dataTransfer.setData('text/alexandria-note-title', note.filename || note.title);
+                    e.dataTransfer.setData('text/alexandria-source-type', 'note');
                     e.dataTransfer.effectAllowed = 'copy';
                   }}
-                  className={`group flex items-center justify-between rounded px-2.5 py-1.5 text-xs transition-all cursor-grab active:cursor-grabbing ${
+                  className={`group flex items-center justify-between rounded px-2 py-1.5 text-xs transition-all cursor-grab active:cursor-grabbing select-none ${
                     activeNoteId === note.id
                       ? 'bg-amber-500/15 text-amber-200 font-semibold border border-amber-500/40'
-                      : 'text-studio-text hover:bg-studio-card'
+                      : 'text-studio-text hover:bg-studio-card border border-transparent'
                   }`}
                   onClick={() => onSelectNote(note.id)}
-                  title="Drag to Chat to reference this note"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectNote(note.id);
+                    }
+                  }}
+                  title="Click to open or drag to Research Chat to reference"
                 >
-                  <div className="flex items-center gap-2 truncate flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 truncate flex-1 min-w-0">
+                    <GripVertical className="h-3 w-3 text-studio-muted/40 group-hover:text-amber-400/70 shrink-0" />
                     <FileText className={`h-3.5 w-3.5 shrink-0 ${activeNoteId === note.id ? 'text-amber-400' : 'text-studio-muted'}`} />
                     <span className="truncate">{note.filename}</span>
                     <span className="text-[9px] text-studio-muted bg-studio-bg px-1 rounded border border-studio-border/40 shrink-0">

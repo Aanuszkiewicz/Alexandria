@@ -4,10 +4,8 @@ import {
   Bookmark, 
   Copy, 
   Check, 
-  ArrowLeft, 
   FilePlus, 
   MessageSquare, 
-  Lock, 
   Layers, 
   Tag,
   Hash,
@@ -24,7 +22,6 @@ interface SourceNoteCanvasProps {
   fullArticle?: FullArticleRecord;
   mode: 'passage' | 'full';
   onModeChange: (mode: 'passage' | 'full') => void;
-  onClose: () => void;
   onPinArticle: (title: string) => void;
   isPinned: boolean;
   onInsertToNote: (text: string) => void;
@@ -38,7 +35,6 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
   fullArticle,
   mode,
   onModeChange,
-  onClose,
   onPinArticle,
   isPinned,
   onInsertToNote,
@@ -63,121 +59,47 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
   const sections = fullArticle?.sections || [];
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-studio-bg select-text">
-      {/* Top Options & Actions Toolbar */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-studio-border bg-studio-panel/90 px-6 backdrop-blur-sm">
-        {/* Left: Back button & Breadcrumb / Mode Indicator */}
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            onClick={onClose}
-            className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card px-2.5 py-1 text-xs font-medium text-studio-muted hover:text-white hover:bg-studio-border transition-colors cursor-pointer"
-            title="Return to your editable note"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back to Notes</span>
-          </button>
-
-          <div className="h-4 w-px bg-studio-border" />
-
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="flex items-center gap-1 text-[11px] font-semibold text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full">
-              <Lock className="h-3 w-3" />
-              <span>Read-Only Source</span>
+    <div className="flex flex-1 flex-col overflow-y-auto px-8 py-6 bg-studio-bg select-text">
+      <div className="mx-auto max-w-3xl w-full space-y-6">
+        {/* Document Header & Metadata Pills */}
+        <div className="border-b border-studio-border/60 pb-5">
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
+              <BookOpen className="h-3 w-3 text-amber-400" />
+              <span>Wikipedia Corpus</span>
             </span>
 
-            <span className="text-xs text-studio-muted truncate">
-              [[{title}]] {sectionPath && `> ${sectionPath}`}
-            </span>
-          </div>
-        </div>
-
-        {/* Right: View Mode Toggle & Actions */}
-        <div className="flex items-center gap-2">
-          {/* Segmented Mode Switcher */}
-          {evidence && (
-            <div className="flex items-center rounded-lg border border-studio-border bg-studio-card p-0.5 text-xs">
-              <button
-                onClick={() => onModeChange('passage')}
-                className={`rounded-md px-2.5 py-0.5 font-medium transition-all cursor-pointer ${
-                  mode === 'passage'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'text-studio-muted hover:text-studio-text'
-                }`}
-              >
-                Passage
-              </button>
-              <button
-                onClick={() => onModeChange('full')}
-                className={`rounded-md px-2.5 py-0.5 font-medium transition-all cursor-pointer ${
-                  mode === 'full'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'text-studio-muted hover:text-studio-text'
-                }`}
-              >
-                Full Article ({sections.length || '1+'})
-              </button>
-            </div>
-          )}
-
-          {/* Insert to Note Button */}
-          <button
-            onClick={handleInsertExcerpt}
-            className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card px-2.5 py-1 text-xs font-medium text-studio-text hover:bg-studio-border hover:text-white transition-all cursor-pointer"
-            title="Insert this excerpt / citation into your active research note"
-          >
-            <FilePlus className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Insert to Note</span>
-          </button>
-
-          {/* Pin Source Button */}
-          <button
-            onClick={() => onPinArticle(title)}
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-all cursor-pointer ${
-              isPinned
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                : 'border-studio-border bg-studio-card text-studio-text hover:bg-studio-border hover:text-white'
-            }`}
-            title={isPinned ? 'Article is pinned to research scope' : 'Pin article to prioritize in hybrid search'}
-          >
-            <Bookmark className="h-3.5 w-3.5" />
-            <span>{isPinned ? 'Pinned' : 'Pin Source'}</span>
-          </button>
-
-          {/* Copy Citation */}
-          <button
-            onClick={() => handleCopyText(`[[${title}]]`, 'citation')}
-            className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border transition-all cursor-pointer"
-            title="Copy [[Article]] wikilink citation"
-          >
-            {copiedType === 'citation' ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                <span className="text-emerald-400">Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5 text-studio-muted" />
-                <span>Cite</span>
-              </>
+            {evidence && (
+              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 text-[10px] font-mono text-amber-300">
+                <Hash className="h-3 w-3" />
+                <span>Citation [{evidence.index}]</span>
+              </span>
             )}
-          </button>
 
-          {/* Ask Chat About This Article */}
-          <button
-            onClick={() => onAskChat(`What does [[${title}]] say about ${sectionPath || 'this topic'}?`)}
-            className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-all cursor-pointer"
-            title="Ask Research Chat about this source"
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>Ask Chat</span>
-          </button>
+            {evidence && (
+              <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
+                <Layers className="h-3 w-3 text-emerald-400" />
+                <span>{evidence.stratum === 0 ? 'Stratum A (Deep)' : 'Stratum B (Lead)'}</span>
+              </span>
+            )}
+
+            {evidence && (
+              <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
+                <Tag className="h-3 w-3 text-amber-400" />
+                <span>RRF: {evidence.score.toFixed(4)}</span>
+              </span>
+            )}
+          </div>
+
+          <h1 className="text-2xl font-bold tracking-tight text-white">
+            {title}
+          </h1>
+          <p className="mt-1 text-xs text-studio-muted">
+            {sectionPath ? `Section: ${sectionPath}` : 'Full encyclopedia document'}
+          </p>
         </div>
-      </div>
 
-      {/* Main Document Reading Canvas */}
-      <div className="flex-1 overflow-y-auto px-10 py-8">
-        <div className="mx-auto max-w-3xl space-y-6">
-          {/* Document Header & Metadata Pills */}
+        {/* VIEW MODE 1: GROUNDED PASSAGE EXCERPT */}
           <div className="border-b border-studio-border/60 pb-5">
             <div className="flex items-center gap-2 mb-2">
               <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
@@ -293,19 +215,22 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
             <div className="space-y-6 animate-in fade-in duration-150">
               {/* Quick Table of Contents Pill Bar */}
               {sections.length > 1 && (
-                <div className="rounded-xl border border-studio-border bg-studio-card/30 p-3">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-studio-muted mb-2">
-                    <List className="h-3.5 w-3.5 text-amber-400" />
-                    <span>Table of Contents ({sections.length} Sections)</span>
+                <div className="rounded-xl border border-studio-border bg-studio-card/30 p-3 mb-6">
+                  <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-studio-muted mb-2">
+                    <span className="flex items-center gap-1.5">
+                      <List className="h-3.5 w-3.5 text-amber-400" />
+                      Table of Contents ({sections.length} Sections)
+                    </span>
+                    <span className="text-[10px] text-studio-muted/70 font-normal">Jump to section</span>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-1">
                     {sections.map((sec, idx) => (
                       <button
                         key={idx}
                         onClick={() => {
                           setActiveSectionId(idx);
                           const el = document.getElementById(`section-${idx}`);
-                          el?.scrollIntoView({ behavior: 'smooth' });
+                          el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                         }}
                         className={`rounded-md px-2 py-0.5 text-xs transition-colors cursor-pointer border ${
                           activeSectionId === idx
@@ -375,6 +300,5 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           )}
         </div>
       </div>
-    </div>
   );
 };
