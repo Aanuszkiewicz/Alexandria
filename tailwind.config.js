@@ -8,14 +8,18 @@ export default {
     extend: {
       colors: {
         studio: {
-          bg: "#0f1117",
-          panel: "#161922",
-          card: "#1e2230",
-          border: "#2a2f42",
-          accent: "#3b82f6",
-          text: "#f3f4f6",
-          muted: "#9ca3af",
-          citation: "#2563eb",
+          bg: "#090a0d",
+          panel: "#111319",
+          card: "#181a22",
+          border: "#242735",
+          "border-subtle": "#1c1e28",
+          accent: "#d97706",
+          "accent-hover": "#f59e0b",
+          "accent-light": "#fbbf24",
+          "accent-muted": "rgba(217, 119, 6, 0.15)",
+          text: "#f1f3f7",
+          muted: "#8c94a4",
+          citation: "#d97706",
         }
       }
     },

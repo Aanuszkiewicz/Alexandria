@@ -169,6 +169,8 @@ export const App: React.FC = () => {
   });
 
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [referencedNote, setReferencedNote] = useState<{ id: string; title: string; content: string } | null>(null);
+  const [editorForcedMode, setEditorForcedMode] = useState<'preview' | 'tiptap' | 'markdown'>('tiptap');
 
   const saveTimeoutRef = useRef<number | null>(null);
 
@@ -483,7 +485,8 @@ export const App: React.FC = () => {
       id: Date.now().toString(),
       role: 'user',
       content: query,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      referencedNoteTitle: referencedNote?.title,
     };
 
     // Update active thread locally
@@ -514,6 +517,10 @@ export const App: React.FC = () => {
       let registeredSources: CitationEvidence[] = [];
       let answer = '';
 
+      const refNotePayload = referencedNote
+        ? { title: referencedNote.title, content: referencedNote.content }
+        : undefined;
+
       // Dual-path hybrid search only executed when Knowledge Grounding (RAG) is enabled
       if (globalWikiEnabled) {
         const pinnedTitles = pinnedArticles.map((p) => p.title);
@@ -535,15 +542,15 @@ export const App: React.FC = () => {
           return next;
         });
 
-        // Synthesize answer: grounded with citations
-        answer = await api.synthesizeAnswer(query, registeredSources);
+        // Synthesize answer: grounded with citations and optional attached note
+        answer = await api.synthesizeAnswer(query, registeredSources, 8080, refNotePayload);
       } else {
-        // Direct LLM mode: directly invoke the LLM to answer without corpus retrieval or synthesis constraints
+        // Direct LLM mode: directly invoke the LLM to answer with optional attached note
         const historyPayload = updatedMessages.slice(-8).map((m) => ({
           role: m.role,
           content: m.content,
         }));
-        answer = await api.directChat(query, historyPayload);
+        answer = await api.directChat(query, historyPayload, 8080, refNotePayload);
       }
 
       const assistantMsg: ChatMessage = {
@@ -586,8 +593,71 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleInsertToCanvas = (text: string) => {
-    setMarkdownContent((prev) => `${prev}\n\n${text}`);
+  const handleInsertToCanvas = async (text: string) => {
+    // 1. Immediately switch back to Note view if viewing a source
+    setActiveSource(null);
+    // 2. Immediately switch NotebookCanvas to TipTap view mode
+    setEditorForcedMode('tiptap');
+
+    // 3. Compute updated markdown content
+    const updated = markdownContent
+      ? `${markdownContent.trimEnd()}\n\n${text.trim()}`
+      : text.trim();
+    setMarkdownContent(updated);
+
+    // 4. Save immediately to SQLite so insertion is never transient
+    const currentNotebook = notebooks.find(n => n.id === activeNotebookId);
+    const titleToSave = currentNotebook ? currentNotebook.title : 'Notebook';
+    
+    if (activeNoteId === activeNotebookId || activeNoteId === 'default_notebook') {
+      try {
+        await api.saveNotebookState({
+          id: activeNotebookId,
+          title: titleToSave,
+          content: updated,
+          created_at: Date.now(),
+          updated_at: Date.now(),
+        });
+      } catch (err) {
+        console.warn('Auto-persisting inserted note to notebook failed:', err);
+      }
+    } else {
+      const activeProjNote = projectNotes.find((n) => n.id === activeNoteId);
+      if (activeProjNote) {
+        const updatedProjNote: ProjectNote = {
+          ...activeProjNote,
+          content: updated,
+          updatedAt: new Date().toISOString(),
+        };
+        try {
+          await api.saveProjectNote(updatedProjNote);
+          setProjectNotes((prev) =>
+            prev.map((n) => (n.id === updatedProjNote.id ? updatedProjNote : n))
+          );
+        } catch (err) {
+          console.warn('Auto-persisting inserted note to project note failed:', err);
+        }
+      }
+    }
+  };
+
+  const handleDropNoteId = (noteId: string) => {
+    if (noteId === 'default_notebook' || noteId === activeNotebookId) {
+      setReferencedNote({
+        id: noteId,
+        title: currentNotebookTitle,
+        content: markdownContent,
+      });
+    } else {
+      const note = projectNotes.find((n) => n.id === noteId);
+      if (note) {
+        setReferencedNote({
+          id: note.id,
+          title: note.filename || note.title,
+          content: note.content || '',
+        });
+      }
+    }
   };
 
   const handleAddPinned = async (title: string) => {
@@ -650,7 +720,7 @@ export const App: React.FC = () => {
             {/* Clickable ALEXANDRIA Button Opening All Notebooks */}
             <button
               onClick={() => setIsNotebooksModalOpen(true)}
-              className="flex items-center gap-2 rounded-lg px-2 py-0.5 -ml-1 text-white hover:bg-studio-card hover:text-blue-300 transition-colors cursor-pointer group"
+              className="flex items-center gap-2 rounded-lg px-2 py-0.5 -ml-1 text-white hover:bg-studio-card hover:text-amber-300 transition-colors cursor-pointer group"
               title="Click to view and switch Alexandria Notebooks"
             >
               <img
@@ -658,10 +728,10 @@ export const App: React.FC = () => {
                 alt="Alexandria"
                 className="h-4 w-4 rounded object-cover shadow-sm transition-transform group-hover:scale-110"
               />
-              <span className="text-xs font-black tracking-widest text-white group-hover:text-blue-400 transition-colors">
+              <span className="text-xs font-black tracking-widest text-white group-hover:text-amber-400 transition-colors">
                 ALEXANDRIA
               </span>
-              <ChevronDown className="h-3 w-3 text-studio-muted group-hover:text-blue-300 transition-colors" />
+              <ChevronDown className="h-3 w-3 text-studio-muted group-hover:text-amber-300 transition-colors" />
             </button>
 
             {/* Thin Branding Tagline (No yellow box) */}
@@ -672,7 +742,7 @@ export const App: React.FC = () => {
 
           <span className="text-studio-muted">/</span>
 
-          <span className="rounded bg-studio-card px-2.5 py-0.5 text-xs font-medium text-studio-text border border-studio-border">
+          <span className="rounded bg-studio-card px-2.5 py-0.5 text-xs font-medium text-amber-200 border border-amber-500/30">
             {activeDocTitle}
           </span>
         </div>
@@ -685,22 +755,22 @@ export const App: React.FC = () => {
           <span>•</span>
           <button
             onClick={() => setIsProfileModalOpen(true)}
-            className="flex items-center gap-2 rounded-lg border border-studio-border bg-studio-card/80 px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border hover:border-blue-500/40 transition-all cursor-pointer group shadow-sm"
+            className="flex items-center gap-2 rounded-lg border border-studio-border bg-studio-card/80 px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border hover:border-amber-500/40 transition-all cursor-pointer group shadow-sm"
             title="Click to open Hardware Discovery & Model Selection Profile"
           >
-            <div className="flex h-4 w-4 items-center justify-center rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 group-hover:scale-110 transition-transform">
+            <div className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 group-hover:scale-110 transition-transform">
               <Cpu className="h-2.5 w-2.5" />
             </div>
-            <span className="font-medium text-white group-hover:text-blue-300 transition-colors">
+            <span className="font-medium text-white group-hover:text-amber-300 transition-colors">
               Profile: {hardwareProfile.generatorModel}
             </span>
-            <span className="text-[10px] text-blue-400 bg-blue-500/10 px-1.5 py-0.2 rounded border border-blue-500/20">
+            <span className="text-[10px] text-amber-300 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/30 font-mono">
               {hardwareProfile.accelerator}
             </span>
           </button>
           <button
             onClick={() => setIsProfileModalOpen(true)}
-            className="flex h-7 w-7 items-center justify-center rounded-full border border-studio-border bg-studio-card text-studio-muted hover:text-white hover:border-blue-500/50 hover:bg-studio-border transition-colors cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-full border border-studio-border bg-studio-card text-studio-muted hover:text-white hover:border-amber-500/50 hover:bg-studio-border transition-colors cursor-pointer"
             title="Profile & Hardware Diagnostics"
           >
             <User className="h-3.5 w-3.5" />
@@ -741,24 +811,24 @@ export const App: React.FC = () => {
                 onClick={() => setActiveSource(null)}
                 className={`flex items-center gap-2 px-3 py-1 text-xs rounded-lg transition-colors cursor-pointer ${
                   !activeSource 
-                    ? 'bg-studio-card text-white font-semibold border border-studio-border shadow-xs' 
+                    ? 'bg-studio-card text-amber-200 font-semibold border border-amber-500/30 shadow-xs' 
                     : 'text-studio-muted hover:text-studio-text hover:bg-studio-card/50'
                 }`}
               >
-                <FileText className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                 <span className="truncate max-w-[200px]">{activeNoteTitle}</span>
               </button>
 
               {activeSource && (
-                <div className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-300 font-semibold shadow-xs">
-                  <BookOpen className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                <div className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 font-semibold shadow-xs">
+                  <BookOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                   <span className="truncate max-w-[200px]">{activeSource.title}</span>
-                  <span className="text-[10px] text-blue-400/80 font-normal ml-0.5 shrink-0">
+                  <span className="text-[10px] text-amber-400/80 font-normal ml-0.5 shrink-0">
                     ({activeSource.mode === 'full' ? 'Full Article' : 'Source Excerpt'})
                   </span>
                   <button
                     onClick={() => setActiveSource(null)}
-                    className="ml-1 p-0.5 rounded hover:bg-blue-500/20 text-blue-300 hover:text-white transition-colors cursor-pointer"
+                    className="ml-1 p-0.5 rounded hover:bg-amber-500/20 text-amber-300 hover:text-white transition-colors cursor-pointer"
                     title="Close source view and return to note"
                   >
                     <X className="h-3 w-3" />
@@ -769,7 +839,7 @@ export const App: React.FC = () => {
 
             <div className="text-[11px] text-studio-muted shrink-0">
               {activeSource ? (
-                <span className="flex items-center gap-1 text-blue-400/90 font-mono text-[10px]">
+                <span className="flex items-center gap-1 text-amber-400/90 font-mono text-[10px]">
                   <Lock className="h-3 w-3" />
                   <span>READ ONLY SOURCE</span>
                 </span>
@@ -801,6 +871,7 @@ export const App: React.FC = () => {
               onCitationClick={(evidence) => handleOpenSource(evidence.articleTitle, evidence, 'passage')}
               evidenceRegistry={evidenceRegistry}
               onPinArticle={handleAddPinned}
+              forceViewMode={editorForcedMode}
             />
           )}
         </div>
@@ -820,6 +891,14 @@ export const App: React.FC = () => {
           onToggleRag={setGlobalWikiEnabled}
           isCollapsed={isChatCollapsed}
           onToggleCollapse={() => setIsChatCollapsed(prev => !prev)}
+          referencedNote={referencedNote}
+          activeNote={{
+            id: activeNoteId,
+            title: activeNoteTitle,
+            content: markdownContent,
+          }}
+          onSetReferencedNote={setReferencedNote}
+          onDropNoteId={handleDropNoteId}
         />
       </div>
 

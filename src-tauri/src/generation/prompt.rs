@@ -13,6 +13,7 @@ Grounding and citation directives:
     pub fn build_chat_messages(
         user_question: &str,
         passages: &[(usize, &str, &str, &str)], // (index, title, section, text)
+        referenced_note: Option<(&str, &str)>,   // (title, content)
     ) -> (String, String) {
         let mut context_block = String::new();
         for (idx, title, section, text) in passages {
@@ -22,13 +23,45 @@ Grounding and citation directives:
             ));
         }
 
-        let user_content = format!(
-            "Context Passages:\n{}\nUser Question: {}",
-            context_block.trim(),
-            user_question
-        );
+        let user_content = if let Some((note_title, note_content)) = referenced_note {
+            let truncated = if note_content.len() > 8000 {
+                let slice = &note_content[..8000];
+                if let Some(pos) = slice.rfind("\n\n") {
+                    &note_content[..pos]
+                } else if let Some(pos) = slice.rfind('\n') {
+                    &note_content[..pos]
+                } else {
+                    slice
+                }
+            } else {
+                note_content
+            };
+            format!(
+                "Referenced User Note:\n[Note: {}]\n{}\n\nContext Passages:\n{}\n\nUser Question: {}",
+                note_title,
+                truncated,
+                context_block.trim(),
+                user_question
+            )
+        } else {
+            format!(
+                "Context Passages:\n{}\n\nUser Question: {}",
+                context_block.trim(),
+                user_question
+            )
+        };
 
-        (Self::SYSTEM_INSTRUCTION.to_string(), user_content)
+        let system_instruction = if let Some((note_title, _)) = referenced_note {
+            format!(
+                "{}\n5. The user has attached their personal research note ['{}']. Synthesize relevant insights from both the verified context passages and the user's note.",
+                Self::SYSTEM_INSTRUCTION,
+                note_title
+            )
+        } else {
+            Self::SYSTEM_INSTRUCTION.to_string()
+        };
+
+        (system_instruction, user_content)
     }
 
     /// Single concatenated prompt format for legacy text completion endpoints.
@@ -36,7 +69,7 @@ Grounding and citation directives:
         user_question: &str,
         passages: &[(usize, &str, &str, &str)],
     ) -> String {
-        let (system, user) = Self::build_chat_messages(user_question, passages);
+        let (system, user) = Self::build_chat_messages(user_question, passages, None);
         format!("{}\n\n{}\nAssistant: ", system, user)
     }
 }

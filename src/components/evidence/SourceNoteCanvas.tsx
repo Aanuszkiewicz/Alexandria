@@ -80,7 +80,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           <div className="h-4 w-px bg-studio-border" />
 
           <div className="flex items-center gap-2 min-w-0">
-            <span className="flex items-center gap-1 text-[11px] font-semibold text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-full">
+            <span className="flex items-center gap-1 text-[11px] font-semibold text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full">
               <Lock className="h-3 w-3" />
               <span>Read-Only Source</span>
             </span>
@@ -100,7 +100,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
                 onClick={() => onModeChange('passage')}
                 className={`rounded-md px-2.5 py-0.5 font-medium transition-all cursor-pointer ${
                   mode === 'passage'
-                    ? 'bg-blue-600 text-white shadow-xs'
+                    ? 'bg-amber-600 text-white shadow-xs'
                     : 'text-studio-muted hover:text-studio-text'
                 }`}
               >
@@ -110,7 +110,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
                 onClick={() => onModeChange('full')}
                 className={`rounded-md px-2.5 py-0.5 font-medium transition-all cursor-pointer ${
                   mode === 'full'
-                    ? 'bg-blue-600 text-white shadow-xs'
+                    ? 'bg-amber-600 text-white shadow-xs'
                     : 'text-studio-muted hover:text-studio-text'
                 }`}
               >
@@ -165,7 +165,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           {/* Ask Chat About This Article */}
           <button
             onClick={() => onAskChat(`What does [[${title}]] say about ${sectionPath || 'this topic'}?`)}
-            className="flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-blue-300 hover:bg-blue-500/20 transition-all cursor-pointer"
+            className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-all cursor-pointer"
             title="Ask Research Chat about this source"
           >
             <MessageSquare className="h-3.5 w-3.5" />
@@ -181,12 +181,12 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           <div className="border-b border-studio-border/60 pb-5">
             <div className="flex items-center gap-2 mb-2">
               <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
-                <BookOpen className="h-3 w-3 text-blue-400" />
+                <BookOpen className="h-3 w-3 text-amber-400" />
                 <span>Wikipedia Corpus</span>
               </span>
 
               {evidence && (
-                <span className="inline-flex items-center gap-1 rounded bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 text-[10px] font-mono text-blue-300">
+                <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 text-[10px] font-mono text-amber-300">
                   <Hash className="h-3 w-3" />
                   <span>Citation [{evidence.index}]</span>
                 </span>
@@ -218,8 +218,8 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           {/* VIEW MODE 1: GROUNDED PASSAGE EXCERPT */}
           {mode === 'passage' && evidence && (
             <div className="space-y-6 animate-in fade-in duration-150">
-              <div className="rounded-xl border border-blue-500/30 bg-studio-card/40 p-6 shadow-sm">
-                <div className="flex items-center justify-between mb-3 text-xs text-blue-400 font-semibold">
+              <div className="rounded-xl border border-amber-500/30 bg-studio-card/40 p-6 shadow-sm">
+                <div className="flex items-center justify-between mb-3 text-xs text-amber-400 font-semibold">
                   <span className="flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5" />
                     <span>Cited Evidence Passage</span>
@@ -229,14 +229,14 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
                   </span>
                 </div>
 
-                <div className="text-base leading-relaxed text-gray-200 font-serif whitespace-pre-line border-l-2 border-blue-500 pl-4 py-1">
+                <div className="text-base leading-relaxed text-gray-200 font-serif whitespace-pre-line border-l-2 border-amber-500 pl-4 py-1">
                   {evidence.text}
                 </div>
 
                 <div className="mt-5 flex items-center justify-between pt-4 border-t border-studio-border/40 text-xs">
                   <button
                     onClick={() => onModeChange('full')}
-                    className="flex items-center gap-1.5 text-blue-400 hover:text-blue-300 font-medium transition-colors cursor-pointer"
+                    className="flex items-center gap-1.5 text-amber-400 hover:text-amber-300 font-medium transition-colors cursor-pointer"
                   >
                     <span>Read complete stitched article ({sections.length} sections)</span>
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -273,12 +273,12 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
                     onClick={() => onPinArticle(title)}
                     className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card px-3 py-1.5 text-studio-text hover:bg-studio-border transition-colors cursor-pointer"
                   >
-                    <Bookmark className="h-3.5 w-3.5 text-blue-400" />
+                    <Bookmark className="h-3.5 w-3.5 text-amber-400" />
                     <span>{isPinned ? 'Remove Pin' : 'Pin to Research Scope'}</span>
                   </button>
                   <button
                     onClick={() => onAskChat(`Explain the significance of "${evidence.text.slice(0, 80)}..." in [[${title}]]`)}
-                    className="flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-blue-300 hover:bg-blue-500/20 transition-colors cursor-pointer"
+                    className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer"
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
                     <span>Explain in Chat</span>
@@ -295,7 +295,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
               {sections.length > 1 && (
                 <div className="rounded-xl border border-studio-border bg-studio-card/30 p-3">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-studio-muted mb-2">
-                    <List className="h-3.5 w-3.5 text-blue-400" />
+                    <List className="h-3.5 w-3.5 text-amber-400" />
                     <span>Table of Contents ({sections.length} Sections)</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -309,7 +309,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
                         }}
                         className={`rounded-md px-2 py-0.5 text-xs transition-colors cursor-pointer border ${
                           activeSectionId === idx
-                            ? 'bg-blue-500/20 text-blue-300 border-blue-500/40 font-semibold'
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-semibold'
                             : 'border-studio-border/50 bg-studio-bg text-studio-muted hover:text-white hover:border-studio-border'
                         }`}
                       >
@@ -336,7 +336,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
                   >
                     <div className="flex items-center justify-between border-b border-studio-border/40 pb-2">
                       <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                        <span className="text-[11px] font-mono text-blue-400 bg-blue-500/10 px-1.5 py-0.2 rounded">
+                        <span className="text-[11px] font-mono text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded">
                           § {idx + 1}
                         </span>
                         <span>{sec.sectionPath || 'Overview'}</span>

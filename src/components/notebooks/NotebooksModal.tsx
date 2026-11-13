@@ -64,7 +64,7 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               onClick={() => setIsCreating(!isCreating)}
-              className="flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-600/15 px-2.5 py-1 text-xs font-semibold text-blue-300 hover:bg-blue-600/25 transition-all cursor-pointer"
+              className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-600/15 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-600/25 transition-all cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>New Notebook</span>
@@ -87,12 +87,12 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="Enter notebook title (e.g. Perovskite Solar Cells)..."
-                className="flex-1 rounded-lg border border-blue-500/50 bg-studio-bg px-3 py-1.5 text-xs text-white placeholder-studio-muted outline-none"
+                className="flex-1 rounded-lg border border-amber-500/50 bg-studio-bg px-3 py-1.5 text-xs text-white placeholder-studio-muted outline-none"
                 autoFocus
               />
               <button
                 type="submit"
-                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer shadow-sm"
+                className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 transition-colors cursor-pointer shadow-sm"
               >
                 Create
               </button>
@@ -126,15 +126,15 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({
                 }}
                 className={`group flex items-center justify-between rounded-xl border p-4 transition-all cursor-pointer ${
                   isActive
-                    ? 'border-blue-500/60 bg-blue-950/20 shadow-sm'
+                    ? 'border-amber-500/60 bg-amber-950/20 shadow-sm'
                     : 'border-studio-border bg-studio-card/40 hover:border-studio-border hover:bg-studio-card/70'
                 }`}
               >
                 <div className="flex items-center gap-3.5 min-w-0">
                   <div className={`flex h-9 w-9 items-center justify-center rounded-lg border shrink-0 ${
                     isActive
-                      ? 'border-blue-500/40 bg-blue-500/10 text-blue-400'
-                      : 'border-studio-border bg-studio-bg text-studio-muted group-hover:text-blue-300'
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                      : 'border-studio-border bg-studio-bg text-studio-muted group-hover:text-amber-300'
                   }`}>
                     <BookMarked className="h-4 w-4" />
                   </div>
@@ -144,7 +144,7 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({
                         {nb.title}
                       </span>
                       {isActive && (
-                        <span className="rounded bg-blue-500/15 border border-blue-500/30 px-1.5 py-0.2 text-[10px] font-bold text-blue-300">
+                        <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.2 text-[10px] font-bold text-amber-300">
                           Active
                         </span>
                       )}
@@ -169,7 +169,7 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({
                       <Trash2 className="h-4 w-4" />
                     </button>
                   )}
-                  <div className="flex items-center gap-1 text-xs text-studio-muted group-hover:text-blue-300 transition-colors">
+                  <div className="flex items-center gap-1 text-xs text-studio-muted group-hover:text-amber-300 transition-colors">
                     <span>Open</span>
                     <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-0.5 transition-transform" />
                   </div>

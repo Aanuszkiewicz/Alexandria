@@ -63,21 +63,30 @@ The desktop UI provides a clean, distraction-free environment for exploratory sy
 └───────────────────────┴───────────────────────────────────────────────┴────────────────────────────────┘
 ```
 
+## Theme & Aesthetic
+- **Color Palette:** Luxury dark-scholar obsidian aesthetic. Deep void background (`#090a0d`), smoked charcoal panels (`#111319`), elevated card surfaces (`#181a22`), hairline slate borders (`#242735`), warm amber/gold accents (`#d97706` / `#f59e0b` / `#fbbf24`), and golden citation badges.
+- **Distraction-Free Editing:** No "Preview Mode" banner or warning boxes. Defaults directly to TipTap rich-text editing with live citation chips.
+- **In-Canvas Source Reading:** Reading sources or full articles renders cleanly directly in the central canvas area (`SourceNoteCanvas`), avoiding disruptive popout dialogs.
+
 ## Panel Details
 
 ### Panel 1: Sources Drawer (Left)
 - **Global Wikipedia Toggle:** Enables/disables universal search across all 9.45M chunks.
 - **Pinned Wikipedia Articles:** Allows users to pin specific articles (`[[Article Name]]`) which inject an artificial retrieval boost ($+2.0$) into matching candidates.
 - **Project Documents:** Lists local imported Markdown and PDF files parsed into the notebook's local SQLite database.
+- **Draggable Notes:** Project notes can be dragged directly into the Research Chat panel to bind note content into the prompt context window.
 - **Drag-and-Drop Ingestion Zone:** Native OS file drop to ingest custom references.
 
 ### Panel 2: Notebook Canvas (Center)
 - Primary editing surface powered by TipTap (see [[tiptap-editor-and-citation-chips]]).
 - Markdown formatting with full inline LaTeX math (`$E=mc^2$`), tables, and code blocks.
+- Seamless Mode Swapping: Triggering "Insert into Canvas" or "Insert to Note" from research chat or evidence views immediately switches the canvas from read-only/source mode to TipTap mode, updates content, and commits the state synchronously to SQLite (`app_state.sqlite`).
 - Action toolbar: **Extract Citation**, **Synthesize**, and **Verify Claim**.
 
 ### Panel 3: Research Chat & Inspector (Right)
-- Conversational assistant with streaming token generation.
+- Conversational assistant with streaming token generation and collapsible sidebar mode.
+- Multiple persistent chat threads per notebook with deletion/clearing controls.
+- RAG toggle: Grounded research synthesis vs. direct parametric LLM conversation.
+- Note Context Referencing: Users can click "Reference open note" or drag any note from the Sources Drawer into the chat. The attached note is displayed as an interactive chip with token approximation, and is injected into the model's system prompt (with an 8,000-character safety cutoff).
 - Real-time display of retrieved source passages used for generation.
-- **Insert into Canvas** button: Appends the synthesized response along with formal bibliographic markdown citations directly into the active cursor position in the Canvas.
-- Selecting text in the Canvas reveals contextual prompts: "Explain via Wiki" or "Verify Claim".
+- **Insert into Canvas** button: Immediately closes any open source reader, activates TipTap mode, and appends the synthesized text with interactive citation chips directly into the active document.

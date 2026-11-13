@@ -14,7 +14,9 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Zap,
-  MessageSquare
+  MessageSquare,
+  FileText,
+  X
 } from 'lucide-react';
 import { ChatMessage, CitationEvidence, ChatThread } from '../../types';
 
@@ -33,6 +35,10 @@ interface ResearchChatProps {
   onToggleRag?: (val: boolean) => void;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
+  referencedNote?: { id: string; title: string; content: string } | null;
+  activeNote?: { id: string; title: string; content: string } | null;
+  onSetReferencedNote?: (note: { id: string; title: string; content: string } | null) => void;
+  onDropNoteId?: (noteId: string) => void;
 }
 
 export const ResearchChat: React.FC<ResearchChatProps> = ({
@@ -50,9 +56,14 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
   onToggleRag,
   isCollapsed = false,
   onToggleCollapse,
+  referencedNote = null,
+  activeNote = null,
+  onSetReferencedNote,
+  onDropNoteId,
 }) => {
   const [input, setInput] = useState('');
   const [isThreadDropdownOpen, setIsThreadDropdownOpen] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll to bottom whenever messages update or new tokens stream in
@@ -69,12 +80,6 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0];
 
-  const handleClearCurrentChat = () => {
-    if (activeThread) {
-      onDeleteThread(activeThread.id);
-    }
-  };
-
   // Render Collapsed Sidebar Mode
   if (isCollapsed) {
     return (
@@ -84,11 +89,11 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
           className="rounded-lg p-2 text-studio-muted hover:bg-studio-card hover:text-white transition-colors cursor-pointer"
           title="Expand Research Chat"
         >
-          <PanelRightOpen className="h-4 w-4 text-blue-400" />
+          <PanelRightOpen className="h-4 w-4 text-amber-400" />
         </button>
 
         <div className="flex items-center justify-center [writing-mode:vertical-rl] rotate-180 text-xs font-bold tracking-wider text-studio-muted gap-2">
-          <MessageSquare className="h-3.5 w-3.5 text-blue-400 rotate-90" />
+          <MessageSquare className="h-3.5 w-3.5 text-amber-400 rotate-90" />
           <span>Research Chat ({threads.length})</span>
         </div>
 
@@ -104,7 +109,24 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
   }
 
   return (
-    <aside className="relative flex h-full w-[410px] flex-col border-l border-studio-border bg-studio-panel select-none">
+    <aside 
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragOver(true);
+      }}
+      onDragLeave={() => setIsDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragOver(false);
+        const noteId = e.dataTransfer.getData('text/alexandria-note-id');
+        if (noteId && onDropNoteId) {
+          onDropNoteId(noteId);
+        }
+      }}
+      className={`relative flex h-full w-[410px] flex-col border-l border-studio-border bg-studio-panel select-none transition-all ${
+        isDragOver ? 'ring-2 ring-amber-500/50 bg-amber-950/10' : ''
+      }`}
+    >
       {/* Top Header */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-studio-border px-3 bg-studio-panel/70">
         {/* Chat Thread Selector Dropdown */}
@@ -114,7 +136,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
             className="flex items-center gap-1.5 rounded-lg border border-studio-border/60 bg-studio-card/80 px-2.5 py-1 text-xs font-semibold text-white hover:bg-studio-border transition-colors cursor-pointer max-w-[200px]"
             title="Switch or create research chat thread"
           >
-            <MessageSquare className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+            <MessageSquare className="h-3.5 w-3.5 text-amber-400 shrink-0" />
             <span className="truncate">{activeThread?.title || 'Research Chat'}</span>
             {isThreadDropdownOpen ? (
               <ChevronUp className="h-3 w-3 text-studio-muted shrink-0" />
@@ -135,7 +157,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
                     onCreateThread();
                     setIsThreadDropdownOpen(false);
                   }}
-                  className="flex items-center gap-1 text-[11px] font-semibold text-blue-400 hover:text-blue-300 transition-colors cursor-pointer"
+                  className="flex items-center gap-1 text-[11px] font-semibold text-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
                 >
                   <Plus className="h-3 w-3" />
                   <span>New Chat</span>
@@ -154,7 +176,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
                       }}
                       className={`group flex items-center justify-between rounded-lg px-2 py-1.5 text-xs transition-colors cursor-pointer ${
                         isSelected
-                          ? 'bg-blue-600/20 text-blue-300 font-semibold border border-blue-500/40'
+                          ? 'bg-amber-600/20 text-amber-300 font-semibold border border-amber-500/40'
                           : 'text-studio-text hover:bg-studio-card'
                       }`}
                     >
@@ -186,8 +208,8 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
             onClick={() => onToggleRag?.(!isRagEnabled)}
             className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold transition-all cursor-pointer border ${
               isRagEnabled
-                ? 'bg-blue-500/10 text-blue-300 border-blue-500/30 hover:bg-blue-500/20'
-                : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 hover:bg-amber-500/25'
+                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
             }`}
             title={isRagEnabled ? 'Click to switch to Direct LLM mode' : 'Click to enable RAG Grounding'}
           >
@@ -204,39 +226,39 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
             )}
           </button>
 
-          {/* Clear / Delete Current Chat */}
-          <button
-            onClick={handleClearCurrentChat}
-            className="rounded-lg p-1.5 text-studio-muted hover:bg-red-500/10 hover:text-red-400 transition-colors cursor-pointer"
-            title="Permanently delete this chat thread"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-
-          {/* Collapse Panel Button */}
-          {onToggleCollapse && (
+          {/* Clear Current Chat Thread */}
+          {messages.length > 0 && (
             <button
-              onClick={onToggleCollapse}
-              className="rounded-lg p-1.5 text-studio-muted hover:bg-studio-border hover:text-white transition-colors cursor-pointer"
-              title="Collapse Research Chat"
+              onClick={() => onDeleteThread(activeThreadId)}
+              className="rounded-lg p-1.5 text-studio-muted hover:bg-studio-card hover:text-red-400 transition-colors cursor-pointer"
+              title="Clear/delete current chat messages"
             >
-              <PanelRightClose className="h-4 w-4" />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
+
+          {/* Collapse Panel Button */}
+          <button
+            onClick={onToggleCollapse}
+            className="rounded-lg p-1.5 text-studio-muted hover:bg-studio-card hover:text-white transition-colors cursor-pointer"
+            title="Collapse Research Chat"
+          >
+            <PanelRightClose className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
-      {/* Messages List with Auto-Scroll */}
+      {/* Messages Scroll Area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center text-center p-6 text-studio-muted">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-studio-card/80 border border-studio-border text-blue-400 mb-3">
-              {isRagEnabled ? <Layers className="h-6 w-6" /> : <Bot className="h-6 w-6" />}
+          <div className="flex h-full flex-col items-center justify-center p-6 text-center select-none text-studio-muted">
+            <div className="mb-3 rounded-2xl bg-amber-500/10 p-3.5 border border-amber-500/20 text-amber-400">
+              <Sparkles className="h-6 w-6" />
             </div>
-            <h3 className="text-sm font-semibold text-white mb-1">
-              {isRagEnabled ? 'Knowledge-Grounded Research' : 'Direct LLM Chat'}
+            <h3 className="text-sm font-semibold text-white">
+              {isRagEnabled ? 'Evidence-Grounded Synthesis' : 'Direct Neural Conversation'}
             </h3>
-            <p className="text-xs text-studio-muted max-w-xs leading-relaxed">
+            <p className="mt-1 text-xs max-w-[260px] leading-relaxed">
               {isRagEnabled 
                 ? 'Ask complex questions to retrieve verified Wikipedia passages, compare claims, and synthesize evidence.' 
                 : 'Direct parametric conversation without vector database lookups. Fast responses straight from neural weights.'}
@@ -248,21 +270,31 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
               key={msg.id}
               className={`flex flex-col rounded-xl p-3 text-xs leading-relaxed border ${
                 msg.role === 'user'
-                  ? 'border-blue-500/30 bg-blue-900/10 text-studio-text ml-6'
+                  ? 'border-amber-500/30 bg-amber-950/20 text-studio-text ml-6'
                   : 'border-studio-border bg-studio-card text-gray-200 mr-2'
               }`}
             >
-              <div className="flex items-center gap-2 mb-1.5 font-semibold text-[11px] text-studio-muted">
-                {msg.role === 'user' ? (
-                  <>
-                    <User className="h-3.5 w-3.5 text-blue-400" />
-                    <span>Researcher</span>
-                  </>
-                ) : (
-                  <>
-                    <Bot className="h-3.5 w-3.5 text-blue-400" />
-                    <span>{isRagEnabled ? 'Grounded Assistant' : 'Assistant (Direct Mode)'}</span>
-                  </>
+              <div className="flex items-center justify-between mb-1.5 font-semibold text-[11px] text-studio-muted">
+                <div className="flex items-center gap-2">
+                  {msg.role === 'user' ? (
+                    <>
+                      <User className="h-3.5 w-3.5 text-amber-400" />
+                      <span>Researcher</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bot className="h-3.5 w-3.5 text-amber-400" />
+                      <span>{isRagEnabled ? 'Grounded Assistant' : 'Assistant (Direct Mode)'}</span>
+                    </>
+                  )}
+                </div>
+
+                {/* Referenced Note Badge in User Message */}
+                {msg.referencedNoteTitle && (
+                  <span className="flex items-center gap-1 rounded bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[9px] text-amber-200">
+                    <FileText className="h-2.5 w-2.5 text-amber-400" />
+                    <span className="truncate max-w-[120px]">{msg.referencedNoteTitle}</span>
+                  </span>
                 )}
               </div>
 
@@ -272,7 +304,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
               {msg.sources && msg.sources.length > 0 && (
                 <div className="mt-3 border-t border-studio-border/60 pt-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-studio-muted flex items-center gap-1 mb-1">
-                    <BookOpen className="h-3 w-3 text-blue-400" />
+                    <BookOpen className="h-3 w-3 text-amber-400" />
                     Sources Used:
                   </span>
                   <div className="space-y-1">
@@ -285,7 +317,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
                         <span className="truncate">
                           • [{src.index}] {src.articleTitle} § {src.sectionPath}
                         </span>
-                        <span className="ml-1 text-[9px] text-blue-400/80">RRF {src.score.toFixed(3)}</span>
+                        <span className="ml-1 text-[9px] text-amber-400/80">RRF {src.score.toFixed(3)}</span>
                       </button>
                     ))}
                   </div>
@@ -297,7 +329,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
                 <div className="mt-3 pt-2 border-t border-studio-border/50 flex justify-end">
                   <button
                     onClick={() => onInsertToCanvas(msg.content)}
-                    className="flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300 transition-all cursor-pointer"
+                    className="flex items-center gap-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 transition-all cursor-pointer"
                   >
                     <ArrowDownToLine className="h-3 w-3" />
                     Insert into Canvas
@@ -310,7 +342,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
 
         {isGenerating && (
           <div className="flex items-center gap-2 p-3 text-xs text-studio-muted italic rounded-xl border border-studio-border/50 bg-studio-card/30">
-            <Sparkles className="h-3.5 w-3.5 animate-spin text-blue-400" />
+            <Sparkles className="h-3.5 w-3.5 animate-spin text-amber-400" />
             <span>
               {isRagEnabled 
                 ? 'Retrieving dual-path sources & synthesizing grounded response...' 
@@ -323,17 +355,54 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input Bar */}
+      {/* Input Bar with Note Context Chip */}
       <form onSubmit={handleSubmit} className="border-t border-studio-border p-3 bg-studio-panel">
-        <div className="flex items-center gap-2 rounded-xl border border-studio-border bg-studio-bg px-3 py-2 focus-within:border-blue-500 transition-all">
+        {/* Attached Note Context Chip */}
+        {referencedNote ? (
+          <div className="mb-2 flex items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 animate-in fade-in duration-150">
+            <div className="flex items-center gap-1.5 truncate">
+              <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="font-semibold text-amber-300 text-[11px]">Referencing:</span>
+              <span className="truncate font-medium text-white text-[11px] max-w-[170px]">{referencedNote.title}</span>
+              <span className="text-[9px] text-amber-300/80 bg-amber-500/20 px-1 py-0.2 rounded shrink-0">
+                ~{Math.round(referencedNote.content.length / 4)} tok
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSetReferencedNote && onSetReferencedNote(null)}
+              className="text-amber-400/70 hover:text-amber-100 ml-1 p-0.5 rounded cursor-pointer transition-colors"
+              title="Detach note context"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : activeNote ? (
+          <div className="mb-2 flex items-center justify-between text-[11px] text-studio-muted">
+            <button
+              type="button"
+              onClick={() => onSetReferencedNote && onSetReferencedNote(activeNote)}
+              className="flex items-center gap-1.5 text-studio-muted hover:text-amber-300 transition-colors cursor-pointer group"
+              title="Include open note in prompt context"
+            >
+              <FileText className="h-3 w-3 text-amber-400/70 group-hover:text-amber-300" />
+              <span>Reference open note: <strong className="text-white font-normal truncate max-w-[130px] inline-block align-bottom">{activeNote.title}</strong></span>
+            </button>
+            <span className="text-[10px] text-studio-muted/50 hidden sm:inline">or drag note here</span>
+          </div>
+        ) : null}
+
+        <div className="flex items-center gap-2 rounded-xl border border-studio-border bg-studio-bg px-3 py-2 focus-within:border-amber-500 transition-all">
           <input
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder={
-              isRagEnabled 
-                ? 'Ask research question or verify with Wikipedia...' 
-                : 'Ask anything (Direct LLM mode)...'
+              referencedNote
+                ? `Ask about "${referencedNote.title}"...`
+                : isRagEnabled 
+                  ? 'Ask research question or verify with Wikipedia...' 
+                  : 'Ask anything (Direct LLM mode)...'
             }
             className="flex-1 bg-transparent text-xs text-studio-text outline-none placeholder:text-studio-muted"
             disabled={isGenerating}
@@ -341,7 +410,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
           <button
             type="submit"
             disabled={!input.trim() || isGenerating}
-            className="rounded p-1 text-blue-400 hover:bg-studio-card disabled:opacity-40 cursor-pointer transition-colors"
+            className="rounded p-1 text-amber-400 hover:bg-studio-card disabled:opacity-40 cursor-pointer transition-colors"
           >
             <Send className="h-4 w-4" />
           </button>

@@ -18,6 +18,7 @@ interface NotebookCanvasProps {
   onCitationClick: (evidence: CitationEvidence) => void;
   evidenceRegistry: Record<number, CitationEvidence>;
   onPinArticle?: (title: string) => void;
+  forceViewMode?: ViewMode;
 }
 
 type ViewMode = 'preview' | 'tiptap' | 'markdown';
@@ -64,10 +65,18 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
   onCitationClick,
   evidenceRegistry,
   onPinArticle,
+  forceViewMode,
 }) => {
-  const [viewMode, setViewMode] = useState<ViewMode>('preview');
+  const [viewMode, setViewMode] = useState<ViewMode>('tiptap');
   const [verificationStatus, setVerificationStatus] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
+
+  // Sync forced view mode from parent (e.g. switching to tiptap upon insertion)
+  useEffect(() => {
+    if (forceViewMode) {
+      setViewMode(forceViewMode);
+    }
+  }, [forceViewMode]);
 
   // TipTap WYSIWYG Editor Instance
   const editor = useEditor({
@@ -83,15 +92,15 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
     },
   });
 
-  // Keep TipTap content in sync when content changes externally
+  // Keep TipTap content in sync whenever content changes externally
   useEffect(() => {
-    if (editor && viewMode === 'tiptap') {
+    if (editor) {
       const currentMd = htmlToMarkdown(editor.getHTML());
       if (currentMd !== content) {
         editor.commands.setContent(markdownToHtml(content));
       }
     }
-  }, [content, editor, viewMode]);
+  }, [content, editor]);
 
   // Helper to extract highlighted text or current sentence
   const getSelectedOrActiveText = (): string => {
@@ -233,24 +242,14 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
       {/* Editor Top Bar */}
       <div className="flex h-12 items-center justify-between border-b border-studio-border bg-studio-panel/50 px-6">
         <div className="flex items-center gap-2 text-xs text-studio-muted">
-          <FileEdit className="h-4 w-4 text-blue-400" />
+          <FileEdit className="h-4 w-4 text-amber-400" />
           <span className="font-medium text-studio-text">Notebook Canvas</span>
           <span>•</span>
           <div className="inline-flex rounded-md bg-studio-card p-0.5 border border-studio-border text-[11px]">
             <button
-              onClick={() => setViewMode('preview')}
-              className={`flex items-center gap-1 px-2.5 py-0.5 rounded transition-all ${
-                viewMode === 'preview' ? 'bg-blue-600 text-white font-medium shadow-sm' : 'text-studio-muted hover:text-studio-text'
-              }`}
-              title="Preview mode with interactive [1] citations and [[WikiLinks]]"
-            >
-              <Eye className="h-3 w-3" />
-              Preview
-            </button>
-            <button
               onClick={() => setViewMode('tiptap')}
               className={`flex items-center gap-1 px-2.5 py-0.5 rounded transition-all ${
-                viewMode === 'tiptap' ? 'bg-blue-600 text-white font-medium shadow-sm' : 'text-studio-muted hover:text-studio-text'
+                viewMode === 'tiptap' ? 'bg-amber-600 text-white font-medium shadow-sm' : 'text-studio-muted hover:text-studio-text'
               }`}
               title="WYSIWYG Rich Text editor"
             >
@@ -260,12 +259,22 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
             <button
               onClick={() => setViewMode('markdown')}
               className={`flex items-center gap-1 px-2.5 py-0.5 rounded transition-all ${
-                viewMode === 'markdown' ? 'bg-blue-600 text-white font-medium shadow-sm' : 'text-studio-muted hover:text-studio-text'
+                viewMode === 'markdown' ? 'bg-amber-600 text-white font-medium shadow-sm' : 'text-studio-muted hover:text-studio-text'
               }`}
               title="Raw Markdown editor"
             >
               <Code className="h-3 w-3" />
               Markdown
+            </button>
+            <button
+              onClick={() => setViewMode('preview')}
+              className={`flex items-center gap-1 px-2.5 py-0.5 rounded transition-all ${
+                viewMode === 'preview' ? 'bg-amber-600 text-white font-medium shadow-sm' : 'text-studio-muted hover:text-studio-text'
+              }`}
+              title="Clean document preview"
+            >
+              <Eye className="h-3 w-3" />
+              Preview
             </button>
           </div>
         </div>
@@ -284,7 +293,7 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
             className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card/80 px-2.5 py-1 text-xs text-studio-text hover:bg-studio-border transition-colors disabled:opacity-50 cursor-pointer shadow-sm"
             title="Scan text or selection and insert a verified [[Article Title]] citation"
           >
-            <Quote className="h-3 w-3 text-blue-400" />
+            <Quote className="h-3 w-3 text-amber-400" />
             <span>Extract Citation</span>
           </button>
 
@@ -305,28 +314,6 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
         <div className="min-h-full rounded-xl border border-studio-border bg-studio-panel/30 p-8 shadow-sm">
           {viewMode === 'preview' && (
             <div>
-              <div className="mb-4 flex items-center justify-between rounded-lg border border-studio-border/50 bg-studio-card/40 px-3 py-1.5 text-xs text-studio-muted">
-                <span className="flex items-center gap-1.5 text-[11px]">
-                  <Eye className="h-3.5 w-3.5 text-blue-400" />
-                  Preview Mode: Interactive citations active. Double-click canvas or select an editor to edit:
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => setViewMode('tiptap')}
-                    className="flex items-center gap-1 rounded bg-studio-panel px-2 py-0.5 text-[11px] font-medium text-studio-text hover:bg-studio-border border border-studio-border transition-all"
-                  >
-                    <FileEdit className="h-3 w-3 text-blue-400" />
-                    Edit TipTap
-                  </button>
-                  <button
-                    onClick={() => setViewMode('markdown')}
-                    className="flex items-center gap-1 rounded bg-studio-panel px-2 py-0.5 text-[11px] font-medium text-studio-text hover:bg-studio-border border border-studio-border transition-all"
-                  >
-                    <Code className="h-3 w-3 text-emerald-400" />
-                    Edit Markdown
-                  </button>
-                </div>
-              </div>
               {renderPreviewView()}
             </div>
           )}

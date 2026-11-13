@@ -45,6 +45,7 @@ pub struct SynthesisRequest {
     pub query: String,
     pub passages: Vec<GroundedChunkResult>,
     pub port: Option<u16>,
+    pub referenced_note: Option<generation::ReferencedNotePayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -489,6 +490,7 @@ pub struct DirectChatRequest {
     pub query: String,
     pub history: Option<Vec<generation::ChatTurnMessage>>,
     pub port: Option<u16>,
+    pub referenced_note: Option<generation::ReferencedNotePayload>,
 }
 
 #[tauri::command]
@@ -502,7 +504,7 @@ async fn direct_chat(request: DirectChatRequest) -> Result<String, String> {
     };
     let client = generation::LlamaClient::discover_or_new(port).await;
     let history = request.history.unwrap_or_default();
-    client.direct_chat(&request.query, &history).await
+    client.direct_chat(&request.query, &history, request.referenced_note.as_ref()).await
 }
 
 #[tauri::command]
@@ -515,7 +517,7 @@ async fn synthesize_answer(request: SynthesisRequest) -> Result<String, String> 
         }
     };
     let client = generation::LlamaClient::discover_or_new(port).await;
-    client.synthesize_grounded(&request.query, &request.passages).await
+    client.synthesize_grounded(&request.query, &request.passages, request.referenced_note.as_ref()).await
 }
 
 #[tauri::command]

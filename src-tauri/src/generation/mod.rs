@@ -33,6 +33,27 @@ pub struct ChatTurnMessage {
     pub content: String,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ReferencedNotePayload {
+    pub title: String,
+    pub content: String,
+}
+
+pub fn truncate_note_for_context(content: &str, max_chars: usize) -> &str {
+    if content.len() <= max_chars {
+        content
+    } else {
+        let slice = &content[..max_chars];
+        if let Some(pos) = slice.rfind("\n\n") {
+            &content[..pos]
+        } else if let Some(pos) = slice.rfind('\n') {
+            &content[..pos]
+        } else {
+            slice
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct OpenAiChatResponse {
     choices: Vec<OpenAiChoice>,
@@ -215,24 +236,51 @@ impl LlamaClient {
         &self,
         question: &str,
         history: &[ChatTurnMessage],
+        referenced_note: Option<&ReferencedNotePayload>,
     ) -> Result<String, String> {
         // 1. Instant math evaluation
         if let Some(math_ans) = Self::try_eval_simple_math(question) {
             return Ok(math_ans);
         }
 
-        // 2. Conversational greetings
-        if let Some(greeting) = Self::check_conversational(question) {
-            return Ok(greeting);
+        // 2. Conversational greetings (only if no note is attached)
+        if referenced_note.is_none() {
+            if let Some(greeting) = Self::check_conversational(question) {
+                return Ok(greeting);
+            }
         }
 
-        let system_prompt = "You are Alexandria, an advanced, highly knowledgeable, articulate personal AI assistant. Answer the user's inquiry directly, accurately, and thoroughly based on your extensive knowledge. Do not use citation brackets or refer to external retrieval passages.";
+        let system_prompt = if let Some(note) = referenced_note {
+            format!(
+                "You are Alexandria, an advanced, highly knowledgeable personal AI assistant. \
+                 The user has attached their personal research note: \"{}\". \
+                 Reference, analyze, explain, critique, or edit this note as requested by the user. \
+                 Answer directly, accurately, and thoroughly. Do not use citation brackets or refer to external retrieval passages unless discussing the note.",
+                note.title
+            )
+        } else {
+            "You are Alexandria, an advanced, highly knowledgeable, articulate personal AI assistant. \
+             Answer the user's inquiry directly, accurately, and thoroughly based on your extensive knowledge. \
+             Do not use citation brackets or refer to external retrieval passages.".to_string()
+        };
 
         let mut messages = Vec::new();
         messages.push(ChatTurnMessage {
             role: "system".into(),
-            content: system_prompt.into(),
+            content: system_prompt,
         });
+
+        // If a referenced note is provided, inject its truncated content as a high-priority context turn
+        if let Some(note) = referenced_note {
+            let note_body = truncate_note_for_context(&note.content, 8000);
+            messages.push(ChatTurnMessage {
+                role: "system".into(),
+                content: format!(
+                    "--- ATTACHED USER RESEARCH NOTE: \"{}\" ---\n{}\n--------------------------------------------",
+                    note.title, note_body
+                ),
+            });
+        }
 
         // Add history turns
         for turn in history {
@@ -258,10 +306,17 @@ impl LlamaClient {
         }
 
         // Fallback when sidecar is booting
-        Ok(format!(
-            "I'm ready to answer: \"{}\".\n\nThe local inference engine is initializing with your selected model. Once loaded, direct responses will generate locally on your Apple Silicon hardware.",
-            question
-        ))
+        if let Some(note) = referenced_note {
+            Ok(format!(
+                "I am analyzing your attached note \"{}\". The local model is currently loading into memory to provide direct answers based on your note.",
+                note.title
+            ))
+        } else {
+            Ok(format!(
+                "I'm ready to answer: \"{}\".\n\nThe local inference engine is initializing with your selected model. Once loaded, direct responses will generate locally on your Apple Silicon hardware.",
+                question
+            ))
+        }
     }
 
     /// Execute a non-streaming grounded completion against the local inference engine.
@@ -348,20 +403,23 @@ impl LlamaClient {
         &self,
         question: &str,
         passages: &[GroundedChunkResult],
+        referenced_note: Option<&ReferencedNotePayload>,
     ) -> Result<String, String> {
         // 1. Direct arithmetic resolution (e.g. "what is 1+1?")
         if let Some(math_ans) = Self::try_eval_simple_math(question) {
             return Ok(math_ans);
         }
 
-        // 2. Conversational greetings and intro queries
-        if let Some(greeting) = Self::check_conversational(question) {
-            return Ok(greeting);
+        // 2. Conversational greetings and intro queries (only if no note is attached)
+        if referenced_note.is_none() {
+            if let Some(greeting) = Self::check_conversational(question) {
+                return Ok(greeting);
+            }
         }
 
         if passages.is_empty() {
-            // Direct generation mode (RAG Grounding bypassed) - invoke LLM directly
-            return self.direct_chat(question, &[]).await;
+            // Direct generation mode (RAG Grounding bypassed) - invoke LLM directly with note
+            return self.direct_chat(question, &[], referenced_note).await;
         }
 
         let passage_tuples: Vec<(usize, &str, &str, &str)> = passages
@@ -377,8 +435,9 @@ impl LlamaClient {
             })
             .collect();
 
+        let ref_note_tuple = referenced_note.map(|n| (n.title.as_str(), n.content.as_str()));
         let (system_prompt, user_content) =
-            GroundedPromptBuilder::build_chat_messages(question, &passage_tuples);
+            GroundedPromptBuilder::build_chat_messages(question, &passage_tuples, ref_note_tuple);
 
         if self.check_health().await {
             match self.complete_chat(&system_prompt, &user_content, 1024, 0.2).await {
@@ -508,7 +567,7 @@ mod tests {
     #[tokio::test]
     async fn test_empty_passages_fallback() {
         let client = LlamaClient::new(8080);
-        let result = client.synthesize_grounded("Unknown topic", &[]).await.unwrap();
+        let result = client.synthesize_grounded("Unknown topic", &[], None).await.unwrap();
         assert!(!result.is_empty());
         // Direct mode must never hallucinate citation brackets when no passages exist
         assert!(!result.contains("[1]"));

@@ -99,6 +99,7 @@ export interface ChatMessage {
   timestamp: string;
   sources?: CitationEvidence[];
   isStreaming?: boolean;
+  referencedNoteTitle?: string;
 }
 
 export interface ChatThread {

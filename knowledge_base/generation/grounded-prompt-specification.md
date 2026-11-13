@@ -33,10 +33,15 @@ Grounding and citation directives:
 2. Synthesize all relevant information from the provided context passages to answer the user thoroughly.
 3. If the provided context passages do not contain information related to the question at all, state: "The local Wikipedia index does not contain verified records for [topic]."
 4. Retain all technical distinctions, exact chemical formulas, material names, and specifications as stated in the sources.
+5. If a "Referenced User Note" is provided, ground your answer primarily in the user note while using the context passages to expand, substantiate, or verify the note's topics.
 ```
 
 ### User Message
 ```markdown
+Referenced User Note:
+[Note: {note_title}]
+{truncated_note_content}
+
 Context Passages:
 [1] Title: {article_title_1} | Section: {section_path_1}
 {chunk_text_1}
@@ -49,6 +54,9 @@ Context Passages:
 
 User Question: {user_question}
 ```
+
+### User Note Context Truncation Envelope
+To ensure user notes do not exceed the local 4,096-token inference budget, note content attached via drag-and-drop or active note targeting is deterministically truncated at **8,000 characters** (~2,000 tokens) along the nearest newline boundary (`truncate_note_for_context`). This guarantees headroom for 5 retrieval passages, conversation history, and generation output.
 
 ## Citation Syntax & Interaction Rules
 

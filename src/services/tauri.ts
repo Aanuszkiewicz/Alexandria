@@ -320,8 +320,16 @@ export const api = {
     }
   },
 
-  async directChat(query: string, history: Array<{ role: string; content: string }> = [], port: number = 8080): Promise<string> {
+  async directChat(
+    query: string,
+    history: Array<{ role: string; content: string }> = [],
+    port: number = 8080,
+    referencedNote?: { title: string; content: string }
+  ): Promise<string> {
     if (!isTauri()) {
+      if (referencedNote) {
+        return `Referenced Note analysis ("${referencedNote.title}"): I evaluated your note against your prompt "${query}". The note contains ${referencedNote.content.split(/\s+/).length} words.`;
+      }
       const clean = query.trim().toLowerCase();
       if (clean.includes('hello') || clean.includes('hi') || clean.includes('hey')) {
         return "Hello! I am Alexandria, your privacy-first local AI assistant. How can I help you today?";
@@ -338,6 +346,7 @@ export const api = {
           query,
           history,
           port,
+          referenced_note: referencedNote,
         },
       });
     } catch (err) {
@@ -346,8 +355,16 @@ export const api = {
     }
   },
 
-  async synthesizeAnswer(query: string, passages: CitationEvidence[], port: number = 8080): Promise<string> {
+  async synthesizeAnswer(
+    query: string,
+    passages: CitationEvidence[],
+    port: number = 8080,
+    referencedNote?: { title: string; content: string }
+  ): Promise<string> {
     if (!isTauri()) {
+      if (referencedNote) {
+        return `Grounded note synthesis for "${referencedNote.title}": Drawing from your note and local corpus, solid electrolyte interfaces significantly reduce lithium dendrite propagation [1].`;
+      }
       return `According to verified local sources, dendrite penetration across ceramic separators is the principal degradation mode [2]. Solid ion conductors provide high ionic transference numbers which significantly suppresses electrodeposition instability [1].`;
     }
 
@@ -367,6 +384,7 @@ export const api = {
           query,
           passages: groundedPassages,
           port,
+          referenced_note: referencedNote,
         },
       });
     } catch (err) {

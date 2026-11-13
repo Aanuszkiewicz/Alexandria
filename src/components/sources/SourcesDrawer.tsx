@@ -103,15 +103,15 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
       {/* Knowledge Grounding / RAG Toggle */}
       <div className={`mb-4 rounded-xl border p-3 transition-all ${
         globalWikiEnabled 
-          ? 'border-blue-500/40 bg-blue-950/15' 
+          ? 'border-amber-500/40 bg-amber-950/20' 
           : 'border-studio-border bg-studio-card/40'
       }`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Globe2 className={`h-4 w-4 ${globalWikiEnabled ? 'text-blue-400' : 'text-studio-muted'}`} />
+            <Globe2 className={`h-4 w-4 ${globalWikiEnabled ? 'text-amber-400' : 'text-studio-muted'}`} />
             <div>
               <span className="text-xs font-bold text-white block">Knowledge RAG</span>
-              <span className={`text-[10px] font-medium ${globalWikiEnabled ? 'text-blue-300' : 'text-studio-muted'}`}>
+              <span className={`text-[10px] font-medium ${globalWikiEnabled ? 'text-amber-300' : 'text-studio-muted'}`}>
                 {globalWikiEnabled ? 'Active (Vector & Lexical)' : 'Disabled (Direct Mode)'}
               </span>
             </div>
@@ -123,7 +123,7 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
               onChange={(e) => onToggleGlobalWiki(e.target.checked)}
               className="peer sr-only"
             />
-            <div className="peer h-5 w-9 rounded-full bg-studio-border after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-blue-600 peer-checked:after:translate-x-full shadow-inner" />
+            <div className="peer h-5 w-9 rounded-full bg-studio-border after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-amber-600 peer-checked:after:translate-x-full shadow-inner" />
           </label>
         </div>
         <p className="mt-1.5 text-[11px] text-studio-muted leading-tight">
@@ -137,7 +137,7 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
       <div className="mb-4 flex-1 overflow-y-auto">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-muted">
-            <BookMarked className="h-3.5 w-3.5 text-blue-400" />
+            <BookMarked className="h-3.5 w-3.5 text-amber-400" />
             <span>Pinned Sources ({pinnedArticles.length})</span>
           </div>
           <button
@@ -173,16 +173,16 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
               <div
                 key={pin.id}
                 onClick={() => handlePinClick(pin)}
-                className="group flex items-center justify-between rounded-md border border-studio-border/30 bg-studio-card/30 px-2.5 py-1.5 text-xs hover:border-blue-500/40 hover:bg-studio-card cursor-pointer transition-all"
+                className="group flex items-center justify-between rounded-md border border-studio-border/30 bg-studio-card/30 px-2.5 py-1.5 text-xs hover:border-amber-500/40 hover:bg-studio-card cursor-pointer transition-all"
                 title={`Click to inspect evidence for [[${pin.title}]]`}
               >
                 <div className="flex items-center gap-2 truncate">
                   {loadingPinId === pin.id ? (
-                    <Loader2 className="h-3.5 w-3.5 text-blue-400 animate-spin shrink-0" />
+                    <Loader2 className="h-3.5 w-3.5 text-amber-400 animate-spin shrink-0" />
                   ) : (
-                    <BookOpen className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                    <BookOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                   )}
-                  <span className="truncate text-studio-text font-mono text-[11px] group-hover:text-blue-300">
+                  <span className="truncate text-studio-text font-mono text-[11px] group-hover:text-amber-300">
                     [[{pin.title}]]
                   </span>
                 </div>
@@ -285,15 +285,22 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
             {/* Primary Synthesis Notebook */}
             {(selectedFolder === 'all' || selectedFolder === 'General') && (
               <button
+                draggable={true}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/alexandria-note-id', 'default_notebook');
+                  e.dataTransfer.setData('text/alexandria-note-title', 'Comparative Electrolyte');
+                  e.dataTransfer.effectAllowed = 'copy';
+                }}
                 onClick={() => onSelectNote('default_notebook')}
-                className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-left transition-all ${
+                className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs text-left transition-all cursor-grab active:cursor-grabbing ${
                   activeNoteId === 'default_notebook'
-                    ? 'bg-blue-600/20 text-blue-300 font-semibold border border-blue-500/40'
+                    ? 'bg-amber-600/20 text-amber-300 font-semibold border border-amber-500/40'
                     : 'text-studio-text hover:bg-studio-card'
                 }`}
+                title="Drag to Chat to reference this note"
               >
                 <div className="flex items-center gap-2 truncate">
-                  <BookOpenCheck className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                  <BookOpenCheck className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                   <span className="truncate">Comparative Electrolyte</span>
                 </div>
               </button>
@@ -305,15 +312,22 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
               .map((note) => (
                 <div
                   key={note.id}
-                  className={`group flex items-center justify-between rounded px-2.5 py-1.5 text-xs transition-all cursor-pointer ${
+                  draggable={true}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/alexandria-note-id', note.id);
+                    e.dataTransfer.setData('text/alexandria-note-title', note.filename);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  className={`group flex items-center justify-between rounded px-2.5 py-1.5 text-xs transition-all cursor-grab active:cursor-grabbing ${
                     activeNoteId === note.id
-                      ? 'bg-emerald-500/20 text-emerald-200 font-semibold border border-emerald-500/40'
+                      ? 'bg-amber-500/15 text-amber-200 font-semibold border border-amber-500/40'
                       : 'text-studio-text hover:bg-studio-card'
                   }`}
                   onClick={() => onSelectNote(note.id)}
+                  title="Drag to Chat to reference this note"
                 >
                   <div className="flex items-center gap-2 truncate flex-1 min-w-0">
-                    <FileText className={`h-3.5 w-3.5 shrink-0 ${activeNoteId === note.id ? 'text-emerald-400' : 'text-studio-muted'}`} />
+                    <FileText className={`h-3.5 w-3.5 shrink-0 ${activeNoteId === note.id ? 'text-amber-400' : 'text-studio-muted'}`} />
                     <span className="truncate">{note.filename}</span>
                     <span className="text-[9px] text-studio-muted bg-studio-bg px-1 rounded border border-studio-border/40 shrink-0">
                       {note.folder || 'General'}
@@ -338,7 +352,7 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
       {/* Drag & Drop Import Target */}
       <div 
         onClick={() => onAddNote()}
-        className="rounded-lg border border-dashed border-studio-border p-3 text-center hover:border-blue-500/50 hover:bg-studio-card/30 transition-all cursor-pointer select-none"
+        className="rounded-lg border border-dashed border-studio-border p-3 text-center hover:border-amber-500/50 hover:bg-studio-card/30 transition-all cursor-pointer select-none"
       >
         <Upload className="mx-auto h-5 w-5 text-studio-muted" />
         <span className="mt-1 block text-xs font-medium text-studio-text">
