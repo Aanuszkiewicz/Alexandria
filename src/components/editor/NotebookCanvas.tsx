@@ -4,13 +4,13 @@ import {
   Quote, 
   FileEdit,
   Code,
-  Eye,
-  BookOpen
+  Eye
 } from 'lucide-react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { CitationEvidence } from '../../types';
 import { api } from '../../services/tauri';
+import { MarkdownMathView } from '../common/MarkdownMathView';
 
 interface NotebookCanvasProps {
   content: string;
@@ -170,70 +170,18 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
     }
   };
 
-  // Render Preview View with interactive [1] badges and [[WikiLinks]]
+  // Render Preview View with KaTeX LaTeX math equations, interactive [1] badges and [[WikiLinks]]
   const renderPreviewView = () => {
-    const lines = content.split('\n');
-
     return (
-      <div onDoubleClick={() => setViewMode('tiptap')} title="Double-click to edit note">
-        {lines.map((line, lineIdx) => {
-          if (line.startsWith('# ')) {
-            return <h1 key={lineIdx} className="text-2xl font-bold text-white mb-3 mt-4">{line.replace('# ', '')}</h1>;
-          }
-          if (line.startsWith('## ')) {
-            return <h2 key={lineIdx} className="text-xl font-semibold text-blue-200 mb-2 mt-4">{line.replace('## ', '')}</h2>;
-          }
-          if (line.startsWith('### ')) {
-            return <h3 key={lineIdx} className="text-lg font-medium text-gray-200 mb-2 mt-3">{line.replace('### ', '')}</h3>;
-          }
-
-          // First split on [[Article Title]]
-          const wikiParts = line.split(/(\[\[.*?\]\])/g);
-
-          return (
-            <p key={lineIdx} className="mb-3 leading-relaxed text-gray-300">
-              {wikiParts.map((wPart, wIdx) => {
-                const wikiMatch = wPart.match(/^\[\[(.*?)\]\]$/);
-                if (wikiMatch) {
-                  const articleTitle = wikiMatch[1];
-                  return (
-                    <button
-                      key={`wiki-${wIdx}`}
-                      onClick={() => onPinArticle && onPinArticle(articleTitle)}
-                      title={`Pin or view [[${articleTitle}]]`}
-                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30 transition-all font-mono"
-                    >
-                      <BookOpen className="h-3 w-3 text-emerald-400" />
-                      [[{articleTitle}]]
-                    </button>
-                  );
-                }
-
-                // Split on [1], [2], etc.
-                const citationParts = wPart.split(/(\[\d+\])/g);
-                return citationParts.map((part, partIdx) => {
-                  const match = part.match(/^\[(\d+)\]$/);
-                  if (match) {
-                    const num = parseInt(match[1], 10);
-                    const evidence = evidenceRegistry[num];
-                    return (
-                      <button
-                        key={`cite-${partIdx}`}
-                        onClick={() => evidence && onCitationClick(evidence)}
-                        title={evidence ? `${evidence.articleTitle} § ${evidence.sectionPath}` : `Source [${num}]`}
-                        className="inline-flex items-center mx-1 px-1.5 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 border border-blue-500/30 transition-all cursor-pointer shadow-sm hover:scale-105"
-                      >
-                        [{num}]
-                      </button>
-                    );
-                  }
-                  return <span key={`text-${partIdx}`}>{part}</span>;
-                });
-              })}
-            </p>
-          );
-        })}
-      </div>
+      <MarkdownMathView
+        content={content}
+        evidenceRegistry={evidenceRegistry}
+        onCitationClick={onCitationClick}
+        onPinArticle={onPinArticle}
+        onDoubleClick={() => setViewMode('tiptap')}
+        title="Double-click canvas to edit note"
+        className="py-1"
+      />
     );
   };
 

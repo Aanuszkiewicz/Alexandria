@@ -26,7 +26,17 @@ Solid-state batteries replace liquid organic electrolytes with solid ion conduct
 
 Dendrite penetration across ceramic separators remains the principal failure mechanism during high-rate charging [2].
 
-Interlayer lithium alloys (such as Li-In) provide uniform lithium deposition and minimize stress concentrations at the solid electrolyte interface [1].`;
+Interlayer lithium alloys (such as Li-In) provide uniform lithium deposition and minimize stress concentrations at the solid electrolyte interface [1].
+
+## Transport Kinetics
+
+Ionic conductivity $\\sigma$ is governed by the Arrhenius relation:
+
+$$
+\\sigma(T) = \\frac{\\sigma_0}{T} \\exp\\left(-\\frac{E_a}{k_B T}\\right)
+$$
+
+Where $E_a$ is the activation barrier and $k_B$ is the Boltzmann constant.`;
 
 const INITIAL_EVIDENCE: Record<number, CitationEvidence> = {
   1: {

@@ -19,6 +19,7 @@ import {
   X
 } from 'lucide-react';
 import { ChatMessage, CitationEvidence, ChatThread } from '../../types';
+import { MarkdownMathView } from '../common/MarkdownMathView';
 
 interface ResearchChatProps {
   threads: ChatThread[];
@@ -359,7 +360,16 @@ export const ResearchChat: React.FC<ResearchChatProps> = ({
                 )}
               </div>
 
-              <div className="whitespace-pre-wrap select-text">{msg.content}</div>
+              {msg.role === 'assistant' ? (
+                <MarkdownMathView
+                  content={msg.content}
+                  evidenceRegistry={msg.sources ? Object.fromEntries(msg.sources.map((s) => [s.index, s])) : {}}
+                  onCitationClick={onCitationClick}
+                  className="text-xs"
+                />
+              ) : (
+                <div className="whitespace-pre-wrap select-text">{msg.content}</div>
+              )}
 
               {/* Render Sources Used if RAG was active */}
               {msg.sources && msg.sources.length > 0 && (
