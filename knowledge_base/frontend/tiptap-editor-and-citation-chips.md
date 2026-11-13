@@ -40,15 +40,19 @@ The editor canvas uses the **TipTap** (ProseMirror-based) headless rich text fra
 - **Autocomplete Mechanism:** Typing `[[` triggers an asynchronous popup querying Tantivy for matching Wikipedia article titles in real time.
 - **Click Behavior:** Navigates to or pins the corresponding Wikipedia entry in the Sources Drawer.
 
-## LaTeX Math Rendering Engine (KaTeX)
+## LaTeX Math Rendering Engine (KaTeX) & TipTap Math Nodes
 
-Both Preview Mode and Research Chat utilize an embedded **KaTeX** math engine (`src/components/common/MarkdownMathView.tsx`) with zero-latency client-side rendering:
-1. **Display Math Blocks (`$$ ... $$`):**
+Both the TipTap WYSIWYG Editor (`src/components/editor/extensions/MathExtension.ts`), Preview Mode, Evidence Viewer, and Research Chat utilize an embedded **KaTeX** math engine (`src/components/common/MarkdownMathView.tsx`) with zero-latency client-side rendering:
+1. **TipTap WYSIWYG Math Nodes (`MathBlock` & `MathInline`):**
+   - Native ProseMirror block and inline nodes rendering interactive KaTeX formulas directly within the editable canvas.
+   - **Interactive Editing:** Double-clicking any equation in TipTap opens an in-place formula prompt to update the underlying LaTeX string without leaving visual editing.
+   - **Lossless Bidirectional Round-Trip:** `markdownToHtml` and `htmlToMarkdown` preserves math blocks (`$$...$$`) and inline math (`$...$`) cleanly during document state serialization.
+2. **Display Math Blocks (`$$ ... $$`):**
    - Centered mathematical display equations with overflow scroll protection (`.math-block-container`).
    - Supports multiline blocks, fractions, summations, integrals, Greek symbols, and matrices.
-2. **Inline Math (`$ ... $`):**
-   - Evaluates LaTeX expressions inline (e.g. `$E=mc^2$`, `$\sigma(T)$`) while safely discriminating against currency figures (`$100`).
-3. **Typography & Styling:** Bundled with KaTeX webfonts (`KaTeX_Main`, `KaTeX_Math`, `KaTeX_AMS`) styled for dark-scholar contrast (`#fef3c7` display math glow).
+3. **Inline Math (`$ ... $`):**
+   - Evaluates LaTeX expressions inline (e.g. `$E=mc^2$`, `$\sigma(T)$`, `$t_{\text{Li}^+} \ge 0.85$`) while safely discriminating against currency figures (`$100`).
+4. **Typography & Styling:** Bundled with KaTeX webfonts (`KaTeX_Main`, `KaTeX_Math`, `KaTeX_AMS`) styled for dark-scholar contrast (`#fef3c7` display math glow).
 
 ## Tri-Mode Canvas Architecture
 

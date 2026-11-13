@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import { MathBlock, MathInline } from './extensions/MathExtension';
 import { CitationEvidence } from '../../types';
 import { api } from '../../services/tauri';
 import { MarkdownMathView } from '../common/MarkdownMathView';
@@ -35,16 +36,31 @@ function markdownToHtml(md: string): string {
     return `\n\n___CODE_BLOCK_${idx}___\n\n`;
   });
 
-  // 2. Ensure headings have paragraph boundaries
+  // 2. Extract and preserve math blocks ($$...$$)
+  const mathBlocks: string[] = [];
+  processed = processed.replace(/\$\$([\s\S]*?)\$\$/g, (_match, tex) => {
+    const idx = mathBlocks.length;
+    const cleanTex = tex.trim().replace(/"/g, '&quot;');
+    mathBlocks.push(`<div data-type="math-block" data-tex="${cleanTex}"></div>`);
+    return `\n\n___MATH_BLOCK_${idx}___\n\n`;
+  });
+
+  // 3. Process inline math ($...$)
+  processed = processed.replace(/(?<![\w\\\$])\$(?!\s)([^\$\n]+?)(?<!\s)\$(?![\w\\\$])/g, (_match, tex) => {
+    const cleanTex = tex.trim().replace(/"/g, '&quot;');
+    return `<span data-type="math-inline" data-tex="${cleanTex}"></span>`;
+  });
+
+  // 4. Ensure headings have paragraph boundaries
   processed = processed.replace(/^(#{1,3}\s+.*$)/gm, '\n\n$1\n\n');
 
-  // 3. Process blocks
+  // 5. Process blocks
   let html = processed
     .split(/\n\s*\n/)
     .map((block) => {
       const trimmed = block.trim();
       if (!trimmed) return '';
-      if (trimmed.startsWith('___CODE_BLOCK_') && trimmed.endsWith('___')) {
+      if (trimmed.startsWith('___CODE_BLOCK_') || trimmed.startsWith('___MATH_BLOCK_')) {
         return trimmed;
       }
       if (trimmed.startsWith('# ')) {
@@ -66,9 +82,12 @@ function markdownToHtml(md: string): string {
     })
     .join('');
 
-  // 4. Restore preserved code blocks
+  // 6. Restore preserved code and math blocks
   html = html.replace(/___CODE_BLOCK_(\d+)___/g, (_match, idx) => {
     return codeBlocks[parseInt(idx, 10)] || '';
+  });
+  html = html.replace(/___MATH_BLOCK_(\d+)___/g, (_match, idx) => {
+    return mathBlocks[parseInt(idx, 10)] || '';
   });
 
   return html;
@@ -77,18 +96,35 @@ function markdownToHtml(md: string): string {
 function htmlToMarkdown(html: string): string {
   if (!html) return '';
 
-  // 1. Convert code blocks (<pre><code>)
-  let md = html.replace(/<pre><code(?:\s+class="language-([a-zA-Z0-9_-]*)")?>([\s\S]*?)<\/code><\/pre>/gi, (_match, lang, code) => {
-    const decoded = code
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&')
-      .replace(/<br\s*\/?>/gi, '\n');
-    return `\n\n\`\`\`${lang || ''}\n${decoded.trim()}\n\`\`\`\n\n`;
-  });
-
-  // 2. Convert headings, blockquotes, inline formatting
-  md = md
+  let md = html
+    // 1. Convert code blocks (<pre><code>)
+    .replace(/<pre><code(?:\s+class="language-([a-zA-Z0-9_-]*)")?>([\s\S]*?)<\/code><\/pre>/gi, (_match, lang, code) => {
+      const decoded = code
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/<br\s*\/?>/gi, '\n');
+      return `\n\n\`\`\`${lang || ''}\n${decoded.trim()}\n\`\`\`\n\n`;
+    })
+    // 2. Convert math blocks (<div data-type="math-block" ...>)
+    .replace(/<div[^>]*data-type="math-block"[^>]*data-tex="([^"]*)"[^>]*>[\s\S]*?<\/div>/gi, (_match, tex) => {
+      const decoded = tex
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&');
+      return `\n\n$$\n${decoded.trim()}\n$$\n\n`;
+    })
+    // 3. Convert inline math (<span data-type="math-inline" ...>)
+    .replace(/<span[^>]*data-type="math-inline"[^>]*data-tex="([^"]*)"[^>]*>[\s\S]*?<\/span>/gi, (_match, tex) => {
+      const decoded = tex
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&');
+      return `$${decoded}$`;
+    })
+    // 4. Convert headings, blockquotes, inline formatting
     .replace(/<h1>(.*?)<\/h1>/gi, '# $1\n\n')
     .replace(/<h2>(.*?)<\/h2>/gi, '## $1\n\n')
     .replace(/<h3>(.*?)<\/h3>/gi, '### $1\n\n')
@@ -124,9 +160,9 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
     }
   }, [forceViewMode]);
 
-  // TipTap WYSIWYG Editor Instance
+  // TipTap WYSIWYG Editor Instance with Native KaTeX Math Support
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [StarterKit, MathBlock, MathInline],
     content: markdownToHtml(content),
     onUpdate: ({ editor }) => {
       if (viewMode === 'tiptap') {

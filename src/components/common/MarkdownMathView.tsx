@@ -201,7 +201,7 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
   // 3. Inline code: `...`
   // 4. WikiLink: [[...]]
   // 5. Citation marker: [1], [2], etc.
-  const inlineTokenRegex = /(\$\$[\s\S]*?\$\$|(?<!\\)\$(?!\s)(?:[^\$\n]+?)(?<!\s)\$|`[^`\n]+`|\[\[.*?\]\]|\[\d+\])/g;
+  const inlineTokenRegex = /(\$\$[\s\S]*?\$\$|(?<![\w\\\$])\$(?!\s)[^\$\n]+?(?<!\s)\$(?![\w\\\$])|`[^`\n]+`|\[\[.*?\]\]|\[\d+\])/g;
 
   const renderInlineElements = (text: string, blockKey: string | number) => {
     const parts = text.split(inlineTokenRegex);
