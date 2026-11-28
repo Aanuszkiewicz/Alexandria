@@ -241,9 +241,13 @@ pub struct LibraryStatus {
     pub available_id: String,
     pub available_title: String,
     pub available_bytes: u64,
-    /// False until a download location is configured.
+    /// Installable: shipped inside the app, or a download location is configured.
     pub available_downloadable: bool,
+    /// Shipped inside the app, so installing it needs no download.
+    pub available_bundled: bool,
     pub free_disk_bytes: Option<u64>,
+    /// Set when a library is present but can't be opened.
+    pub damaged: Option<String>,
     pub progress: library::InstallProgress,
 }
 
@@ -258,8 +262,10 @@ fn get_library_status() -> LibraryStatus {
         available_id: lib.id.into(),
         available_title: lib.title.into(),
         available_bytes: lib.size,
-        available_downloadable: !lib.url.is_empty() || std::env::var("ALEXANDRIA_LIBRARY_URL").map(|u| !u.is_empty()).unwrap_or(false),
+        available_downloadable: library::is_available(lib),
+        available_bundled: library::bundled_archive(lib).is_some(),
         free_disk_bytes: library::free_disk_bytes(&dir),
+        damaged: library::damage(&dir),
         progress: library::progress(),
     }
 }
@@ -280,6 +286,85 @@ fn install_library() {
 #[tauri::command]
 fn cancel_library_install() {
     library::cancel();
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportSource {
+    pub index: u32,
+    pub article_title: String,
+    pub section_path: String,
+}
+
+/// Save a note as Markdown in ~/Downloads and reveal it in Finder. Cited passages are listed
+/// under "Sources" with their Wikipedia revision links and licence, which CC BY-SA requires once
+/// the text leaves the app. Returns the saved path.
+#[tauri::command]
+fn export_markdown(title: String, content: String, sources: Vec<ExportSource>) -> Result<String, String> {
+    let downloads = std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+        .filter(|p| p.is_dir())
+        .ok_or("Couldn't find your Downloads folder.")?;
+    let path = unique_path(&downloads, &safe_filename(&title), "md");
+    std::fs::write(&path, export_document(&title, &content, &sources)).map_err(|e| format!("Saving failed: {}", e))?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg("-R").arg(&path).status();
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn export_document(title: &str, content: &str, sources: &[ExportSource]) -> String {
+    let mut out = content.trim_end().to_string();
+    if !out.starts_with("# ") {
+        out = format!("# {}\n\n{}", title, out);
+    }
+    if sources.is_empty() {
+        return out + "\n";
+    }
+    let mut sources: Vec<&ExportSource> = sources.iter().collect();
+    sources.sort_by_key(|s| s.index);
+    out.push_str("\n\n## Sources\n\n");
+    for s in sources {
+        let section = if s.section_path.is_empty() || s.section_path == "Lead Section" {
+            String::new()
+        } else {
+            format!(", section “{}”", s.section_path)
+        };
+        match library::attribution_for(&s.article_title) {
+            Some(a) => out.push_str(&format!(
+                "[{}] Wikipedia contributors, “{}”{} (revision {}), {}. Adapted; licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).\n",
+                s.index, s.article_title, section, a.revision_id, a.source_url
+            )),
+            None => out.push_str(&format!(
+                "[{}] Wikipedia contributors, “{}”{}. Adapted; licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).\n",
+                s.index, s.article_title, section
+            )),
+        }
+    }
+    out
+}
+
+fn safe_filename(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || " -_.,()'".contains(c) { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cleaned = cleaned.trim_matches('.').chars().take(80).collect::<String>();
+    if cleaned.is_empty() { "Untitled".into() } else { cleaned }
+}
+
+fn unique_path(dir: &std::path::Path, stem: &str, ext: &str) -> std::path::PathBuf {
+    let first = dir.join(format!("{}.{}", stem, ext));
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|n| dir.join(format!("{} ({}).{}", stem, n, ext)))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }
 
 /// Open a source or licence page in the user's browser. Only these sites, so the webview can't
@@ -727,6 +812,12 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
+            {
+                use tauri::Manager;
+                if let Ok(dir) = app.path().resource_dir() {
+                    library::set_resource_dir(dir);
+                }
+            }
             // Release builds keep everything in the per-user app data directory; debug builds
             // use the repo's `data/` (see `storage::resolve_data_dir`).
             if !cfg!(debug_assertions) {
@@ -760,6 +851,7 @@ pub fn run() {
             install_library,
             cancel_library_install,
             open_external,
+            export_markdown,
             get_full_article,
             stream_chat,
             cancel_generation,
@@ -802,6 +894,22 @@ pub fn run() {
 #[cfg(test)]
 mod article_tests {
     use super::merge_overlapping;
+
+    #[test]
+    fn export_adds_title_and_sorted_sources() {
+        let srcs = vec![
+            super::ExportSource { index: 2, article_title: "Zzz unknown".into(), section_path: "History".into() },
+            super::ExportSource { index: 1, article_title: "Yyy unknown".into(), section_path: "Lead Section".into() },
+        ];
+        let doc = super::export_document("My note", "Body [1] and [2].", &srcs);
+        assert!(doc.starts_with("# My note\n\nBody"));
+        let i1 = doc.find("[1] Wikipedia contributors, “Yyy unknown”.").unwrap();
+        let i2 = doc.find("[2] Wikipedia contributors, “Zzz unknown”, section “History”").unwrap();
+        assert!(i1 < i2);
+        assert!(doc.contains("CC BY-SA 4.0"));
+        assert_eq!(super::safe_filename("a/b: c?"), "a b c");
+        assert_eq!(super::safe_filename("..."), "Untitled");
+    }
 
     #[test]
     fn overlapping_windows_merge_without_repeats() {

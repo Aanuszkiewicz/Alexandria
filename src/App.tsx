@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen, ChevronDown, Code, Eye, FileText, Moon, PanelLeftClose, PanelLeftOpen,
-  PencilLine, Settings2, Sun, X, Bookmark, BookmarkCheck, MessageSquarePlus, Check, Loader2, Circle,
+  PencilLine, Settings2, Sun, X, Bookmark, BookmarkCheck, MessageSquarePlus, Check, Loader2, Circle, FileDown,
 } from 'lucide-react';
 import { Sidebar } from './components/sources/SourcesDrawer';
 import { NotebookCanvas, ViewMode } from './components/editor/NotebookCanvas';
@@ -642,6 +642,20 @@ export const App: React.FC = () => {
   // ------------------------------------------------------------------ derived
   const notebook = notebooks.find((n) => n.id === notebookId);
   const docTitle = doc.kind === 'notebook' ? notebook?.title ?? 'Notebook' : notes.find((n) => n.id === doc.id)?.title ?? 'Note';
+
+  // Save the open document as Markdown, listing the passages its [n] citations point to.
+  const exportDoc = async () => {
+    const cited = new Set([...docContent.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])));
+    const sources = Object.values(evidence)
+      .filter((e) => cited.has(e.index))
+      .map((e) => ({ index: e.index, articleTitle: e.articleTitle, sectionPath: e.sectionPath }));
+    try {
+      const path = await api.exportMarkdown(docTitle, docContent, sources);
+      showToast(`Saved to ${path.replace(/^.*\/Downloads\//, 'Downloads/')}`);
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
   const isPinned = (title: string) => pins.some((p) => p.title.toLowerCase() === title.toLowerCase());
 
   if (booting) {
@@ -768,6 +782,9 @@ export const App: React.FC = () => {
               ) : (
                 <>
                   <SaveIndicator state={saveState} />
+                  <IconButton label="Export as Markdown" onClick={exportDoc}>
+                    <FileDown className="h-4 w-4" />
+                  </IconButton>
                   <Segmented
                     value={viewMode}
                     onChange={setViewMode}

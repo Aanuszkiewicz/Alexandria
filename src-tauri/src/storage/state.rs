@@ -44,9 +44,86 @@ pub struct ChatThreadRecord {
     pub updated_at: i64,
 }
 
+/// Current schema version (`PRAGMA user_version`).
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// `(version, sql)` steps after the v1 baseline, applied in order. Append only; never edit a
+/// step that has shipped.
+const MIGRATIONS: &[(u32, &str)] = &[];
+
+/// v1 baseline. Idempotent, so it is safe on any pre-versioning database: creates missing
+/// tables, adds columns older builds lacked, and scopes legacy global notes/pins to a notebook.
+fn migrate_to_v1(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS notebooks (
+             id TEXT PRIMARY KEY,
+             title TEXT NOT NULL,
+             content TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS pinned_sources (
+             id TEXT PRIMARY KEY,
+             title TEXT NOT NULL,
+             pinned_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS project_notes (
+             id TEXT PRIMARY KEY,
+             title TEXT NOT NULL,
+             filename TEXT NOT NULL,
+             content TEXT NOT NULL,
+             updated_at TEXT NOT NULL,
+             folder TEXT
+         );
+         CREATE TABLE IF NOT EXISTS chat_threads (
+             id TEXT PRIMARY KEY,
+             notebook_id TEXT NOT NULL,
+             title TEXT NOT NULL,
+             messages_json TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS settings (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| format!("Failed initializing SQLite tables: {}", e))?;
+
+    let has_column = |table: &str, column: &str| -> bool {
+        conn.prepare(&format!("PRAGMA table_info({})", table))
+            .and_then(|mut st| {
+                let names: Vec<String> = st.query_map([], |r| r.get::<_, String>(1))?.filter_map(Result::ok).collect();
+                Ok(names.iter().any(|n| n == column))
+            })
+            .unwrap_or(false)
+    };
+    for (table, column) in [("project_notes", "folder"), ("project_notes", "notebook_id"), ("pinned_sources", "notebook_id")] {
+        if !has_column(table, column) {
+            conn.execute_batch(&format!("ALTER TABLE {} ADD COLUMN {} TEXT;", table, column))
+                .map_err(|e| format!("Failed adding {}.{}: {}", table, column, e))?;
+        }
+    }
+
+    // Notes and pins used to be global. Assign any unscoped rows to the oldest notebook
+    // (or `default_notebook` on a fresh install) so nothing disappears after upgrading.
+    let owner: String = conn
+        .query_row("SELECT id FROM notebooks ORDER BY created_at ASC LIMIT 1", [], |r| r.get(0))
+        .unwrap_or_else(|_| "default_notebook".to_string());
+    conn.execute("UPDATE project_notes SET notebook_id = ?1 WHERE notebook_id IS NULL;", params![owner])
+        .map_err(|e| e.to_string())?;
+    conn.execute("UPDATE pinned_sources SET notebook_id = ?1 WHERE notebook_id IS NULL;", params![owner])
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA user_version = 1;").map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub struct AppStateStore {
     db_path: PathBuf,
     conn: Mutex<Option<Connection>>,
+    /// Set when the database could not be opened or migrated; every operation then reports it
+    /// instead of touching the file.
+    init_error: Mutex<Option<String>>,
 }
 
 impl AppStateStore {
@@ -54,75 +131,85 @@ impl AppStateStore {
         Self {
             db_path,
             conn: Mutex::new(None),
+            init_error: Mutex::new(None),
         }
     }
 
-    /// Initialize SQLite database and tables for local notebooks, notes, and citations.
+    /// Open the database and bring its schema up to [`SCHEMA_VERSION`].
+    ///
+    /// The schema version lives in `PRAGMA user_version`. Version 0 is any database from before
+    /// versioning (or a new file); it is brought to the v1 baseline with the same idempotent
+    /// steps earlier builds ran. Each later step in [`MIGRATIONS`] runs in a transaction, after
+    /// the file is backed up. A database from a newer app is refused and left untouched.
     pub fn init_schema(&self) -> Result<(), String> {
+        let res = self.open_and_migrate();
+        if let Ok(mut e) = self.init_error.lock() {
+            *e = res.as_ref().err().cloned();
+        }
+        let conn = res?;
+        let mut lock = self.conn.lock().map_err(|e| e.to_string())?;
+        *lock = Some(conn);
+        Ok(())
+    }
+
+    fn open_and_migrate(&self) -> Result<Connection, String> {
         if let Some(parent) = self.db_path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed creating sqlite parent dir: {}", e))?;
         }
-
         let conn = Connection::open(&self.db_path)
             .map_err(|e| format!("Failed opening SQLite database at {:?}: {}", self.db_path, e))?;
-
-        // Configure WAL journaling mode and busy timeout for safe concurrent access
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA busy_timeout = 5000;
-             PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS notebooks (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 content TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS pinned_sources (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 pinned_at TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS project_notes (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 filename TEXT NOT NULL,
-                 content TEXT NOT NULL,
-                 updated_at TEXT NOT NULL,
-                 folder TEXT
-             );
-             CREATE TABLE IF NOT EXISTS chat_threads (
-                 id TEXT PRIMARY KEY,
-                 notebook_id TEXT NOT NULL,
-                 title TEXT NOT NULL,
-                 messages_json TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS settings (
-                 key TEXT PRIMARY KEY,
-                 value TEXT NOT NULL
-             );",
+             PRAGMA synchronous = NORMAL;",
         )
-        .map_err(|e| format!("Failed initializing SQLite tables and pragma settings: {}", e))?;
+        .map_err(|e| format!("Failed configuring SQLite: {}", e))?;
 
-        // Additive column migrations (errors mean the column already exists)
-        let _ = conn.execute("ALTER TABLE project_notes ADD COLUMN folder TEXT;", []);
-        let _ = conn.execute("ALTER TABLE project_notes ADD COLUMN notebook_id TEXT;", []);
-        let _ = conn.execute("ALTER TABLE pinned_sources ADD COLUMN notebook_id TEXT;", []);
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("Failed reading schema version: {}", e))?;
+        if version > SCHEMA_VERSION {
+            return Err(format!(
+                "Your notebooks were saved by a newer version of Alexandria (database version {}, this app reads up to {}). Update Alexandria to open them.",
+                version, SCHEMA_VERSION
+            ));
+        }
+        if version == SCHEMA_VERSION {
+            return Ok(conn);
+        }
 
-        // Notes and pins used to be global. Assign any unscoped rows to the oldest notebook
-        // (or `default_notebook` on a fresh install) so nothing disappears after upgrading.
-        let owner: String = conn
-            .query_row("SELECT id FROM notebooks ORDER BY created_at ASC LIMIT 1", [], |r| r.get(0))
-            .unwrap_or_else(|_| "default_notebook".to_string());
-        let _ = conn.execute("UPDATE project_notes SET notebook_id = ?1 WHERE notebook_id IS NULL;", params![owner]);
-        let _ = conn.execute("UPDATE pinned_sources SET notebook_id = ?1 WHERE notebook_id IS NULL;", params![owner]);
+        let has_data: bool = conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if has_data {
+            self.backup(&conn, version)?;
+        }
+        if version < 1 {
+            migrate_to_v1(&conn)?;
+        }
+        for (target, sql) in MIGRATIONS {
+            if version < *target {
+                conn.execute_batch(&format!("BEGIN; {} PRAGMA user_version = {}; COMMIT;", sql, target))
+                    .map_err(|e| {
+                        let _ = conn.execute_batch("ROLLBACK;");
+                        format!("Updating your notebook database to version {} failed: {}", target, e)
+                    })?;
+            }
+        }
+        Ok(conn)
+    }
 
-        let mut lock = self.conn.lock().map_err(|e| e.to_string())?;
-        *lock = Some(conn);
-
+    /// Copy the database (WAL included) to `app_state.v<version>.bak.sqlite` before migrating.
+    fn backup(&self, conn: &Connection, version: u32) -> Result<(), String> {
+        let dest = self.db_path.with_file_name(format!("app_state.v{}.bak.sqlite", version));
+        if dest.exists() {
+            return Ok(());
+        }
+        let dest_str = dest.to_str().ok_or("Backup path is not valid UTF-8")?;
+        conn.execute("VACUUM INTO ?1", params![dest_str])
+            .map_err(|e| format!("Backing up your notebooks before updating failed: {}", e))?;
         Ok(())
     }
 
@@ -130,15 +217,19 @@ impl AppStateStore {
     where
         F: FnOnce(&Connection) -> Result<R, rusqlite::Error>,
     {
+        if let Some(err) = self.init_error.lock().ok().and_then(|e| e.clone()) {
+            return Err(err);
+        }
         let mut lock = self.conn.lock().map_err(|e| e.to_string())?;
         if lock.is_none() {
             let conn = Connection::open(&self.db_path)
                 .map_err(|e| format!("Failed opening SQLite database: {}", e))?;
             *lock = Some(conn);
         }
-
-        let conn = lock.as_ref().unwrap();
-        f(conn).map_err(|e| format!("SQLite operation failed: {}", e))
+        match lock.as_ref() {
+            Some(conn) => f(conn).map_err(|e| format!("SQLite operation failed: {}", e)),
+            None => Err("Notebook database is not open".into()),
+        }
     }
 
     pub fn save_notebook(&self, record: &NotebookRecord) -> Result<(), String> {
@@ -436,6 +527,46 @@ impl AppStateStore {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn legacy_database_is_backed_up_and_migrated() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("app_state.sqlite");
+        {
+            // A pre-versioning database: no folder/notebook_id columns, a global note.
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE notebooks (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE project_notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, filename TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO notebooks VALUES ('nb_old', 'Old', '', 1, 1);
+                 INSERT INTO project_notes VALUES ('n1', 'Kept', 'kept.md', 'body', '1');",
+            )
+            .unwrap();
+        }
+        let store = AppStateStore::new(path.clone());
+        store.init_schema().unwrap();
+        assert!(dir.path().join("app_state.v0.bak.sqlite").exists());
+        let notes = store.list_project_notes("nb_old").unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Kept");
+        let v: u32 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        // Re-opening a current database changes nothing and makes no new backup.
+        AppStateStore::new(path).init_schema().unwrap();
+    }
+
+    #[test]
+    fn database_from_newer_app_is_refused_untouched() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("app_state.sqlite");
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE future (x); PRAGMA user_version = 99;").unwrap();
+        let store = AppStateStore::new(path.clone());
+        let err = store.init_schema().unwrap_err();
+        assert!(err.contains("newer version"), "{}", err);
+        assert!(store.list_notebooks().is_err());
+        let v: u32 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 99);
+    }
 
     #[test]
     fn test_sqlite_state_store() {

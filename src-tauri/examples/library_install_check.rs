@@ -1,6 +1,7 @@
-//! End-to-end check of first-run library install against a server:
-//! `ALEXANDRIA_DATA_DIR=<empty dir> ALEXANDRIA_LIBRARY_URL=<url> cargo run --release --example library_install_check`
-//! Pauses the download part-way, resumes it, then searches the installed library.
+//! End-to-end check of first-run library install, then a search of the result.
+//! - Download: `ALEXANDRIA_DATA_DIR=<empty dir> ALEXANDRIA_LIBRARY_URL=<url>`: pauses part-way, resumes.
+//! - Bundled (alpha builds): `ALEXANDRIA_DATA_DIR=<empty dir> ALEXANDRIA_LIBRARY_ARCHIVE=<app>/Contents/Resources/library/vital-en-v1.tar`.
+//! `cargo run --release --example library_install_check`
 use alexandria_lib::library;
 use std::time::Duration;
 
@@ -9,6 +10,15 @@ async fn main() {
     let dir = alexandria_lib::storage::resolve_data_dir();
     assert!(!library::is_installed(&dir), "start from a data dir without a library");
     let lib = &library::DEFAULT_LIBRARY;
+
+    if let Some(bundled) = library::bundled_archive(lib) {
+        // Alpha builds: install from the archive inside the app, no download.
+        println!("installing from bundled archive {:?}", bundled);
+        let t = std::time::Instant::now();
+        library::install(lib).await.expect("install");
+        println!("verified + installed in {:.1?}", t.elapsed());
+        return check_installed(&dir).await;
+    }
 
     // 1. Start, then pause once ~30% is down.
     let task = tokio::spawn(library::install(lib));
@@ -30,9 +40,13 @@ async fn main() {
     let t = std::time::Instant::now();
     library::install(lib).await.expect("install");
     println!("resumed + verified + installed in {:.1?}", t.elapsed());
-    assert!(library::is_installed(&dir));
+    check_installed(&dir).await;
+}
+
+async fn check_installed(dir: &std::path::Path) {
+    assert!(library::is_installed(dir));
     assert!(!dir.join("downloads").exists(), "temporary files left behind");
-    let info = library::installed_info(&dir).unwrap();
+    let info = library::installed_info(dir).unwrap();
     println!("installed: {} ({} passages)", info.title, info.passage_count);
 
     // 3. It works.

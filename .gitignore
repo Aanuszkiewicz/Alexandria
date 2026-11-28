@@ -23,6 +23,7 @@ corpus_manifest.json
 src-tauri/binaries/*
 !src-tauri/binaries/.gitkeep
 app_state.sqlite*
+app_state.*.bak.sqlite
 *.gguf
 *.onnx
 *.tar.gz
@@ -66,3 +67,6 @@ AGENTS.md
 
 # Python
 __pycache__/
+
+# Alpha builds
+dist-alpha/

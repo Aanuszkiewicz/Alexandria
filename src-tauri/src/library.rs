@@ -2,8 +2,9 @@
 //!
 //! A library is one `.tar` (built by `examples/package_library.rs`) that unpacks to
 //! `corpus.lance/`, `tantivy_index/`, `corpus_manifest.json`, `library.json`, `attribution.tsv`,
-//! `LICENSE` and `README.md`. [`install`] downloads it (resumable), checks its size and SHA-256,
-//! unpacks it beside the data dir, validates it, then swaps it into place.
+//! `LICENSE` and `README.md`. [`install`] takes it from inside the app (alpha builds bundle it) or
+//! downloads it (resumable), checks its size and SHA-256, unpacks it beside the data dir,
+//! validates it, then swaps it into place.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -65,6 +66,27 @@ const LIBRARY_ENTRIES: [&str; 7] = [
     "README.md",
 ];
 
+/// The app's resource directory (`Alexandria.app/Contents/Resources`), set at startup.
+static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_resource_dir(dir: PathBuf) {
+    let _ = RESOURCE_DIR.set(dir);
+}
+
+/// The library archive shipped inside the app, if this build includes one (alpha builds made
+/// with `tauri.bundle-library.conf.json`). `ALEXANDRIA_LIBRARY_ARCHIVE` points at one for tests.
+pub fn bundled_archive(lib: &RemoteLibrary) -> Option<PathBuf> {
+    std::env::var_os("ALEXANDRIA_LIBRARY_ARCHIVE")
+        .map(PathBuf::from)
+        .or_else(|| RESOURCE_DIR.get().map(|d| d.join("library").join(format!("{}.tar", lib.id))))
+        .filter(|p| p.is_file())
+}
+
+/// True when the library can be installed: shipped with the app or downloadable.
+pub fn is_available(lib: &RemoteLibrary) -> bool {
+    bundled_archive(lib).is_some() || download_url(lib).is_some()
+}
+
 fn download_url(lib: &RemoteLibrary) -> Option<String> {
     std::env::var("ALEXANDRIA_LIBRARY_URL")
         .ok()
@@ -73,9 +95,24 @@ fn download_url(lib: &RemoteLibrary) -> Option<String> {
 }
 
 /// True when the data dir holds a searchable library (installed, or built locally with
-/// `ingest_corpus`).
+/// `ingest_corpus`). A library whose index won't open counts as missing, so setup offers to
+/// reinstall it instead of search silently returning nothing.
 pub fn is_installed(data_dir: &Path) -> bool {
-    data_dir.join("tantivy_index").join("meta.json").exists() && encoders::read_manifest(data_dir).is_some()
+    damage(data_dir).is_none() && encoders::read_manifest(data_dir).is_some()
+}
+
+/// Why the library in `data_dir` can't be used, if it can't. `None` when it's fine or absent.
+pub fn damage(data_dir: &Path) -> Option<String> {
+    let index = data_dir.join("tantivy_index");
+    if !index.join("meta.json").exists() {
+        return None;
+    }
+    if !data_dir.join("corpus.lance").is_dir() {
+        return Some("The library's passage store is missing.".into());
+    }
+    crate::storage::tantivy::TantivySearcher::open_or_create(&index)
+        .err()
+        .map(|e| format!("The library's search index is damaged ({}).", e))
 }
 
 /// `library.json` of the installed library. `None` for a locally built development library.
@@ -206,16 +243,29 @@ pub async fn install(lib: &RemoteLibrary) -> Result<(), String> {
 }
 
 async fn install_inner(lib: &RemoteLibrary) -> Result<(), String> {
-    let url = download_url(lib).ok_or("No download location is set for this library yet.")?;
     let data_dir = crate::storage::resolve_data_dir();
     let work = data_dir.join("downloads");
     tokio::fs::create_dir_all(&work).await.map_err(|e| e.to_string())?;
     let part = work.join(format!("{}.tar.part", lib.id));
 
-    // Room for the archive plus its unpacked copy, with 1 GB to spare.
+    // Use the copy shipped inside the app if there is one; otherwise download.
+    let bundled = bundled_archive(lib);
+    let url = if bundled.is_some() {
+        None
+    } else {
+        Some(download_url(lib).ok_or("No download location is set for this library yet.")?)
+    };
+    let archive = bundled.clone().unwrap_or_else(|| part.clone());
+
+    // Room for whatever is left to download plus the unpacked copy, with 1 GB to spare.
     if lib.size > 0 {
-        let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-        let need = (lib.size - have.min(lib.size)) + lib.size + 1_000_000_000;
+        let to_download = if bundled.is_some() {
+            0
+        } else {
+            let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+            lib.size - have.min(lib.size)
+        };
+        let need = to_download + lib.size + 1_000_000_000;
         if let Some(free) = free_disk_bytes(&data_dir) {
             if free < need {
                 return Err(format!(
@@ -227,33 +277,37 @@ async fn install_inner(lib: &RemoteLibrary) -> Result<(), String> {
         }
     }
 
-    download_resumable(&url, &part, lib.size).await?;
+    if let Some(url) = &url {
+        download_resumable(url, &part, lib.size).await?;
+    }
 
     set_progress(InstallProgress { stage: "verifying".into(), bytes_total: lib.size, ..Default::default() });
-    let part_for_hash = part.clone();
-    let (size, sha) = tokio::task::spawn_blocking(move || sha256_file(&part_for_hash))
+    let for_hash = archive.clone();
+    let (size, sha) = tokio::task::spawn_blocking(move || sha256_file(&for_hash))
         .await
         .map_err(|e| e.to_string())??;
-    if lib.size > 0 && size != lib.size {
+    let intact = (lib.size == 0 || size == lib.size) && (lib.sha256.is_empty() || sha == lib.sha256);
+    if !intact {
+        if bundled.is_some() {
+            return Err("The library included with the app is damaged. Please reinstall Alexandria.".into());
+        }
         let _ = tokio::fs::remove_file(&part).await;
-        return Err(format!("The download is incomplete ({} of {} bytes). Please try again.", size, lib.size));
-    }
-    if !lib.sha256.is_empty() && sha != lib.sha256 {
-        let _ = tokio::fs::remove_file(&part).await;
-        return Err("The download was corrupted (checksum mismatch). Please try again.".into());
+        return Err(if size != lib.size {
+            format!("The download is incomplete ({} of {} bytes). Please try again.", size, lib.size)
+        } else {
+            "The download was corrupted (checksum mismatch). Please try again.".into()
+        });
     }
 
     set_progress(InstallProgress { stage: "unpacking".into(), ..Default::default() });
     let id = lib.id.to_string();
     let work_for_unpack = work.clone();
-    let part_for_unpack = part.clone();
-    let staged = tokio::task::spawn_blocking(move || unpack(&part_for_unpack, &work_for_unpack, &id))
+    let staged = tokio::task::spawn_blocking(move || unpack(&archive, &work_for_unpack, &id))
         .await
         .map_err(|e| e.to_string())??;
     validate(&staged)?;
     swap_into_place(&staged, &data_dir)?;
 
-    let _ = tokio::fs::remove_file(&part).await;
     let _ = tokio::fs::remove_dir_all(&work).await;
     if let Ok(mut g) = ATTRIBUTION.lock() {
         *g = None;
@@ -427,6 +481,24 @@ mod tests {
         let map = load_attribution(dir.path());
         assert_eq!(map.len(), 1);
         assert_eq!(map["black hole"].revision_id, 42);
+    }
+
+    #[test]
+    fn damaged_index_counts_as_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::create_dir_all(d.join("tantivy_index")).unwrap();
+        std::fs::write(d.join("tantivy_index/meta.json"), "not json").unwrap();
+        std::fs::create_dir_all(d.join("corpus.lance")).unwrap();
+        encoders::write_manifest(d, &encoders::CorpusManifest {
+            embedding_model: encoders::EMBEDDER.id.into(),
+            embedding_dim: 256,
+            chunk_count: 1,
+            built_at: "0".into(),
+        })
+        .unwrap();
+        assert!(damage(d).is_some());
+        assert!(!is_installed(d));
     }
 
     #[test]

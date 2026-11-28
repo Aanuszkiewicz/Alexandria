@@ -104,12 +104,6 @@ impl TantivySearcher {
         })
     }
 
-    pub fn new(index_path: PathBuf) -> Self {
-        Self::open_or_create(&index_path).unwrap_or_else(|err| {
-            panic!("Failed initializing TantivySearcher at {:?}: {}", index_path, err);
-        })
-    }
-
     /// A writer for bulk ingestion: call [`Self::add_chunks`] repeatedly, then commit once.
     pub fn bulk_writer(&self, memory_budget_bytes: usize) -> Result<tantivy::IndexWriter, String> {
         self.index

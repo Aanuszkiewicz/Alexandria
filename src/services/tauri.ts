@@ -228,7 +228,7 @@ export const api = {
   },
 
   async getLibraryStatus(): Promise<LibraryStatus> {
-    const none: LibraryStatus = { installed: !isTauri(), passages: 0, availableTitle: '', availableBytes: 0, availableDownloadable: false, stage: 'idle', bytesDone: 0, bytesTotal: 0 };
+    const none: LibraryStatus = { installed: !isTauri(), passages: 0, availableTitle: '', availableBytes: 0, availableDownloadable: false, availableBundled: false, stage: 'idle', bytesDone: 0, bytesTotal: 0 };
     if (!isTauri()) return none;
     return safe(async (): Promise<LibraryStatus> => {
       const r = await invoke<any>('get_library_status');
@@ -240,7 +240,9 @@ export const api = {
         availableTitle: r.available_title,
         availableBytes: r.available_bytes,
         availableDownloadable: r.available_downloadable,
+        availableBundled: r.available_bundled,
         freeDiskBytes: r.free_disk_bytes ?? undefined,
+        damaged: r.damaged ?? undefined,
         stage: r.progress.stage,
         bytesDone: r.progress.bytes_done,
         bytesTotal: r.progress.bytes_total,
@@ -257,6 +259,22 @@ export const api = {
   async cancelLibraryInstall(): Promise<void> {
     if (!isTauri()) return;
     await invoke('cancel_library_install');
+  },
+
+  /** Save a note as Markdown in ~/Downloads (with a Sources list for its citations); returns the path. */
+  async exportMarkdown(title: string, content: string, sources: { index: number; articleTitle: string; sectionPath: string }[]): Promise<string> {
+    if (!isTauri()) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([content], { type: 'text/markdown' }));
+      a.download = `${title || 'Untitled'}.md`;
+      a.click();
+      return a.download;
+    }
+    return invoke<string>('export_markdown', {
+      title,
+      content,
+      sources: sources.map((s) => ({ index: s.index, article_title: s.articleTitle, section_path: s.sectionPath })),
+    });
   },
 
   /** Opens Wikipedia / Creative Commons pages in the browser (others are refused). */

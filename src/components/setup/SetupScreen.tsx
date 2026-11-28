@@ -70,15 +70,17 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel
   const model = installedModel ?? models.find((m) => m.isRecommended && !m.legacy) ?? models.find((m) => !m.legacy);
   const searchReady = search.embedderInstalled && search.rerankerInstalled;
 
-  const libBytes = library.installed ? 0 : library.availableBytes;
+  // A library shipped inside the app installs without downloading.
+  const libBytes = library.installed || library.availableBundled ? 0 : library.availableBytes;
+  const libUnpack = library.installed ? 0 : library.availableBytes;
   const searchBytes = searchReady ? 0 : search.totalBytes;
   const modelBytes = model && !model.isDownloaded ? model.sizeGb * GB : 0;
   const totalBytes = libBytes + searchBytes + modelBytes;
-  // The library is unpacked next to its archive before the archive is deleted.
-  const needBytes = totalBytes + libBytes;
+  // The library is unpacked into the data folder (and a download needs room for its archive too).
+  const needBytes = totalBytes + libUnpack;
   const lowDisk = library.freeDiskBytes !== undefined && library.freeDiskBytes < needBytes + GB;
   const ready = !needsSetup(state);
-  const canStart = !busy && totalBytes > 0 && !lowDisk && (library.installed || library.availableDownloadable);
+  const canStart = !busy && !ready && !lowDisk && (library.installed || library.availableDownloadable);
 
   const startAll = async () => {
     setError(null);
@@ -114,15 +116,17 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel
           detail={
             library.installed
               ? `${(library.info?.articleCount ?? 0) > 0 ? `${library.info!.articleCount.toLocaleString()} articles · ` : ''}${library.passages.toLocaleString()} passages`
-              : library.availableDownloadable
-                ? 'Wikipedia’s ~10,000 most essential articles, in full'
-                : 'Not available for download yet'
+              : library.availableBundled
+                ? 'Included with Alexandria · Wikipedia’s ~10,000 most essential articles'
+                : library.availableDownloadable
+                  ? 'Wikipedia’s ~10,000 most essential articles, in full'
+                  : 'Not available for download yet'
           }
-          bytes={library.installed ? 0 : library.availableBytes}
+          bytes={libBytes}
           done={library.installed}
           progress={libraryBusy(library) ? (library.stage === 'downloading' && library.bytesTotal ? (library.bytesDone / library.bytesTotal) * 100 : undefined) : undefined}
           stageLabel={library.stage === 'verifying' ? 'Checking…' : library.stage === 'unpacking' ? 'Installing…' : undefined}
-          error={library.stage === 'error' ? library.error : undefined}
+          error={library.stage === 'error' ? library.error : library.damaged ? `${library.damaged} It will be reinstalled.` : undefined}
         />
         <Step
           icon={<Search className="h-4 w-4" />}
@@ -178,7 +182,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel
                 disabled={!canStart}
                 className="flex items-center gap-1.5 rounded-lg bg-studio-accent px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <Download className="h-4 w-4" /> {library.stage === 'error' || search.error || model?.downloadError ? 'Try again' : 'Download'}
+                <Download className="h-4 w-4" /> {library.stage === 'error' || search.error || model?.downloadError ? 'Try again' : totalBytes > 0 ? 'Download' : 'Install'}
               </button>
             )}
           </>

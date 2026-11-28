@@ -69,9 +69,13 @@ export interface LibraryStatus {
   passages: number;
   availableTitle: string;
   availableBytes: number;
-  /** False until a download location is configured for the library. */
+  /** Installable: shipped inside the app, or a download location is configured. */
   availableDownloadable: boolean;
+  /** Shipped inside the app, so installing it needs no download. */
+  availableBundled: boolean;
   freeDiskBytes?: number;
+  /** Set when a library is present but can't be opened. */
+  damaged?: string;
   /** idle | downloading | verifying | unpacking | done | error */
   stage: string;
   bytesDone: number;
