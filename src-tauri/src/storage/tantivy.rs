@@ -388,9 +388,78 @@ impl TantivySearcher {
         Ok(hits)
     }
 
+    /// Total indexed passages.
+    pub fn num_docs(&self) -> u64 {
+        self.reader.searcher().num_docs()
+    }
+
+    /// Distinct article titles matching `query` (title words + prefix on the last word).
+    /// An empty query lists titles in index order. Used for pin autocomplete and the library view.
+    pub fn search_titles(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
+        use tantivy::query::{AllQuery, BooleanQuery, Occur, Query, RegexQuery};
+
+        let searcher = self.reader.searcher();
+        let words: Vec<String> = query
+            .split_whitespace()
+            .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+
+        let boxed: Box<dyn Query> = if words.is_empty() {
+            Box::new(AllQuery)
+        } else {
+            let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+            let (last, rest) = words.split_last().unwrap();
+            for w in rest {
+                let term = tantivy::Term::from_field_text(self.article_title_field, w);
+                clauses.push((
+                    Occur::Must,
+                    Box::new(tantivy::query::TermQuery::new(term, IndexRecordOption::Basic)),
+                ));
+            }
+            let prefix = RegexQuery::from_pattern(&format!("{}.*", regex_escape(last)), self.article_title_field)
+                .map_err(|e| format!("Invalid title prefix: {}", e))?;
+            clauses.push((Occur::Must, Box::new(prefix)));
+            Box::new(BooleanQuery::new(clauses))
+        };
+
+        // Over-fetch passages, then collapse to distinct titles.
+        let top_docs = searcher
+            .search(boxed.as_ref(), &TopDocs::with_limit((limit * 20).max(50)))
+            .map_err(|e| format!("Title search error: {}", e))?;
+
+        let mut titles: Vec<String> = Vec::new();
+        for (_score, addr) in top_docs {
+            let doc: TantivyDocument = searcher.doc(addr).map_err(|e| format!("Error retrieving doc: {}", e))?;
+            if let Some(OwnedValue::Str(t)) = doc.get_first(self.article_title_field) {
+                if !titles.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                    titles.push(t.clone());
+                    if titles.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        if words.is_empty() {
+            titles.sort_by_key(|t| t.to_lowercase());
+        }
+        Ok(titles)
+    }
+
     pub fn index_path(&self) -> &Path {
         &self.index_path
     }
+}
+
+fn regex_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -455,5 +524,41 @@ mod tests {
         assert!(single_chunk.is_some());
         let chunk = single_chunk.unwrap();
         assert_eq!(chunk.article_title, "Fast ion conductor");
+    }
+
+    #[test]
+    fn test_get_article_chunks_by_title() {
+        let dir = tempdir().unwrap();
+        let searcher = TantivySearcher::open_or_create(dir.path()).unwrap();
+        let chunks = vec![
+            WikiChunkRecord {
+                chunk_id: 2000001,
+                article_id: 101,
+                article_title: "Constitution of the United States".to_string(),
+                section_path: "Preamble & Foundational Principles".to_string(),
+                stratum: 0,
+                text: "We the People of the United States...".to_string(),
+                vector: vec![0.1; 256],
+            },
+            WikiChunkRecord {
+                chunk_id: 2000002,
+                article_id: 101,
+                article_title: "Constitution of the United States".to_string(),
+                section_path: "Article I > Legislative Framework".to_string(),
+                stratum: 0,
+                text: "All legislative Powers herein granted shall be vested in a Congress...".to_string(),
+                vector: vec![0.2; 256],
+            },
+        ];
+
+        searcher.index_chunks(&chunks).unwrap();
+        let hits = searcher.get_article_chunks_by_title("Constitution of the United States").unwrap();
+        assert_eq!(hits.len(), 2);
+
+        // Distinct-title autocomplete with prefix on the last word
+        assert_eq!(searcher.search_titles("constitution of the uni", 10).unwrap(), vec!["Constitution of the United States".to_string()]);
+        assert_eq!(searcher.search_titles("", 10).unwrap().len(), 1);
+        assert!(searcher.search_titles("zzz", 10).unwrap().is_empty());
+        assert_eq!(searcher.num_docs(), 2);
     }
 }

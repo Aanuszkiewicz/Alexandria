@@ -36,6 +36,8 @@ pub static SUPERVISOR: tokio::sync::Mutex<Option<LlamaServerSupervisor>> = tokio
 pub struct LlamaServerSupervisor {
     child_process: Option<SupervisorChild>,
     pub port: u16,
+    /// Catalog id of the loaded model.
+    pub model_id: String,
     #[allow(dead_code)]
     pub model_path: PathBuf,
     #[allow(dead_code)]
@@ -96,19 +98,41 @@ impl LlamaServerSupervisor {
             &ctx_size.to_string(),
             "--parallel",
             "1",
+            "--jinja",
+            // Put chain-of-thought in `reasoning_content` instead of inline <think> tags.
+            "--reasoning-format",
+            "deepseek",
         ]);
         cmd.kill_on_drop(true);
+        // Keep the last run's output for diagnosing load failures.
+        let log_path = crate::storage::resolve_data_dir().join("llama-server.log");
+        match std::fs::File::create(&log_path).and_then(|f| f.try_clone().map(|g| (f, g))) {
+            Ok((out, err)) => {
+                cmd.stdout(out);
+                cmd.stderr(err);
+            }
+            Err(_) => {
+                cmd.stdout(std::process::Stdio::null());
+                cmd.stderr(std::process::Stdio::null());
+            }
+        }
 
         let child = cmd
             .spawn()
             .map_err(|e| format!("Failed spawning llama-server process at {:?}: {}", binary_canonical, e))?;
 
-        // Block until health endpoint returns HTTP 200 OK
-        Self::poll_health_check(assigned_port, Duration::from_secs(45)).await?;
+        // Block until health endpoint returns HTTP 200 OK. Large models (17–22 GB) can take a
+        // couple of minutes to map from a cold disk.
+        let mut child = child;
+        if let Err(e) = Self::poll_health_check(assigned_port, Duration::from_secs(180)).await {
+            let _ = child.start_kill();
+            return Err(e);
+        }
 
         Ok(Self {
             child_process: Some(SupervisorChild::Process(child)),
             port: assigned_port,
+            model_id: String::new(),
             model_path: model_canonical,
             gpu_layers,
             ctx_size,
@@ -190,6 +214,7 @@ impl LlamaServerSupervisor {
         Ok(Self {
             child_process: Some(SupervisorChild::Sidecar(child)),
             port: assigned_port,
+            model_id: String::new(),
             model_path: model_path.to_path_buf(),
             gpu_layers,
             ctx_size,
@@ -226,6 +251,13 @@ impl LlamaServerSupervisor {
         ))
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        match self.child_process.as_ref()? {
+            SupervisorChild::Process(p) => p.id(),
+            SupervisorChild::Sidecar(c) => Some(c.pid()),
+        }
+    }
+
     /// Returns the loopback port assigned to the sidecar.
     pub fn port(&self) -> u16 {
         self.port
@@ -241,6 +273,7 @@ impl LlamaServerSupervisor {
         self.is_shutting_down.store(true, Ordering::SeqCst);
         if let Some(child) = self.child_process.take() {
             child.kill();
+            let _ = std::fs::remove_file(pid_file());
         }
     }
 }
@@ -251,84 +284,205 @@ impl Drop for LlamaServerSupervisor {
     }
 }
 
-/// Locate the precompiled `llama-server` binary on disk.
+/// Locate the `llama-server` binary. `data/bin` comes first because it ships with its dylibs;
+/// the copy Tauri places next to the executable is the last resort.
 pub fn resolve_server_binary() -> Option<PathBuf> {
-    let data_dir = crate::storage::resolve_data_dir();
-    let data_bin = data_dir.join("bin").join("llama-server");
-    if let Ok(canon) = std::fs::canonicalize(&data_bin) {
-        return Some(canon);
-    }
-    if data_bin.exists() {
-        return Some(data_bin);
-    }
+    let mut candidates: Vec<PathBuf> = vec![crate::storage::resolve_data_dir().join("bin").join("llama-server")];
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-    let dev_bin = project_root.join("data").join("bin").join("llama-server");
-    if let Ok(canon) = std::fs::canonicalize(&dev_bin) {
-        return Some(canon);
+    candidates.push(project_root.join("data").join("bin").join("llama-server"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("llama-server"));
+        }
     }
-    if dev_bin.exists() {
-        return Some(dev_bin);
-    }
-    None
+
+    candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
 }
 
-/// Locate the downloaded GGUF neural model weights on disk.
-pub fn resolve_model_path() -> Option<PathBuf> {
-    let data_dir = crate::storage::resolve_data_dir();
-    let data_model = data_dir.join("models").join("Qwen2.5-7B-Instruct-Q4_K_M.gguf");
-    if let Ok(canon) = std::fs::canonicalize(&data_model) {
-        return Some(canon);
-    }
-    if data_model.exists() {
-        return Some(data_model);
-    }
-    let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-    let dev_model = project_root.join("data").join("models").join("Qwen2.5-7B-Instruct-Q4_K_M.gguf");
-    if let Ok(canon) = std::fs::canonicalize(&dev_model) {
-        return Some(canon);
-    }
-    if dev_model.exists() {
-        return Some(dev_model);
-    }
-    None
+// ---------------------------------------------------------------------------------------------
+// Engine status + lifecycle
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, serde::Serialize, Default)]
+pub struct EngineStatus {
+    /// "idle" | "loading" | "ready" | "external" | "no_model" | "error"
+    pub state: String,
+    pub model_id: Option<String>,
+    pub model_name: Option<String>,
+    /// For external runners: "Ollama", "LM Studio", "llama-server".
+    pub runner: Option<String>,
+    pub port: Option<u16>,
+    pub context_window: Option<u32>,
+    /// How the loaded model handles thinking (unknown for external runners).
+    pub reasoning: Option<crate::models::ReasoningMode>,
+    pub error: Option<String>,
 }
 
-/// Ensure that a local inference runner is actively running.
-/// If an existing server (llama-server: 8080, Ollama: 11434, LM Studio: 1234) is responsive, returns its port.
-/// Otherwise, spawns the native Metal `llama-server` binary with Qwen2.5-7B.
-pub async fn ensure_llama_server_running() -> Result<u16, String> {
-    // 1. Probe if any local inference server is already healthy
-    for port in [DEFAULT_LLAMA_PORT, 11434, 1234] {
+static STATUS: std::sync::RwLock<Option<EngineStatus>> = std::sync::RwLock::new(None);
+
+fn set_status(st: EngineStatus) {
+    if let Ok(mut g) = STATUS.write() {
+        *g = Some(st);
+    }
+}
+
+pub fn engine_status() -> EngineStatus {
+    STATUS
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or(EngineStatus { state: "idle".into(), ..Default::default() })
+}
+
+/// What a request should talk to.
+#[derive(Debug, Clone)]
+pub struct EngineHandle {
+    pub port: u16,
+    pub model: Option<crate::models::ModelDefinition>,
+    /// Model id to send to external runners (Ollama requires one).
+    pub external_model: Option<String>,
+}
+
+impl EngineHandle {
+    pub fn client(&self) -> crate::generation::LlamaClient {
+        crate::generation::LlamaClient::new(self.port).with_model(self.external_model.clone())
+    }
+    pub fn context_window(&self) -> u32 {
+        self.model.as_ref().map(|m| m.context_window).unwrap_or(8192)
+    }
+}
+
+fn pid_file() -> PathBuf {
+    crate::storage::resolve_data_dir().join("llama-server.pid")
+}
+
+/// Kill a llama-server we started in a previous run that wasn't shut down (crash, force-quit,
+/// or `tauri dev` restarting the app). Only kills the PID if it is still a llama-server.
+fn reap_orphaned_server() {
+    let Ok(raw) = std::fs::read_to_string(pid_file()) else { return };
+    let _ = std::fs::remove_file(pid_file());
+    let Ok(pid) = raw.trim().parse::<u32>() else { return };
+    let is_llama = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("llama-server"))
+        .unwrap_or(false);
+    if is_llama {
+        log::info!("[Sidecar] stopping orphaned llama-server (pid {})", pid);
+        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+    }
+}
+
+const EXTERNAL_RUNNERS: [(&str, u16); 3] = [("Ollama", 11434), ("LM Studio", 1234), ("llama-server", DEFAULT_LLAMA_PORT)];
+
+/// Ensure an inference engine is available.
+///
+/// Prefers our own `llama-server` running the user's selected model, so the model picker is
+/// always honoured. Falls back to an already-running Ollama / LM Studio / llama-server only when
+/// no model is installed or the binary is missing.
+pub async fn ensure_engine() -> Result<EngineHandle, String> {
+    let active = crate::models::resolve_active_model();
+    let mut guard = SUPERVISOR.lock().await;
+
+    if let (Some(def), Some(sup)) = (active.as_ref(), guard.as_ref()) {
+        if sup.model_id == def.id && crate::generation::LlamaClient::new(sup.port).check_health().await {
+            return Ok(EngineHandle { port: sup.port, model: Some(def.clone()), external_model: None });
+        }
+    }
+
+    if let (Some(def), Some(binary)) = (active.clone(), resolve_server_binary()) {
+        if let Some(mut old) = guard.take() {
+            old.shutdown();
+        } else {
+            reap_orphaned_server();
+        }
+        set_status(EngineStatus {
+            state: "loading".into(),
+            model_id: Some(def.id.clone()),
+            model_name: Some(def.name.clone()),
+            context_window: Some(def.context_window),
+            reasoning: Some(def.reasoning),
+            ..Default::default()
+        });
+        let model_path = crate::models::models_dir().join(&def.filename);
+        let port = LlamaServerSupervisor::find_available_port();
+        match LlamaServerSupervisor::spawn_process(&binary, &model_path, Some(port), 999, def.context_window).await {
+            Ok(mut sup) => {
+                sup.model_id = def.id.clone();
+                if let Some(pid) = sup.pid() {
+                    let _ = std::fs::write(pid_file(), pid.to_string());
+                }
+                let port = sup.port;
+                *guard = Some(sup);
+                set_status(EngineStatus {
+                    state: "ready".into(),
+                    model_id: Some(def.id.clone()),
+                    model_name: Some(def.name.clone()),
+                    runner: Some("Built-in".into()),
+                    port: Some(port),
+                    context_window: Some(def.context_window),
+                    reasoning: Some(def.reasoning),
+                    error: None,
+                });
+                return Ok(EngineHandle { port, model: Some(def), external_model: None });
+            }
+            Err(e) => {
+                log::error!("[Sidecar] failed to start {}: {}", def.name, e);
+                set_status(EngineStatus {
+                    state: "error".into(),
+                    model_id: Some(def.id.clone()),
+                    model_name: Some(def.name.clone()),
+                    error: Some(e.clone()),
+                    ..Default::default()
+                });
+                return Err(format!("Couldn't start {}: {}", def.name, e));
+            }
+        }
+    }
+    drop(guard);
+
+    for (name, port) in EXTERNAL_RUNNERS {
         let client = crate::generation::LlamaClient::new(port);
         if client.check_health().await {
-            return Ok(port);
+            let model_id = client.first_model_id().await;
+            set_status(EngineStatus {
+                state: "external".into(),
+                model_name: model_id.clone(),
+                runner: Some(name.into()),
+                port: Some(port),
+                ..Default::default()
+            });
+            return Ok(EngineHandle { port, model: None, external_model: model_id });
         }
     }
 
-    // 2. Lock supervisor singleton and inspect state
-    let mut guard = SUPERVISOR.lock().await;
-    if let Some(ref sup) = *guard {
-        let client = crate::generation::LlamaClient::new(sup.port);
-        if client.check_health().await {
-            return Ok(sup.port);
-        }
-    }
-
-    // 3. Resolve local binary and GGUF weights
-    let binary = resolve_server_binary()
-        .ok_or_else(|| "llama-server binary not found on local system (checked data/bin/llama-server)".to_string())?;
-    let model = resolve_model_path()
-        .ok_or_else(|| "GGUF model not found on local system (checked data/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf)".to_string())?;
-
-    let port = if std::net::TcpListener::bind(format!("127.0.0.1:{}", DEFAULT_LLAMA_PORT)).is_ok() {
-        DEFAULT_LLAMA_PORT
+    let msg = if active.is_none() {
+        "No model installed yet. Open Models to download one."
     } else {
-        LlamaServerSupervisor::find_available_port()
+        "The llama-server binary is missing (expected in data/bin/llama-server)."
     };
-    let sup = LlamaServerSupervisor::spawn_process(&binary, &model, Some(port), 99, 4096).await?;
-    let assigned_port = sup.port;
-    *guard = Some(sup);
-    Ok(assigned_port)
+    set_status(EngineStatus { state: "no_model".into(), error: Some(msg.into()), ..Default::default() });
+    Err(msg.into())
+}
+
+/// Stop the current engine and start the active model in the background.
+pub async fn restart_engine() {
+    if let Some(mut sup) = SUPERVISOR.lock().await.take() {
+        sup.shutdown();
+    }
+    if let Err(e) = ensure_engine().await {
+        log::warn!("[Sidecar] restart: {}", e);
+    }
+}
+
+/// Kill the managed llama-server (called on app exit; statics are never dropped).
+pub async fn shutdown_engine() {
+    if let Some(mut sup) = SUPERVISOR.lock().await.take() {
+        sup.shutdown();
+    }
 }
 
 #[cfg(test)]
@@ -350,16 +504,48 @@ mod tests {
         assert!(res.is_err());
     }
 
+    /// Needs an installed model and the llama-server binary: `cargo test -- --ignored`.
     #[tokio::test]
-    async fn test_ensure_llama_server_and_query() {
-        let port_res = ensure_llama_server_running().await;
-        assert!(port_res.is_ok(), "Failed ensuring llama-server: {:?}", port_res.err());
-        let port = port_res.unwrap();
-        let client = crate::generation::LlamaClient::new(port);
+    #[ignore]
+    async fn test_ensure_engine_and_query() {
+        let handle = ensure_engine().await.expect("engine should start");
+        let client = handle.client();
         assert!(client.check_health().await);
-        let answer = client.complete_chat("You are a helpful assistant.", "Answer in one word: what is 2+2?", 64, 0.1).await;
-        assert!(answer.is_ok(), "Chat failed: {:?}", answer.err());
-        let text = answer.unwrap();
-        assert!(text.contains("4"));
+        let opts = crate::generation::GenerationOptions::for_mode(false, false, crate::models::ReasoningMode::Toggle, "Qwen");
+        let msgs = vec![crate::generation::ChatTurnMessage { role: "user".into(), content: "Answer with one digit: what is 2+2?".into() }];
+        let text = client.chat(&msgs, &opts).await.expect("chat failed");
+        assert!(text.contains('4'), "got: {}", text);
+        shutdown_engine().await;
+    }
+
+    struct Collect(std::sync::Mutex<Vec<crate::generation::StreamEvent>>);
+    impl crate::generation::EventSink for Collect {
+        fn emit(&self, ev: crate::generation::StreamEvent) {
+            self.0.lock().unwrap().push(ev);
+        }
+    }
+
+    /// Grounded prompt end-to-end against the installed model: streams tokens and cites [n].
+    #[tokio::test]
+    #[ignore]
+    async fn test_grounded_stream_cites_sources() {
+        use crate::generation::{prompt::{build_messages, PromptSource}, GenerationOptions, StreamEvent};
+        let handle = ensure_engine().await.expect("engine should start");
+        let sources = [
+            PromptSource { index: 1, title: "Constitution of the United States", section: "Ratification", text: "The Constitution became operative on June 21, 1788, when New Hampshire became the ninth state to ratify it." },
+            PromptSource { index: 2, title: "Federalist Papers", section: "Overview", text: "The Federalist Papers are 85 essays written by Alexander Hamilton, James Madison, and John Jay under the pseudonym Publius." },
+        ];
+        let msgs = build_messages("When did the Constitution take effect, and who wrote the Federalist Papers?", Some(&sources), None, &[], 4000);
+        let reasoning = handle.model.as_ref().map(|m| m.reasoning).unwrap_or(crate::models::ReasoningMode::None);
+        let opts = GenerationOptions::for_mode(true, false, reasoning, "");
+        let sink = Collect(std::sync::Mutex::new(Vec::new()));
+        let id = crate::generation::begin_generation();
+        let answer = handle.client().stream_chat(&msgs, &opts, id, &sink).await.expect("stream failed");
+        let tokens = sink.0.lock().unwrap().iter().filter(|e| matches!(e, StreamEvent::Token(_))).count();
+        println!("MODEL: {:?}\nTOKENS: {}\nANSWER:\n{}", handle.model.as_ref().map(|m| &m.name), tokens, answer);
+        assert!(tokens > 5, "expected incremental streaming");
+        assert!(answer.contains("[1]") && answer.contains("[2]"), "expected both citations");
+        assert!(answer.contains("1788"));
+        shutdown_engine().await;
     }
 }

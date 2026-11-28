@@ -1,5 +1,6 @@
 import { Node, mergeAttributes } from '@tiptap/core';
 import katex from 'katex';
+import { cleanTexForKatex } from '../../common/MarkdownMathView';
 
 export const MathBlock = Node.create({
   name: 'mathBlock',
@@ -42,13 +43,14 @@ export const MathBlock = Node.create({
       dom.title = 'Double-click to edit LaTeX formula';
 
       const render = (tex: string) => {
+        const cleaned = cleanTexForKatex(tex || '');
         try {
-          dom.innerHTML = katex.renderToString(tex || '', {
+          dom.innerHTML = katex.renderToString(cleaned, {
             displayMode: true,
             throwOnError: false,
           });
         } catch {
-          dom.textContent = tex || '';
+          dom.textContent = cleaned;
         }
       };
 
@@ -116,19 +118,20 @@ export const MathInline = Node.create({
   addNodeView() {
     return ({ node, editor }) => {
       const dom = document.createElement('span');
-      dom.className = 'inline-math px-1 py-0.5 rounded text-amber-200/90 font-serif cursor-pointer hover:bg-amber-500/10 select-all';
+      dom.className = 'inline-math px-0.5 rounded cursor-pointer hover:bg-studio-card select-all';
       dom.setAttribute('data-type', 'math-inline');
       dom.setAttribute('data-tex', node.attrs.tex || '');
       dom.title = 'Double-click to edit inline LaTeX formula';
 
       const render = (tex: string) => {
+        const cleaned = cleanTexForKatex(tex || '');
         try {
-          dom.innerHTML = katex.renderToString(tex || '', {
+          dom.innerHTML = katex.renderToString(cleaned, {
             displayMode: false,
             throwOnError: false,
           });
         } catch {
-          dom.textContent = `$${tex}$`;
+          dom.textContent = `$${cleaned}$`;
         }
       };
 

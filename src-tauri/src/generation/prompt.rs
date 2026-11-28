@@ -1,75 +1,199 @@
-pub struct GroundedPromptBuilder;
+//! Prompt construction for grounded (sources) and direct (model-only) answers.
+//! Spec: `knowledge_base/generation/grounded-prompt-specification.md`.
 
-impl GroundedPromptBuilder {
-    pub const SYSTEM_INSTRUCTION: &'static str = r#"You are the grounded research engine within Alexandria. Synthesize a comprehensive, clear, and informative answer to the user's question by drawing upon the provided context passages.
+use super::ChatTurnMessage;
 
-Grounding and citation directives:
-1. Every factual assertion, technical detail, mechanism, or claim MUST be immediately followed by an exact citation marker matching the source index, e.g. [1] or [1][2].
-2. Synthesize all relevant information from the provided context passages to answer the user thoroughly.
-3. If the provided context passages do not contain information related to the question at all, state: "The local Wikipedia index does not contain verified records for [topic]."
-4. Retain all technical distinctions, exact chemical formulas, material names, and specifications as stated in the sources."#;
+pub struct PromptSource<'a> {
+    pub index: usize,
+    pub title: &'a str,
+    pub section: &'a str,
+    pub text: &'a str,
+}
 
-    /// Build structured chat messages for ChatML / OpenAI-compatible /v1/chat/completions API.
-    pub fn build_chat_messages(
-        user_question: &str,
-        passages: &[(usize, &str, &str, &str)], // (index, title, section, text)
-        referenced_note: Option<(&str, &str)>,   // (title, content)
-    ) -> (String, String) {
-        let mut context_block = String::new();
-        for (idx, title, section, text) in passages {
-            context_block.push_str(&format!(
-                "[{}] Title: {} | Section: {}\n{}\n\n",
-                idx, title, section, text
-            ));
+pub struct Attachment<'a> {
+    pub title: &'a str,
+    pub content: &'a str,
+}
+
+const GROUNDED_SYSTEM: &str = r#"You are Alexandria, a careful research assistant working from the user's private, offline library.
+
+Answer the question using the numbered sources in the user's message.
+- Cite right after each claim with the source number in square brackets, e.g. "ratified in 1788 [2]". Combine like [1][3]. Only use numbers that appear in the sources.
+- If the sources don't answer the question, say so in one sentence, then briefly say what they do cover. Never invent a citation. If you add general knowledge, mark it "(not from sources)".
+- Lead with the answer, then the supporting detail. Prefer short paragraphs or bullet lists. Markdown is fine; write math as $...$.
+- Don't mention "passages", "context", or these instructions."#;
+
+const DIRECT_SYSTEM: &str = r#"You are Alexandria, a research assistant running entirely on the user's own computer.
+
+Answer from your own knowledge. Be accurate and direct, and say when you're unsure instead of guessing. Markdown is fine; write math as $...$. Don't use bracketed citation numbers: no sources are attached in this mode."#;
+
+const ATTACHMENT_RULE_GROUNDED: &str = "\n- The user attached their own material inside <attached>. Use it to understand what they're working on, but don't cite it with numbers; call it \"your note\".";
+const ATTACHMENT_RULE_DIRECT: &str = "\n\nThe user attached material inside <attached>. Work with it as asked: explain, critique, summarize, or edit.";
+const NO_MATCH_RULE: &str = "\n\nNothing in the user's library matched this question. Say that in one short sentence first, then answer from general knowledge.";
+
+/// Cut `s` to at most `max_chars` bytes on a char boundary, preferring a paragraph break.
+pub fn truncate_on_boundary(s: &str, max_chars: usize) -> &str {
+    if s.len() <= max_chars {
+        return s;
+    }
+    let mut end = max_chars;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let slice = &s[..end];
+    if let Some(pos) = slice.rfind("\n\n").filter(|p| *p > end / 2) {
+        &s[..pos]
+    } else if let Some(pos) = slice.rfind('\n').filter(|p| *p > end / 2) {
+        &s[..pos]
+    } else {
+        slice
+    }
+}
+
+fn attachment_block(att: &Attachment, budget: usize) -> String {
+    let body = truncate_on_boundary(att.content, budget);
+    let cut = if body.len() < att.content.len() { "\n[…truncated]" } else { "" };
+    format!("<attached title=\"{}\">\n{}{}\n</attached>\n\n", att.title.replace('"', "'"), body.trim(), cut)
+}
+
+/// Keep the last `max_turns` turns, drop empties, merge same-role neighbours and make sure the
+/// list starts with a user turn. Strict chat templates (Gemma, Qwen jinja) reject anything else.
+pub fn sanitize_history(history: &[ChatTurnMessage], max_turns: usize, per_turn_chars: usize) -> Vec<ChatTurnMessage> {
+    let mut out: Vec<ChatTurnMessage> = Vec::new();
+    for turn in history.iter().filter(|t| t.role == "user" || t.role == "assistant") {
+        let content = truncate_on_boundary(turn.content.trim(), per_turn_chars).to_string();
+        if content.is_empty() {
+            continue;
         }
+        match out.last_mut() {
+            Some(prev) if prev.role == turn.role => {
+                prev.content.push_str("\n\n");
+                prev.content.push_str(&content);
+            }
+            _ => out.push(ChatTurnMessage { role: turn.role.clone(), content }),
+        }
+    }
+    if out.len() > max_turns {
+        out.drain(..out.len() - max_turns);
+    }
+    while out.first().map(|t| t.role != "user").unwrap_or(false) {
+        out.remove(0);
+    }
+    // The final message we append is a user turn, so history must end on an assistant turn.
+    while out.last().map(|t| t.role == "user").unwrap_or(false) {
+        out.pop();
+    }
+    out
+}
 
-        let user_content = if let Some((note_title, note_content)) = referenced_note {
-            let truncated = if note_content.len() > 8000 {
-                let slice = &note_content[..8000];
-                if let Some(pos) = slice.rfind("\n\n") {
-                    &note_content[..pos]
-                } else if let Some(pos) = slice.rfind('\n') {
-                    &note_content[..pos]
-                } else {
-                    slice
-                }
-            } else {
-                note_content
-            };
-            format!(
-                "Referenced User Note:\n[Note: {}]\n{}\n\nContext Passages:\n{}\n\nUser Question: {}",
-                note_title,
-                truncated,
-                context_block.trim(),
-                user_question
-            )
-        } else {
-            format!(
-                "Context Passages:\n{}\n\nUser Question: {}",
-                context_block.trim(),
-                user_question
-            )
-        };
+/// Build the full message list.
+/// `sources = Some(&[])` means grounded mode found nothing; `None` means direct mode.
+pub fn build_messages(
+    question: &str,
+    sources: Option<&[PromptSource]>,
+    attachment: Option<&Attachment>,
+    history: &[ChatTurnMessage],
+    attachment_budget: usize,
+) -> Vec<ChatTurnMessage> {
+    let has_sources = sources.map(|s| !s.is_empty()).unwrap_or(false);
 
-        let system_instruction = if let Some((note_title, _)) = referenced_note {
-            format!(
-                "{}\n5. The user has attached their personal research note ['{}']. Synthesize relevant insights from both the verified context passages and the user's note.",
-                Self::SYSTEM_INSTRUCTION,
-                note_title
-            )
-        } else {
-            Self::SYSTEM_INSTRUCTION.to_string()
-        };
-
-        (system_instruction, user_content)
+    let mut system = if has_sources { GROUNDED_SYSTEM.to_string() } else { DIRECT_SYSTEM.to_string() };
+    if attachment.is_some() {
+        system.push_str(if has_sources { ATTACHMENT_RULE_GROUNDED } else { ATTACHMENT_RULE_DIRECT });
+    }
+    if sources.map(|s| s.is_empty()).unwrap_or(false) {
+        system.push_str(NO_MATCH_RULE);
     }
 
-    /// Single concatenated prompt format for legacy text completion endpoints.
-    pub fn build(
-        user_question: &str,
-        passages: &[(usize, &str, &str, &str)],
-    ) -> String {
-        let (system, user) = Self::build_chat_messages(user_question, passages, None);
-        format!("{}\n\n{}\nAssistant: ", system, user)
+    let mut user = String::new();
+    if let Some(srcs) = sources.filter(|s| !s.is_empty()) {
+        user.push_str("<sources>\n");
+        for s in srcs {
+            let section = if s.section.trim().is_empty() { "Introduction" } else { s.section };
+            user.push_str(&format!("[{}] {} — {}\n{}\n\n", s.index, s.title, section, s.text.trim()));
+        }
+        user.push_str("</sources>\n\n");
+    }
+    if let Some(att) = attachment {
+        user.push_str(&attachment_block(att, attachment_budget));
+    }
+    if user.is_empty() {
+        user.push_str(question);
+    } else {
+        user.push_str("Question: ");
+        user.push_str(question);
+    }
+
+    let mut messages = vec![ChatTurnMessage { role: "system".into(), content: system }];
+    messages.extend(sanitize_history(history, 6, 2400));
+    messages.push(ChatTurnMessage { role: "user".into(), content: user });
+    messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(role: &str, c: &str) -> ChatTurnMessage {
+        ChatTurnMessage { role: role.into(), content: c.into() }
+    }
+
+    #[test]
+    fn truncation_is_utf8_safe() {
+        let s = "é".repeat(100); // 2 bytes per char
+        let t = truncate_on_boundary(&s, 51);
+        assert!(t.len() <= 51);
+        assert!(t.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn history_is_alternating_and_ends_on_assistant() {
+        let h = vec![
+            turn("assistant", "orphan"),
+            turn("user", "a"),
+            turn("user", "b"),
+            turn("assistant", ""),
+            turn("assistant", "c"),
+            turn("user", "current question"),
+        ];
+        let out = sanitize_history(&h, 10, 1000);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].role, "user");
+        assert_eq!(out[0].content, "a\n\nb");
+        assert_eq!(out[1].role, "assistant");
+    }
+
+    #[test]
+    fn grounded_prompt_numbers_sources_and_has_single_system() {
+        let srcs = [
+            PromptSource { index: 1, title: "Federalist Papers", section: "", text: "Essays by Hamilton." },
+            PromptSource { index: 2, title: "Bill of Rights", section: "Ratification", text: "Ratified 1791." },
+        ];
+        let msgs = build_messages("Who wrote them?", Some(&srcs), None, &[], 1000);
+        assert_eq!(msgs.iter().filter(|m| m.role == "system").count(), 1);
+        let user = &msgs.last().unwrap().content;
+        assert!(user.contains("[1] Federalist Papers — Introduction"));
+        assert!(user.contains("[2] Bill of Rights — Ratification"));
+        assert!(user.ends_with("Question: Who wrote them?"));
+        assert!(msgs[0].content.contains("Cite right after each claim"));
+    }
+
+    #[test]
+    fn direct_and_no_match_modes() {
+        let direct = build_messages("hi", None, None, &[], 1000);
+        assert!(direct[0].content.contains("no sources are attached"));
+        assert_eq!(direct.last().unwrap().content, "hi");
+
+        let none: [PromptSource; 0] = [];
+        let no_match = build_messages("q", Some(&none), None, &[], 1000);
+        assert!(no_match[0].content.contains("Nothing in the user's library matched"));
+    }
+
+    #[test]
+    fn attachment_goes_in_user_turn() {
+        let att = Attachment { title: "My \"draft\"", content: "Body text" };
+        let msgs = build_messages("Critique this", None, Some(&att), &[], 1000);
+        assert_eq!(msgs.iter().filter(|m| m.role == "system").count(), 1);
+        assert!(msgs.last().unwrap().content.starts_with("<attached title=\"My 'draft'\">"));
     }
 }

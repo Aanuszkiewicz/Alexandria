@@ -4,7 +4,7 @@ title: "SQLite Application State & Local Notebook Persistence Schema"
 aliases: ["SQLite Schema", "App State Store", "Notebook State DB"]
 tags: [storage, sqlite, state, persistence, rust]
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-27
 status: stable
 prerequisites:
   - "[[system-overview]]"
@@ -64,7 +64,8 @@ Stores Wikipedia articles pinned in Panel 1 to inject artificial retrieval boost
 CREATE TABLE IF NOT EXISTS pinned_sources (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
-    pinned_at TEXT NOT NULL
+    pinned_at TEXT NOT NULL,
+    notebook_id TEXT            -- added 2026-11-27
 );
 ```
 
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS pinned_sources (
 | `id` | `TEXT PRIMARY KEY` | Monotonic identifier `pin_<nanoseconds>`. |
 | `title` | `TEXT` | Exact Wikipedia article title (e.g. `Solid-state battery`). |
 | `pinned_at` | `TEXT` | ISO 8601 or epoch timestamp when pinned. |
+| `notebook_id` | `TEXT` | Owning notebook. Pins are per notebook; pinning the same title twice in one notebook returns the existing row. |
 
 ### 3. `project_notes`
 Stores custom user notes imported via drag-and-drop or created inside the project, organized by custom folders.
@@ -84,7 +86,8 @@ CREATE TABLE IF NOT EXISTS project_notes (
     filename TEXT NOT NULL,
     content TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    folder TEXT NOT NULL DEFAULT 'General'
+    folder TEXT,
+    notebook_id TEXT            -- added 2026-11-27
 );
 ```
 
@@ -95,7 +98,8 @@ CREATE TABLE IF NOT EXISTS project_notes (
 | `filename` | `TEXT` | Target filename. |
 | `content` | `TEXT` | Markdown text content. |
 | `updated_at` | `TEXT` | ISO 8601 modification timestamp. |
-| `folder` | `TEXT` | Folder name for hierarchical note organization (defaults to `General`). |
+| `folder` | `TEXT` | Optional folder name (`NULL`/`General` = top level). |
+| `notebook_id` | `TEXT` | Owning notebook. Listed in creation order (`ORDER BY rowid DESC`) so editing a note doesn't reorder the sidebar; manual order is kept per notebook in `localStorage`. |
 
 ### 4. `chat_threads`
 Persists multiple independent research chat threads per notebook, supporting instant switching and permanent clearing/deletion.
@@ -119,6 +123,25 @@ CREATE TABLE IF NOT EXISTS chat_threads (
 | `messages_json` | `TEXT NOT NULL` | JSON-serialized array of `ChatMessage` objects. |
 | `created_at` | `INTEGER NOT NULL` | Epoch milliseconds when created. |
 | `updated_at` | `INTEGER NOT NULL` | Epoch milliseconds when updated. |
+
+### 5. `settings`
+Key/value store for app-level state.
+
+```sql
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+```
+
+| Key | Value |
+| :--- | :--- |
+| `active_model_id` | Catalog id of the selected model ([[model-catalog]]) |
+| `evidence:<notebook_id>` | JSON map `{ index: CitationEvidence }`, the notebook's citation registry. `[n]` chips in notes resolve against it, so citations survive restarts. |
+
+### Migration (2026-11-27)
+
+Notes and pins were global; chats were already per notebook. On startup, `init_schema` adds the `notebook_id` columns and assigns every unscoped row to the **oldest** notebook (or `default_notebook` on a fresh install), so nothing disappears after upgrading. `delete_notebook` now also deletes that notebook's notes, pins and `evidence:<id>` setting.
 
 ## Concurrency & Thread-Safety Pattern
 

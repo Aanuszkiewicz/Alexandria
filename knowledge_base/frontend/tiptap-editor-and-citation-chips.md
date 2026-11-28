@@ -4,64 +4,60 @@ title: "TipTap Block Editor, Interactive Citation Badges & Wikilinks"
 aliases: ["TipTap Editor", "Citation Chips", "Evidence Card"]
 tags: [frontend, tiptap, editor, citations, wikilinks]
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-27
 status: stable
 prerequisites:
   - "[[tri-pane-notebooklm-ui]]"
 related_docs:
+  - "[[theming-and-tooltips]]"
   - "[[grounded-prompt-specification]]"
 affected_components:
+  - "src/components/common/CitationHoverCard.tsx"
+  - "src/lib/markdown.ts"
   - "src/components/editor/"
+  - "src/components/common/"
 summary: >-
   TipTap editor extension architecture: custom citation chip inline nodes [1],
-  interactive Evidence Card popovers, and [[Wikilink]] autocompletion.
+  interactive In-line Citation Hover Cards, Notion/Medium-style Floating Contextual
+  Selection Bubble, and [[Wikilink]] autocompletion.
 ---
 
-# TipTap Block Editor & Citation Chips
+# TipTap Editor & Citation Chips
 
-The editor canvas uses the **TipTap** (ProseMirror-based) headless rich text framework, configured with custom node extensions for grounded research.
+## Storage format: Markdown, converted with `marked` + `turndown`
 
-## Custom Node: `CitationBadge`
+Notes are stored as Markdown. TipTap edits HTML, so `src/lib/markdown.ts` bridges the two:
 
-- **Matching Pattern:** Regex matching `\[(\d+)\]`.
-- **Rendered Node:** An inline, non-editable chip/badge (e.g. `[1]`, `[2]`).
-- **Interactive State:**
-  - **Hover:** Displays a floating tooltip with the source article title and section.
-  - **Click:** Opens the **Evidence Card Drawer / Modal**, displaying:
-    - Target Wikipedia Article Title
-    - Section Breadcrumb (e.g. `Instruments > NIRCam`)
-    - Exact passage chunk text
-    - Relevance / RRF score
-    - Button to open full Wikipedia article view in an overlay drawer.
+- `markdownToHtml`: `marked` (GFM) with extensions for `$$…$$` → `div[data-type=math-block]`, `$…$` → `span[data-type=math-inline]` (not before a digit, so "$5 and $10" stays text) and `[n]` → `span[data-type=citation-badge]`.
+- `htmlToMarkdown`: `turndown` with rules for citations, strikethrough and tight lists (`- item`, `1. item`, 2-space nesting). Math nodes are empty elements, which turndown drops before custom rules run, so they're swapped for placeholders before conversion and restored after. `[`/`]` are not escaped (citations and `[[WikiLinks]]`).
+- Round trips are stable: `htmlToMarkdown(markdownToHtml(x))` is a fixed point for headings, nested and ordered lists, links, inline/block math, citations, WikiLinks, quotes and fenced code.
 
-## Custom Node: `WikiLink`
+The previous hand-written converter dropped lists and links on every save.
 
-- **Syntax:** `[[Article Name]]` or `[[Article Name|Display Alias]]`.
-- **Autocomplete Mechanism:** Typing `[[` triggers an asynchronous popup querying Tantivy for matching Wikipedia article titles in real time.
-- **Click Behavior:** Navigates to or pins the corresponding Wikipedia entry in the Sources Drawer.
+## Editor component (`NotebookCanvas.tsx`)
 
-## LaTeX Math Rendering Engine (KaTeX) & TipTap Math Nodes
+- One editor per open document (`key = kind:id`). External changes (e.g. *Add to note* from chat) are applied with `setContent` deferred to a microtask, and only when the Markdown differs from what the editor last emitted, so typing never resets the cursor.
+- The editor stays **mounted** in Markdown and Reading modes (hidden with CSS). Unmounting TipTap's `BubbleMenu` crashes React (`removeChild`), and keeping it mounted preserves undo history.
+- New notes open with the cursor at the end (`autofocus: 'end'`).
+- Extensions: StarterKit, Link (autolink), MathBlock/MathInline, `CitationExtension`, and a `WikiLinks` ProseMirror plugin that decorates `[[Title]]` and opens it on ⌘-click.
 
-Both the TipTap WYSIWYG Editor (`src/components/editor/extensions/MathExtension.ts`), Preview Mode, Evidence Viewer, and Research Chat utilize an embedded **KaTeX** math engine (`src/components/common/MarkdownMathView.tsx`) with zero-latency client-side rendering:
-1. **TipTap WYSIWYG Math Nodes (`MathBlock` & `MathInline`):**
-   - Native ProseMirror block and inline nodes rendering interactive KaTeX formulas directly within the editable canvas.
-   - **Interactive Editing:** Double-clicking any equation in TipTap opens an in-place formula prompt to update the underlying LaTeX string without leaving visual editing.
-   - **Lossless Bidirectional Round-Trip:** `markdownToHtml` and `htmlToMarkdown` preserves math blocks (`$$...$$`) and inline math (`$...$`) cleanly during document state serialization.
-2. **Display Math Blocks (`$$ ... $$`):**
-   - Centered mathematical display equations with overflow scroll protection (`.math-block-container`).
-   - Supports multiline blocks, fractions, summations, integrals, Greek symbols, and matrices.
-3. **Inline Math (`$ ... $`):**
-   - Evaluates LaTeX expressions inline (e.g. `$E=mc^2$`, `$\sigma(T)$`, `$t_{\text{Li}^+} \ge 0.85$`) while safely discriminating against currency figures (`$100`).
-4. **Typography & Styling:** Bundled with KaTeX webfonts (`KaTeX_Main`, `KaTeX_Math`, `KaTeX_AMS`) styled for dark-scholar contrast (`#fef3c7` display math glow).
+## Selection bubble
 
-## Tri-Mode Canvas Architecture
+Shown in Edit mode when more than 2 characters are selected:
+- **Cite**: finds the best library passage for the selection and inserts a `[n]` chip right after it. The passage is added to the notebook's citation registry (reusing its number if it is already there).
+- **Verify**: shows the 3 closest library passages in a panel, each with *Open* and *Cite*. It never claims "verified"; with no match it says to treat the claim as unverified.
+- Bold, Italic, Heading, Bullet list, Code.
 
-The canvas supports three synchronized views:
-1. **Preview:** Read-only rendered view highlighting interactive `[1]` citation chips, `[[WikiLinks]]`, and full **KaTeX LaTeX math equations**. Double-clicking anywhere on the preview canvas automatically switches to the TipTap editor.
-2. **TipTap (Rich WYSIWYG):** Visual editor using ProseMirror nodes, bidirectional HTML/Markdown synchronization, and formatted text editing.
-3. **Markdown:** Direct access to raw Markdown source code with instant bidirectional state synchronization.
+## Citation chips (`CitationChip`)
 
-## Export & Portability
+- Rendered in notes (TipTap node view), Reading mode and chat (`MarkdownMathView`), all using `.cite-chip` styling.
+- Hover shows a portal-rendered card: article, section, passage, then *Copy quote*, *Pin source*, *Open*. Click opens the passage in the center pane.
+- Numbers resolve against the notebook's persisted registry (`settings.evidence:<notebookId>`). An unknown number renders as a dashed "missing" chip with a tooltip instead of a broken link.
 
-- The canvas natively serializes to standard GitHub Flavored Markdown (GFM).
-- Citations serialize as standard Markdown footnotes (`[^1]`) or numbered bracket annotations (`[1]`) with a bibliographic reference section appended at the bottom.
+## Rendering Markdown (`MarkdownMathView`)
+
+Renders `marked`'s token tree directly to React (not HTML strings), so citation chips and WikiLinks stay interactive. Supports headings, paragraphs, nested/ordered lists, tables, quotes, code blocks with a copy button, KaTeX inline/display math, links, `[[WikiLinks]]` (click opens the article) and `[n]` citations.
+
+## Drag & drop into the editor
+
+Every draggable item sets `text/plain` to `[[Title]]` (see `src/lib/dnd.ts`), so dropping a source or note into the editor inserts a WikiLink. The old payload `alexandria-article:<title>` leaked into notes.

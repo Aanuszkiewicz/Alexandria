@@ -4,15 +4,19 @@ title: "Tri-Pane NotebookLM-Style User Interface Specification"
 aliases: ["Tri-Pane UI", "Notebook UI", "Frontend Specification"]
 tags: [frontend, react, tailwind, ui, notebooklm]
 created: 2026-11-06
-updated: 2026-11-08
+updated: 2026-11-27
 status: stable
 prerequisites:
   - "[[system-overview]]"
 related_docs:
+  - "[[model-catalog]]"
+  - "[[theming-and-tooltips]]"
   - "[[tiptap-editor-and-citation-chips]]"
   - "[[grounded-prompt-specification]]"
   - "[[hardware-profiling-and-memory-matrix]]"
 affected_components:
+  - "src/components/chat/ResearchChat.tsx"
+  - "src/components/sources/SourcesDrawer.tsx"
   - "src/components/"
   - "src/components/profile/ProfileModal.tsx"
   - "src/App.tsx"
@@ -23,70 +27,65 @@ summary: >-
 
 # Tri-Pane NotebookLM-Style UI
 
-The desktop UI provides a clean, distraction-free environment for exploratory synthesis. Built with **React 19**, **TipTap**, and **Tailwind CSS**, non-technical users never see terminal output, raw JSON, or model configuration flags.
+Alexandria is a local, offline take on NotebookLM: a **notebook** is a research project that owns its **sources** (pinned library articles), **notes**, and **chats**. Everything below is scoped to the open notebook.
 
-## Top Application Header & Profile
-- **Active Document Title:** Shows whether the current view is the primary notebook or a custom project note.
-- **Zero-Network Local Airgap Badge:** Verified indicator with `ShieldCheck` icon.
-- **Profile / Hardware Pill & Avatar (Top Right):**
-  - Displays active model (e.g. `Profile: Qwen2.5-7B-Instruct (Metal)`).
-  - Clicking either the pill or the user avatar opens the **System & Model Profile Dialog** (`ProfileModal.tsx`), giving instant access to:
-    1. **Hardware Discovery:** Host chip, cores, unified memory, live available RAM, and visual memory partition budget breakdown.
-    2. **Model Selection:** Operating Profile Matrix (Tier 1 Lean, Tier 2 Standard, Tier 3 Max Reasoning), local model GGUF weights library, and runtime generation controls (Context window, temperature, GPU layers).
-    3. **Inference Runners:** Live auto-discovery and latency checks for `llama-server:8080`, `Ollama:11434`, and `LM Studio:1234`.
+Design rules live in [[theming-and-tooltips]]: light/dark tokens, icons with tooltips, no explanatory paragraphs, no internal jargon.
 
-## Layout Wireframe
+## Layout
 
 ```
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  RESEARCH STUDIO  ─  [Notebook: Solid-State Battery Chemistry]         [⚡ Airgap]  [Profile: Qwen2.5] 👤│
-├───────────────────────┬───────────────────────────────────────────────┬────────────────────────────────┤
-│ SOURCES & SCOPE       │ NOTEBOOK CANVAS                               │ RESEARCH CHAT                  │
-│                       │                                               │                                │
-│ 📚 Corpus Grounding   │ # Comparative Electrolyte Breakdown           │ 💬 Assistant                   │
-│  [x] Global Wiki (12M)│                                               │                                │
-│                       │ Solid-state batteries replace liquid organic  │ What are the primary dendrite  │
-│ 📌 Pinned Wikipedia   │ electrolytes with solid ion conductors [1].   │ mitigation techniques?         │
-│  • [[Solid-state bat]]│                                               │ ────────────────────────────── │
-│  • [[Fast ion cond]]  │ ## Critical Bottlenecks                       │ 🤖 Grounded Response:          │
-│  • [[Lithium dendrite]│ Dendrite penetration across ceramic           │ Ceramic separator dendrites are│
-│                       │ separators remains the principal failure      │ primarily mitigated using:     │
-│ 📎 Project Notes      │ mechanism during high-rate charging [2].      │ 1. Interlayer lithium alloys   │
-│  • Dendrites.md       │                                               │    (e.g., Li-In) [1].          │
-│  • Ionic_calc.md      │ [ Extract Citation ]  [ Synthesize ]          │ 2. Hot isostatic pressing [2]. │
-│                       │                                               │                                │
-│ ＋ Add Custom PDF/Doc │ [ Preview ] [ TipTap ] [ Markdown ]           │ Sources Used:                  │
-│   (Drag & Drop)       │                                               │ • [1] Fast ion conductor § 4   │
-│                       │                                               │ • [2] Solid-state battery § 2  │
-│                       │                                               │                                │
-│                       │                                               │ [ Insert into Canvas ]         │
-└───────────────────────┴───────────────────────────────────────────────┴────────────────────────────────┘
+┌ header ─────────────────────────────────────────────────────────────────────────────────┐
+│ [≡] [logo] Notebook title ▾                         ● Qwen3.5 9B   [☾]  [⚙]            │
+├ sidebar (256px) ─┬ center ──────────────────────────────────────┬ chat (400px) ─────────┤
+│ SOURCES 2 [Pin][+]│ [📄 Note tab] [📖 Source tab ×]   ✓ [✎|<>|👁] │ Chat title ▾   [+][⇥] │
+│  📖 Constitution  │                                              │                       │
+│  📖 Federalist    │        Note title                            │  user bubble ▸        │
+│  Library: N pass. │        Body with [1] citation chips          │  answer with [1] [2]  │
+│ NOTES 3 [⇪][📁][+]│                                              │  ① Source · Section    │
+│  📓 Notebook page │                                              │  [add][copy][retry]   │
+│  ▸ 📁 Drafts      │                                              │ ┌───────────────────┐ │
+│    📄 Timeline    │                                              │ │📎 attachments     │ │
+│  📄 Reading list  │                                              │ │Ask your library…  │ │
+│                   │                                              │ │[Library|Model] 🧠 ↑│ │
+└───────────────────┴──────────────────────────────────────────────┴─┴───────────────────┴─┘
 ```
 
-## Theme & Aesthetic
-- **Color Palette:** Luxury dark-scholar obsidian aesthetic. Deep void background (`#090a0d`), smoked charcoal panels (`#111319`), elevated card surfaces (`#181a22`), hairline slate borders (`#242735`), warm amber/gold accents (`#d97706` / `#f59e0b` / `#fbbf24`), and golden citation badges.
-- **Distraction-Free Editing:** No "Preview Mode" banner or warning boxes. Defaults directly to TipTap rich-text editing with live citation chips.
-- **In-Canvas Source Reading:** Reading sources or full articles renders cleanly directly in the central canvas area (`SourceNoteCanvas`), avoiding disruptive popout dialogs.
+## Header
+- **Sidebar toggle** (⌘\\), **notebook switcher** (title, opens [[#Notebooks dialog]]).
+- **Engine pill**: status dot + model name. Green = ready, amber = loading, red = no model / error. Tooltip: "Running on this Mac. Nothing leaves your computer." Click opens Models.
+- **Theme toggle** (light/dark) and **Models & system** dialog.
 
-## Panel Details
+## Sidebar
+**Sources**: pinned library articles for this notebook.
+- `+` opens a title search with autocomplete from Tantivy (`search_titles`); ↑/↓/Enter to pin. An empty query lists the library.
+- Scope chip **All / Pinned only**. *All*: the chat searches the whole library and pinned articles get a +0.05 RRF boost. *Pinned only*: answers use only pinned articles (`restrict_to_pinned`, see [[dual-path-hybrid-search]]).
+- Row actions on hover: *Use in chat*, *Unpin*. Click opens the article in the center pane. Drag to reorder, to the chat (attach) or into the editor (inserts `[[Title]]`).
+- Footer shows the real indexed passage count (`get_corpus_stats`), not a hard-coded figure.
 
-### Panel 1: Sources Drawer (Left)
-- **Global Wikipedia Toggle:** Enables/disables universal search across all 9.45M chunks.
-- **Pinned Wikipedia Articles:** Allows users to pin specific articles (`[[Article Name]]`) which inject an artificial retrieval boost ($+2.0$) into matching candidates.
-- **Project Documents:** Lists local imported Markdown and PDF files parsed into the notebook's local SQLite database.
-- **Draggable Notes:** Project notes can be dragged directly into the Research Chat panel to bind note content into the prompt context window.
-- **Drag-and-Drop Ingestion Zone:** Native OS file drop to ingest custom references.
+**Notes**: the notebook page first, then folders (collapsible), then loose notes.
+- Header actions: *Import .md/.txt*, *New folder*, *New note* (opens immediately with the cursor ready; no `prompt()` dialog).
+- Double-click to rename inline (a leading `# Old title` heading follows the rename). Delete is two-click.
+- Drag to reorder, onto a folder header to move it there, onto loose space to remove it from a folder, or onto the chat to attach.
+- Dropping `.md`/`.txt` files anywhere on the sidebar imports them as notes.
 
-### Panel 2: Notebook Canvas (Center)
-- Primary editing surface powered by TipTap (see [[tiptap-editor-and-citation-chips]]).
-- Markdown formatting with full inline LaTeX math (`$E=mc^2$`), tables, and code blocks.
-- Seamless Mode Swapping: Triggering "Insert into Canvas" or "Insert to Note" from research chat or evidence views immediately switches the canvas from read-only/source mode to TipTap mode, updates content, and commits the state synchronously to SQLite (`app_state.sqlite`).
-- Action toolbar: **Extract Citation**, **Synthesize**, and **Verify Claim**.
+## Center pane
+- **Tabs**: the open note, plus an optional source tab. A source tab offers *Passage / Article*, *Use in chat* and *Pin*.
+- **Save indicator** (✓ saved / spinner / dot = unsaved, ⌘S flushes) and a view switch: **Edit** (TipTap), **Markdown** (raw), **Reading** (rendered). See [[tiptap-editor-and-citation-chips]].
+- **Source reader** ([[stratified-corpus-storage]]): title, section, the cited passage highlighted, a contents list for long articles, and per-passage *Quote into note* / *Copy*.
 
-### Panel 3: Research Chat & Inspector (Right)
-- Conversational assistant with streaming token generation and collapsible sidebar mode.
-- Multiple persistent chat threads per notebook with deletion/clearing controls.
-- RAG toggle: Grounded research synthesis vs. direct parametric LLM conversation.
-- Note Context Referencing: Users can click "Reference open note" or drag any note from the Sources Drawer into the chat. The attached note is displayed as an interactive chip with token approximation, and is injected into the model's system prompt (with an 8,000-character safety cutoff).
-- Real-time display of retrieved source passages used for generation.
-- **Insert into Canvas** button: Immediately closes any open source reader, activates TipTap mode, and appends the synthesized text with interactive citation chips directly into the active document.
+## Chat
+- Thread menu (title ▾) lists this notebook's chats with relative times and two-click delete. A thread is created on the first message, so there are no empty "Research Chat 1" threads.
+- **Empty state**: one line plus suggestions built from pinned sources ("Summarize X", "Compare X and Y"). With no model installed it shows a single *Choose a model* button.
+- **Answers**: Markdown with citation chips (hover = passage card, click = open source), a collapsible *Reasoning* block for thinking models, the cited sources listed first ("+N more retrieved" for the rest), and *Add to note*, *Copy*, *Regenerate*. Answers that didn't come from the library are labelled *Model*; grounded questions with no matches say *No matching sources*.
+- **Composer**: auto-growing textarea (Enter sends, Shift+Enter adds a newline). Attachment chips sit above it, plus a one-click *attach the open note*. Below it are the **Library / Model** mode switch and the **thinking** toggle (only for models that support it; locked on for models that always reason). While generating, the send button becomes **Stop**.
+- Drops: notes/sources attach as context; plain text goes into the composer. A collapsed chat expands when something is dragged over it (⌘J toggles).
+
+## Notebooks dialog
+Search, switch (Enter opens the first match), inline rename, two-click delete (removes the notebook's notes, pins, chats and citation registry), and *New notebook*.
+
+## Models & System dialog
+See [[model-catalog]]. Models are grouped into *Recommended*, *Also fits* and *Needs more memory*, with RAM fit, download size and thinking support. Downloads show live progress, cancel and errors. The *System* tab shows the chip, memory, library size and which runners are running.
+
+## Persistence
+- SQLite ([[sqlite-app-state-schema]]): notebooks, per-notebook notes/pins/chats, the `settings` table (active model, citation registries).
+- `localStorage`: theme, last notebook, last chat per notebook, chat mode, thinking, panel collapse, view mode, per-notebook scope and list order.

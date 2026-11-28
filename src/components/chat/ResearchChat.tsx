@@ -1,488 +1,588 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Send, 
-  Bot, 
-  User, 
-  ArrowDownToLine, 
-  BookOpen, 
-  Layers,
-  Sparkles,
-  Trash2,
-  Plus,
-  ChevronDown,
-  ChevronUp,
-  PanelRightClose,
-  PanelRightOpen,
-  Zap,
-  MessageSquare,
-  FileText,
-  X
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp, BookOpen, Brain, Check, ChevronDown, ChevronRight, Copy, FileInput, FileText, Library,
+  Loader2, MessageSquare, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCcw, Sparkles, Square, Trash2, X,
 } from 'lucide-react';
-import { ChatMessage, CitationEvidence, ChatThread } from '../../types';
+import { ChatAttachment, ChatMessage, ChatThread, CitationEvidence, EngineStatus, PinnedSource, SourceScope } from '../../types';
 import { MarkdownMathView } from '../common/MarkdownMathView';
+import { IconButton, Tip } from '../common/Tooltip';
+import { DragPayload, endDrag, hasFiles, isInternalDrag, readDrop } from '../../lib/dnd';
+import { citedIndices, splitThinking } from '../../lib/citations';
+import { formatSectionPath } from '../evidence/SourceNoteCanvas';
 
 interface ResearchChatProps {
   threads: ChatThread[];
-  activeThreadId: string;
+  activeThreadId: string | null;
   onSelectThread: (id: string) => void;
-  onCreateThread: () => void;
+  onNewThread: () => void;
   onDeleteThread: (id: string) => void;
   messages: ChatMessage[];
-  onSendMessage: (query: string) => void;
-  onInsertToCanvas: (text: string) => void;
+  onSend: (query: string) => void;
+  onStop: () => void;
+  onRegenerate: () => void;
+  onInsert: (markdown: string) => void;
   onCitationClick: (evidence: CitationEvidence) => void;
-  isGenerating?: boolean;
-  isRagEnabled?: boolean;
-  onToggleRag?: (val: boolean) => void;
-  isCollapsed?: boolean;
-  onToggleCollapse?: () => void;
-  referencedNote?: { id: string; title: string; content: string } | null;
-  activeNote?: { id: string; title: string; content: string } | null;
-  onSetReferencedNote?: (note: { id: string; title: string; content: string } | null) => void;
-  onDropNoteId?: (noteId: string) => void;
-  onDropArticleTitle?: (articleTitle: string) => void;
+  evidenceRegistry: Record<number, CitationEvidence>;
+  isGenerating: boolean;
+  grounded: boolean;
+  onGroundedChange: (v: boolean) => void;
+  think: boolean;
+  onThinkChange: (v: boolean) => void;
+  engine: EngineStatus;
+  onOpenModels: () => void;
+  scope: SourceScope;
+  pins: PinnedSource[];
+  attachments: ChatAttachment[];
+  onAttach: (payload: DragPayload) => void;
+  onRemoveAttachment: (id: string) => void;
+  openDoc: { id: string; title: string };
+  collapsed: boolean;
+  onCollapsedChange: (v: boolean) => void;
 }
 
-export const ResearchChat: React.FC<ResearchChatProps> = ({
-  threads,
-  activeThreadId,
-  onSelectThread,
-  onCreateThread,
-  onDeleteThread,
-  messages,
-  onSendMessage,
-  onInsertToCanvas,
-  onCitationClick,
-  isGenerating = false,
-  isRagEnabled = true,
-  onToggleRag,
-  isCollapsed = false,
-  onToggleCollapse,
-  referencedNote = null,
-  activeNote = null,
-  onSetReferencedNote,
-  onDropNoteId,
-  onDropArticleTitle,
-}) => {
+export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
+  const {
+    threads, activeThreadId, onSelectThread, onNewThread, onDeleteThread, messages, onSend, onStop, onRegenerate,
+    onInsert, onCitationClick, evidenceRegistry, isGenerating, grounded, onGroundedChange, think, onThinkChange,
+    engine, onOpenModels, scope, pins, attachments, onAttach, onRemoveAttachment, openDoc, collapsed, onCollapsedChange,
+  } = props;
+
   const [input, setInput] = useState('');
-  const [isThreadDropdownOpen, setIsThreadDropdownOpen] = useState(false);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const dragCounterRef = useRef<number>(0);
+  const [dragOver, setDragOver] = useState(false);
+  const [threadMenu, setThreadMenu] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const stickToBottom = useRef(true);
+  const dragDepth = useRef(0);
 
-  const handleDragEnter = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current += 1;
-    if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-      setIsDragOver(true);
-    }
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = 'copy';
-    if (!isDragOver) {
-      setIsDragOver(true);
-    }
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current -= 1;
-    if (dragCounterRef.current <= 0) {
-      dragCounterRef.current = 0;
-      setIsDragOver(false);
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current = 0;
-    setIsDragOver(false);
-
-    const noteId = e.dataTransfer.getData('text/alexandria-note-id');
-    const articleTitle = e.dataTransfer.getData('text/alexandria-article-title');
-    const plainText = e.dataTransfer.getData('text/plain');
-
-    if (noteId && onDropNoteId) {
-      onDropNoteId(noteId);
-      return;
-    }
-    if (articleTitle && onDropArticleTitle) {
-      onDropArticleTitle(articleTitle);
-      return;
-    }
-    if (plainText) {
-      if (plainText.startsWith('alexandria-note:') && onDropNoteId) {
-        onDropNoteId(plainText.replace('alexandria-note:', ''));
-      } else if (plainText.startsWith('alexandria-article:') && onDropArticleTitle) {
-        onDropArticleTitle(plainText.replace('alexandria-article:', ''));
-      }
-    }
-  };
-
-  // Auto-scroll to bottom whenever messages update or new tokens stream in
+  // Follow the stream only while the user is at the bottom.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isGenerating]);
+    stickToBottom.current = true;
+  }, [activeThreadId]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || isGenerating) return;
-    onSendMessage(input.trim());
+  // Auto-grow the composer.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
+
+  const submit = (text = input) => {
+    const q = text.trim();
+    if (!q || isGenerating) return;
+    stickToBottom.current = true;
+    onSend(q);
     setInput('');
   };
 
-  const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0];
+  // ------------------------------------------------------------------ drag & drop
+  const onDragEnter = (e: React.DragEvent) => {
+    if (hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    if (isInternalDrag(e)) setDragOver(true);
+  };
+  const onDragOver = (e: React.DragEvent) => {
+    if (hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+  const onDragLeave = () => {
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragOver(false);
+  };
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragOver(false);
+    const payload = readDrop(e);
+    endDrag();
+    if (payload) {
+      onAttach(payload);
+      return;
+    }
+    // Plain text (e.g. a selection dragged from the note) goes into the composer.
+    const text = e.dataTransfer.getData('text/plain');
+    if (text) {
+      setInput((cur) => (cur ? `${cur} ${text}` : text));
+      inputRef.current?.focus();
+    }
+  };
 
-  // Render Collapsed Sidebar Mode
-  if (isCollapsed) {
+  const activeThread = threads.find((t) => t.id === activeThreadId);
+  const canThink = engine.reasoning === 'toggle';
+  const alwaysThinks = engine.reasoning === 'always';
+  const noModel = engine.state === 'no_model' || engine.state === 'error';
+
+  if (collapsed) {
     return (
-      <aside className="flex h-full w-12 flex-col items-center justify-between border-l border-studio-border bg-studio-panel py-3 select-none">
-        <button
-          onClick={onToggleCollapse}
-          className="rounded-lg p-2 text-studio-muted hover:bg-studio-card hover:text-white transition-colors cursor-pointer"
-          title="Expand Research Chat"
-        >
-          <PanelRightOpen className="h-4 w-4 text-amber-400" />
-        </button>
-
-        <div className="flex items-center justify-center [writing-mode:vertical-rl] rotate-180 text-xs font-bold tracking-wider text-studio-muted gap-2">
-          <MessageSquare className="h-3.5 w-3.5 text-amber-400 rotate-90" />
-          <span>Research Chat ({threads.length})</span>
-        </div>
-
-        <button
-          onClick={onCreateThread}
-          className="rounded-lg p-2 text-studio-muted hover:bg-studio-card hover:text-white transition-colors cursor-pointer"
-          title="New Research Chat"
-        >
+      <aside
+        onDragEnter={(e) => { if (!hasFiles(e) && isInternalDrag(e)) onCollapsedChange(false); }}
+        className="flex h-full w-11 shrink-0 flex-col items-center gap-1 border-l border-studio-border bg-studio-panel py-2"
+      >
+        <IconButton label="Show chat" kbd="⌘J" side="left" onClick={() => onCollapsedChange(false)}>
+          <PanelRightOpen className="h-4 w-4" />
+        </IconButton>
+        <IconButton label="New chat" side="left" onClick={() => { onNewThread(); onCollapsedChange(false); }}>
           <Plus className="h-4 w-4" />
-        </button>
+        </IconButton>
       </aside>
     );
   }
 
+  const placeholder = !grounded
+    ? 'Ask the model…'
+    : scope === 'pinned' && pins.length
+      ? `Ask your ${pins.length} pinned source${pins.length === 1 ? '' : 's'}…`
+      : 'Ask your library…';
+
   return (
-    <aside 
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      className={`relative flex h-full w-[410px] flex-col border-l border-studio-border bg-studio-panel select-none transition-all ${
-        isDragOver ? 'ring-2 ring-amber-500/80 bg-amber-950/20' : ''
-      }`}
+    <aside
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className="relative flex h-full w-[400px] shrink-0 flex-col border-l border-studio-border bg-studio-panel"
     >
-      {/* Visual Drop Overlay */}
-      {isDragOver && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-studio-panel/95 border-2 border-dashed border-amber-500 rounded-xl p-6 text-center backdrop-blur-md pointer-events-none animate-in fade-in duration-150">
-          <div className="rounded-2xl bg-amber-500/20 p-4 border border-amber-500/40 text-amber-300 mb-3 shadow-lg animate-bounce">
-            <FileText className="h-8 w-8" />
-          </div>
-          <h4 className="text-sm font-bold text-white tracking-wide">Drop Source to Reference</h4>
-          <p className="text-xs text-amber-300/80 mt-1.5 max-w-[220px]">
-            Inject note or article into LLM prompt context for grounded analysis
-          </p>
-        </div>
-      )}
-      {/* Top Header */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-studio-border px-3 bg-studio-panel/70">
-        {/* Chat Thread Selector Dropdown */}
-        <div className="relative">
+      {/* Header */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-studio-border px-2">
+        <div className="relative min-w-0">
           <button
-            onClick={() => setIsThreadDropdownOpen(!isThreadDropdownOpen)}
-            className="flex items-center gap-1.5 rounded-lg border border-studio-border/60 bg-studio-card/80 px-2.5 py-1 text-xs font-semibold text-white hover:bg-studio-border transition-colors cursor-pointer max-w-[200px]"
-            title="Switch or create research chat thread"
+            onClick={() => setThreadMenu((o) => !o)}
+            className="flex min-w-0 max-w-[260px] items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-studio-strong hover:bg-studio-card"
           >
-            <MessageSquare className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-            <span className="truncate">{activeThread?.title || 'Research Chat'}</span>
-            {isThreadDropdownOpen ? (
-              <ChevronUp className="h-3 w-3 text-studio-muted shrink-0" />
-            ) : (
-              <ChevronDown className="h-3 w-3 text-studio-muted shrink-0" />
-            )}
+            <MessageSquare className="h-3.5 w-3.5 shrink-0 text-studio-muted" />
+            <span className="truncate">{activeThread?.title ?? 'New chat'}</span>
+            {threads.length > 0 && <ChevronDown className="h-3 w-3 shrink-0 text-studio-muted" />}
           </button>
-
-          {/* Threads Dropdown Menu */}
-          {isThreadDropdownOpen && (
-            <div className="absolute left-0 top-10 z-40 w-64 rounded-xl border border-studio-border bg-studio-panel p-2 shadow-2xl animate-in fade-in duration-150">
-              <div className="flex items-center justify-between border-b border-studio-border/50 pb-1.5 mb-1.5 px-2">
-                <span className="text-[10px] uppercase font-bold tracking-wider text-studio-muted">
-                  Saved Chats ({threads.length})
-                </span>
-                <button
-                  onClick={() => {
-                    onCreateThread();
-                    setIsThreadDropdownOpen(false);
-                  }}
-                  className="flex items-center gap-1 text-[11px] font-semibold text-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>New Chat</span>
-                </button>
-              </div>
-
-              <div className="max-h-56 overflow-y-auto space-y-1">
-                {threads.map((t) => {
-                  const isSelected = t.id === activeThreadId;
-                  return (
-                    <div
-                      key={t.id}
-                      onClick={() => {
-                        onSelectThread(t.id);
-                        setIsThreadDropdownOpen(false);
-                      }}
-                      className={`group flex items-center justify-between rounded-lg px-2 py-1.5 text-xs transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-amber-600/20 text-amber-300 font-semibold border border-amber-500/40'
-                          : 'text-studio-text hover:bg-studio-card'
-                      }`}
-                    >
-                      <span className="truncate flex-1 pr-2">{t.title}</span>
-                      {threads.length > 1 && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteThread(t.id);
-                          }}
-                          className="opacity-40 group-hover:opacity-100 text-studio-muted hover:text-red-400 p-0.5 rounded transition-all cursor-pointer"
-                          title="Permanently delete chat"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+          {threadMenu && threads.length > 0 && (
+            <ThreadMenu
+              threads={threads}
+              activeId={activeThreadId}
+              onSelect={(id) => { onSelectThread(id); setThreadMenu(false); }}
+              onDelete={onDeleteThread}
+              onClose={() => setThreadMenu(false)}
+            />
           )}
         </div>
-
-        {/* Right Header Actions */}
-        <div className="flex items-center gap-1.5">
-          {/* RAG Mode Toggle Pill */}
-          <button
-            onClick={() => onToggleRag?.(!isRagEnabled)}
-            className={`flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold transition-all cursor-pointer border ${
-              isRagEnabled
-                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 hover:bg-amber-500/25'
-                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
-            }`}
-            title={isRagEnabled ? 'Click to switch to Direct LLM mode' : 'Click to enable RAG Grounding'}
-          >
-            {isRagEnabled ? (
-              <>
-                <Layers className="h-3 w-3" />
-                <span>RAG: Grounded</span>
-              </>
-            ) : (
-              <>
-                <Zap className="h-3 w-3" />
-                <span>Direct LLM</span>
-              </>
-            )}
-          </button>
-
-          {/* Clear Current Chat Thread */}
-          {messages.length > 0 && (
-            <button
-              onClick={() => onDeleteThread(activeThreadId)}
-              className="rounded-lg p-1.5 text-studio-muted hover:bg-studio-card hover:text-red-400 transition-colors cursor-pointer"
-              title="Clear/delete current chat messages"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-
-          {/* Collapse Panel Button */}
-          <button
-            onClick={onToggleCollapse}
-            className="rounded-lg p-1.5 text-studio-muted hover:bg-studio-card hover:text-white transition-colors cursor-pointer"
-            title="Collapse Research Chat"
-          >
-            <PanelRightClose className="h-3.5 w-3.5" />
-          </button>
+        <div className="flex items-center">
+          <IconButton label="New chat" onClick={onNewThread} disabled={!activeThreadId}>
+            <Plus className="h-4 w-4" />
+          </IconButton>
+          <IconButton label="Hide chat" kbd="⌘J" onClick={() => onCollapsedChange(true)}>
+            <PanelRightClose className="h-4 w-4" />
+          </IconButton>
         </div>
       </div>
 
-      {/* Messages Scroll Area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      {/* Messages */}
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+        className="flex-1 overflow-y-auto px-4 py-4"
+      >
         {messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center p-6 text-center select-none text-studio-muted">
-            <div className="mb-3 rounded-2xl bg-amber-500/10 p-3.5 border border-amber-500/20 text-amber-400">
-              <Sparkles className="h-6 w-6" />
-            </div>
-            <h3 className="text-sm font-semibold text-white">
-              {isRagEnabled ? 'Evidence-Grounded Synthesis' : 'Direct Neural Conversation'}
-            </h3>
-            <p className="mt-1 text-xs max-w-[260px] leading-relaxed">
-              {isRagEnabled 
-                ? 'Ask complex questions to retrieve verified Wikipedia passages, compare claims, and synthesize evidence.' 
-                : 'Direct parametric conversation without vector database lookups. Fast responses straight from neural weights.'}
-            </p>
-          </div>
+          <EmptyState
+            grounded={grounded}
+            pins={pins}
+            noModel={noModel}
+            onOpenModels={onOpenModels}
+            onPick={(q) => submit(q)}
+          />
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex flex-col rounded-xl p-3 text-xs leading-relaxed border ${
-                msg.role === 'user'
-                  ? 'border-amber-500/30 bg-amber-950/20 text-studio-text ml-6'
-                  : 'border-studio-border bg-studio-card text-gray-200 mr-2'
-              }`}
-            >
-              <div className="flex items-center justify-between mb-1.5 font-semibold text-[11px] text-studio-muted">
-                <div className="flex items-center gap-2">
-                  {msg.role === 'user' ? (
-                    <>
-                      <User className="h-3.5 w-3.5 text-amber-400" />
-                      <span>Researcher</span>
-                    </>
-                  ) : (
-                    <>
-                      <Bot className="h-3.5 w-3.5 text-amber-400" />
-                      <span>{isRagEnabled ? 'Grounded Assistant' : 'Assistant (Direct Mode)'}</span>
-                    </>
-                  )}
-                </div>
-
-                {/* Referenced Note Badge in User Message */}
-                {msg.referencedNoteTitle && (
-                  <span className="flex items-center gap-1 rounded bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[9px] text-amber-200">
-                    <FileText className="h-2.5 w-2.5 text-amber-400" />
-                    <span className="truncate max-w-[120px]">{msg.referencedNoteTitle}</span>
-                  </span>
-                )}
-              </div>
-
-              <MarkdownMathView
-                content={msg.content}
-                evidenceRegistry={msg.sources ? Object.fromEntries(msg.sources.map((s) => [s.index, s])) : {}}
-                onCitationClick={onCitationClick}
-                className="text-xs"
-              />
-
-              {/* Render Sources Used if RAG was active */}
-              {msg.sources && msg.sources.length > 0 && (
-                <div className="mt-3 border-t border-studio-border/60 pt-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-studio-muted flex items-center gap-1 mb-1">
-                    <BookOpen className="h-3 w-3 text-amber-400" />
-                    Sources Used:
-                  </span>
-                  <div className="space-y-1">
-                    {msg.sources.map((src) => (
-                      <button
-                        key={src.index}
-                        onClick={() => onCitationClick(src)}
-                        className="flex w-full items-center justify-between rounded px-1.5 py-1 text-[11px] text-studio-muted hover:bg-studio-panel hover:text-studio-text transition-all text-left cursor-pointer"
-                      >
-                        <span className="truncate">
-                          • [{src.index}] {src.articleTitle} § {src.sectionPath}
-                        </span>
-                        <span className="ml-1 text-[9px] text-amber-400/80">RRF {src.score.toFixed(3)}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Insert to Canvas Action */}
-              {msg.role === 'assistant' && (
-                <div className="mt-3 pt-2 border-t border-studio-border/50 flex justify-end">
-                  <button
-                    onClick={() => onInsertToCanvas(msg.content)}
-                    className="flex items-center gap-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 transition-all cursor-pointer"
-                  >
-                    <ArrowDownToLine className="h-3 w-3" />
-                    Insert into Canvas
-                  </button>
-                </div>
-              )}
-            </div>
-          ))
-        )}
-
-        {isGenerating && (
-          <div className="flex items-center gap-2 p-3 text-xs text-studio-muted italic rounded-xl border border-studio-border/50 bg-studio-card/30">
-            <Sparkles className="h-3.5 w-3.5 animate-spin text-amber-400" />
-            <span>
-              {isRagEnabled 
-                ? 'Retrieving dual-path sources & synthesizing grounded response...' 
-                : 'Generating direct LLM completion...'}
-            </span>
+          <div className="space-y-5">
+            {messages.map((m, i) =>
+              m.role === 'user' ? (
+                <UserBubble key={m.id} message={m} />
+              ) : (
+                <AssistantMessage
+                  key={m.id}
+                  message={m}
+                  isLast={i === messages.length - 1}
+                  isGenerating={isGenerating}
+                  evidenceRegistry={evidenceRegistry}
+                  onCitationClick={onCitationClick}
+                  onInsert={onInsert}
+                  onRegenerate={onRegenerate}
+                  onOpenModels={onOpenModels}
+                />
+              )
+            )}
           </div>
         )}
-
-        {/* Scroll anchor */}
-        <div ref={messagesEndRef} />
       </div>
 
-      {/* Input Bar with Note Context Chip */}
-      <form onSubmit={handleSubmit} className="border-t border-studio-border p-3 bg-studio-panel">
-        {/* Attached Note Context Chip */}
-        {referencedNote ? (
-          <div className="mb-2 flex items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-200 animate-in fade-in duration-150">
-            <div className="flex items-center gap-1.5 truncate">
-              <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-              <span className="font-semibold text-amber-300 text-[11px]">Referencing:</span>
-              <span className="truncate font-medium text-white text-[11px] max-w-[170px]">{referencedNote.title}</span>
-              <span className="text-[9px] text-amber-300/80 bg-amber-500/20 px-1 py-0.2 rounded shrink-0">
-                ~{Math.round(referencedNote.content.length / 4)} tok
-              </span>
+      {/* Composer */}
+      <div className="shrink-0 border-t border-studio-border p-2.5">
+        <div className="rounded-xl border border-studio-border bg-studio-bg focus-within:border-studio-accent/50">
+          {(attachments.length > 0 || openDoc.title) && (
+            <div className="flex flex-wrap items-center gap-1 px-2 pt-2">
+              {attachments.map((a) => (
+                <span key={a.id} className="flex max-w-[200px] items-center gap-1 rounded-md bg-studio-card py-0.5 pl-1.5 pr-0.5 text-2xs text-studio-strong">
+                  {a.kind === 'note' ? <FileText className="h-3 w-3 shrink-0 text-studio-muted" /> : <BookOpen className="h-3 w-3 shrink-0 text-studio-muted" />}
+                  <span className="truncate">{a.title}</span>
+                  <button onClick={() => onRemoveAttachment(a.id)} className="rounded p-0.5 text-studio-muted hover:text-studio-strong" aria-label={`Remove ${a.title}`}>
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+              {!attachments.some((a) => a.id === openDoc.id) && (
+                <Tip label={`Attach “${openDoc.title}” as context`} side="top">
+                  <button
+                    onClick={() => onAttach({ kind: 'note', id: openDoc.id, title: openDoc.title })}
+                    className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-studio-muted hover:bg-studio-card hover:text-studio-strong"
+                  >
+                    <Paperclip className="h-3 w-3" />
+                    {attachments.length === 0 && <span className="max-w-[160px] truncate">{openDoc.title}</span>}
+                  </button>
+                </Tip>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => onSetReferencedNote && onSetReferencedNote(null)}
-              className="text-amber-400/70 hover:text-amber-100 ml-1 p-0.5 rounded cursor-pointer transition-colors"
-              title="Detach note context"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : activeNote ? (
-          <div className="mb-2 flex items-center justify-between text-[11px] text-studio-muted">
-            <button
-              type="button"
-              onClick={() => onSetReferencedNote && onSetReferencedNote(activeNote)}
-              className="flex items-center gap-1.5 text-studio-muted hover:text-amber-300 transition-colors cursor-pointer group"
-              title="Include open note in prompt context"
-            >
-              <FileText className="h-3 w-3 text-amber-400/70 group-hover:text-amber-300" />
-              <span>Reference open note: <strong className="text-white font-normal truncate max-w-[130px] inline-block align-bottom">{activeNote.title}</strong></span>
-            </button>
-            <span className="text-[10px] text-studio-muted/50 hidden sm:inline">or drag note here</span>
-          </div>
-        ) : null}
+          )}
 
-        <div className="flex items-center gap-2 rounded-xl border border-studio-border bg-studio-bg px-3 py-2 focus-within:border-amber-500 transition-all">
-          <input
-            type="text"
+          <textarea
+            ref={inputRef}
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={
-              referencedNote
-                ? `Ask about "${referencedNote.title}"...`
-                : isRagEnabled 
-                  ? 'Ask research question or verify with Wikipedia...' 
-                  : 'Ask anything (Direct LLM mode)...'
-            }
-            className="flex-1 bg-transparent text-xs text-studio-text outline-none placeholder:text-studio-muted"
-            disabled={isGenerating}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            placeholder={placeholder}
+            className="block w-full resize-none bg-transparent px-3 py-2 text-[13px] leading-relaxed text-studio-strong outline-none placeholder:text-studio-muted"
           />
-          <button
-            type="submit"
-            disabled={!input.trim() || isGenerating}
-            className="rounded p-1 text-amber-400 hover:bg-studio-card disabled:opacity-40 cursor-pointer transition-colors"
-          >
-            <Send className="h-4 w-4" />
-          </button>
+
+          <div className="flex items-center justify-between px-1.5 pb-1.5">
+            <div className="flex items-center gap-0.5">
+              <div className="flex items-center rounded-md bg-studio-card/70 p-0.5">
+                <Tip label="Answer from your library, with citations" side="top">
+                  <button
+                    onClick={() => onGroundedChange(true)}
+                    className={`flex h-6 items-center gap-1 rounded px-1.5 text-2xs font-medium ${grounded ? 'bg-studio-panel text-studio-strong shadow-sm' : 'text-studio-muted hover:text-studio-text'}`}
+                  >
+                    <Library className="h-3 w-3" /> Library
+                  </button>
+                </Tip>
+                <Tip label="Answer from the model's own knowledge" side="top">
+                  <button
+                    onClick={() => onGroundedChange(false)}
+                    className={`flex h-6 items-center gap-1 rounded px-1.5 text-2xs font-medium ${!grounded ? 'bg-studio-panel text-studio-strong shadow-sm' : 'text-studio-muted hover:text-studio-text'}`}
+                  >
+                    <Sparkles className="h-3 w-3" /> Model
+                  </button>
+                </Tip>
+              </div>
+              {(canThink || alwaysThinks) && (
+                <IconButton
+                  label={alwaysThinks ? 'This model always reasons first' : think ? 'Thinking on: slower, more careful' : 'Thinking off: faster answers'}
+                  side="top"
+                  active={think || alwaysThinks}
+                  disabled={alwaysThinks}
+                  onClick={() => onThinkChange(!think)}
+                  className={alwaysThinks ? '!opacity-70' : ''}
+                >
+                  <Brain className="h-3.5 w-3.5" />
+                </IconButton>
+              )}
+            </div>
+            {isGenerating ? (
+              <IconButton label="Stop" side="top" onClick={onStop} className="!bg-studio-strong !text-studio-bg hover:!opacity-90">
+                <Square className="h-3 w-3 fill-current" />
+              </IconButton>
+            ) : (
+              <IconButton
+                label="Send"
+                kbd="↵"
+                side="top"
+                disabled={!input.trim()}
+                onClick={() => submit()}
+                className="!bg-studio-accent !text-white hover:!bg-studio-accent-hover disabled:!bg-studio-card disabled:!text-studio-muted"
+              >
+                <ArrowUp className="h-4 w-4" />
+              </IconButton>
+            )}
+          </div>
         </div>
-      </form>
+      </div>
+
+      {dragOver && (
+        <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-studio-accent/60 bg-studio-panel/95">
+          <Paperclip className="h-6 w-6 text-studio-accent-fg" />
+          <span className="text-xs font-medium text-studio-strong">Drop to use as context</span>
+        </div>
+      )}
     </aside>
   );
 };
+
+// ---------------------------------------------------------------------------------------------
+
+const ThreadMenu: React.FC<{
+  threads: ChatThread[]; activeId: string | null; onSelect: (id: string) => void; onDelete: (id: string) => void; onClose: () => void;
+}> = ({ threads, activeId, onSelect, onDelete, onClose }) => {
+  const [armed, setArmed] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [onClose]);
+  return (
+    <div ref={ref} className="absolute left-0 top-9 z-40 w-72 rounded-lg border border-studio-border bg-studio-panel p-1 shadow-pop animate-pop">
+      <div className="max-h-72 overflow-y-auto">
+        {threads.map((t) => (
+          <div
+            key={t.id}
+            onClick={() => onSelect(t.id)}
+            className={`group flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs ${t.id === activeId ? 'bg-studio-card text-studio-strong' : 'text-studio-text hover:bg-studio-card/70'}`}
+          >
+            <span className="min-w-0 flex-1 truncate">{t.title}</span>
+            <span className="shrink-0 text-2xs text-studio-muted group-hover:hidden">{relativeTime(t.updatedAt)}</span>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (armed === t.id) onDelete(t.id);
+                else { setArmed(t.id); window.setTimeout(() => setArmed((a) => (a === t.id ? null : a)), 3000); }
+              }}
+              className={`hidden shrink-0 rounded p-0.5 group-hover:block ${armed === t.id ? 'text-red-400' : 'text-studio-muted hover:text-red-400'}`}
+              aria-label="Delete chat"
+              title={armed === t.id ? 'Click again to delete' : 'Delete chat'}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const EmptyState: React.FC<{ grounded: boolean; pins: PinnedSource[]; noModel: boolean; onOpenModels: () => void; onPick: (q: string) => void }> = ({
+  grounded, pins, noModel, onOpenModels, onPick,
+}) => {
+  const suggestions = useMemo(() => {
+    if (!grounded) return ['Explain this like I\'m new to the topic', 'What are the strongest counterarguments?'];
+    if (pins.length >= 2) return [`Summarize ${pins[0].title}`, `Compare ${pins[0].title} and ${pins[1].title}`, `Key dates in ${pins[0].title}`];
+    if (pins.length === 1) return [`Summarize ${pins[0].title}`, `What are the main points of ${pins[0].title}?`];
+    return [];
+  }, [grounded, pins]);
+
+  if (noModel) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center text-center">
+        <Sparkles className="mb-3 h-6 w-6 text-studio-muted" />
+        <p className="text-sm font-medium text-studio-strong">No model yet</p>
+        <p className="mt-1 max-w-[240px] text-xs text-studio-muted">Download one to start asking questions. It runs entirely on this Mac.</p>
+        <button onClick={onOpenModels} className="mt-4 rounded-lg bg-studio-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-studio-accent-hover">
+          Choose a model
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col items-center justify-center text-center">
+      {grounded ? <Library className="mb-3 h-6 w-6 text-studio-muted" /> : <Sparkles className="mb-3 h-6 w-6 text-studio-muted" />}
+      <p className="text-sm font-medium text-studio-strong">{grounded ? 'Ask your library' : 'Ask the model'}</p>
+      <p className="mt-1 max-w-[260px] text-xs text-studio-muted">
+        {grounded ? 'Answers cite the passages they come from.' : 'No sources. The model answers from what it knows.'}
+      </p>
+      {suggestions.length > 0 && (
+        <div className="mt-5 flex w-full max-w-[300px] flex-col gap-1.5">
+          {suggestions.map((s) => (
+            <button
+              key={s}
+              onClick={() => onPick(s)}
+              className="truncate rounded-lg border border-studio-border px-3 py-2 text-left text-xs text-studio-text hover:border-studio-accent/40 hover:bg-studio-card"
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const UserBubble: React.FC<{ message: ChatMessage }> = ({ message }) => {
+  const atts = message.attachments ?? (message.referencedNoteTitle ? [message.referencedNoteTitle] : []);
+  return (
+    <div className="flex flex-col items-end gap-1">
+      {atts.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-1">
+          {atts.map((t) => (
+            <span key={t} className="flex max-w-[220px] items-center gap-1 rounded-md border border-studio-border px-1.5 py-0.5 text-2xs text-studio-muted">
+              <Paperclip className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">{t}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-studio-card px-3.5 py-2 text-[13px] leading-relaxed text-studio-strong select-text">
+        {message.content}
+      </div>
+    </div>
+  );
+};
+
+const AssistantMessage: React.FC<{
+  message: ChatMessage;
+  isLast: boolean;
+  isGenerating: boolean;
+  evidenceRegistry: Record<number, CitationEvidence>;
+  onCitationClick: (ev: CitationEvidence) => void;
+  onInsert: (md: string) => void;
+  onRegenerate: () => void;
+  onOpenModels: () => void;
+}> = ({ message, isLast, isGenerating, evidenceRegistry, onCitationClick, onInsert, onRegenerate, onOpenModels }) => {
+  const [showThinking, setShowThinking] = useState(false);
+  const [showAllSources, setShowAllSources] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  // Older messages may still have inline <think> blocks.
+  const { reasoning: inlineReasoning, answer } = splitThinking(message.content);
+  const reasoning = message.reasoning || inlineReasoning;
+  const streaming = !!message.isStreaming && isLast && isGenerating;
+  const registry = useMemo(() => {
+    const r = { ...evidenceRegistry };
+    for (const s of message.sources ?? []) r[s.index] = s;
+    return r;
+  }, [evidenceRegistry, message.sources]);
+
+  const sources = message.sources ?? [];
+  const cited = citedIndices(answer);
+  const citedSources = cited.map((n) => sources.find((s) => s.index === n)).filter(Boolean) as CitationEvidence[];
+  const uncited = sources.filter((s) => !cited.includes(s.index));
+  const shownSources = showAllSources || citedSources.length === 0 ? [...citedSources, ...uncited] : citedSources;
+
+  if (message.error) {
+    const isModel = /model|engine|llama|download/i.test(message.error);
+    return (
+      <div className="rounded-lg border border-red-500/25 bg-red-500/5 px-3 py-2.5 text-xs text-studio-text">
+        <p>{message.error}</p>
+        <div className="mt-2 flex gap-2">
+          {isModel && <button onClick={onOpenModels} className="font-medium text-studio-accent-fg hover:underline">Open models</button>}
+          {isLast && <button onClick={onRegenerate} className="font-medium text-studio-muted hover:text-studio-strong">Try again</button>}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group">
+      {/* Status while waiting for the first token */}
+      {streaming && !answer && !reasoning && (
+        <div className="flex items-center gap-2 text-xs text-studio-muted">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          {message.mode === 'grounded' ? (sources.length ? `Reading ${sources.length} passages…` : 'Searching your library…') : 'Thinking…'}
+        </div>
+      )}
+
+      {reasoning && (
+        <div className="mb-2">
+          <button
+            onClick={() => setShowThinking((s) => !s)}
+            className="flex items-center gap-1 text-2xs font-medium text-studio-muted hover:text-studio-text"
+          >
+            {streaming && !answer ? <Loader2 className="h-3 w-3 animate-spin" /> : <ChevronRight className={`h-3 w-3 transition-transform ${showThinking ? 'rotate-90' : ''}`} />}
+            {streaming && !answer ? 'Thinking…' : 'Reasoning'}
+          </button>
+          {(showThinking || (streaming && !answer)) && (
+            <div className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap border-l-2 border-studio-border pl-3 text-2xs leading-relaxed text-studio-muted select-text">
+              {reasoning.trim()}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!streaming && !answer && !reasoning && <p className="text-xs italic text-studio-muted">Stopped.</p>}
+
+      {message.noMatches && (
+        <div className="mb-2 inline-flex items-center gap-1 rounded-md bg-studio-card px-1.5 py-0.5 text-2xs text-studio-muted">
+          <Library className="h-3 w-3" /> No matching sources
+        </div>
+      )}
+
+      {answer && (
+        <div className="select-text">
+          <MarkdownMathView content={answer} evidenceRegistry={registry} onCitationClick={onCitationClick} compact />
+          {streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-studio-accent align-middle" />}
+        </div>
+      )}
+
+      {!streaming && shownSources.length > 0 && (
+        <div className="mt-2.5 space-y-0.5">
+          {shownSources.map((s) => (
+            <button
+              key={s.index}
+              onClick={() => onCitationClick(s)}
+              className={`flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-2xs hover:bg-studio-card ${cited.includes(s.index) ? 'text-studio-text' : 'text-studio-muted'}`}
+            >
+              <span className="cite-chip !m-0 shrink-0">{s.index}</span>
+              <span className="truncate">
+                {s.articleTitle} <span className="text-studio-muted">· {formatSectionPath(s.sectionPath)}</span>
+              </span>
+            </button>
+          ))}
+          {!showAllSources && citedSources.length > 0 && uncited.length > 0 && (
+            <button onClick={() => setShowAllSources(true)} className="px-1.5 text-2xs text-studio-muted hover:text-studio-text">
+              +{uncited.length} more retrieved
+            </button>
+          )}
+        </div>
+      )}
+
+      {!streaming && answer && (
+        <div className={`mt-1.5 flex items-center gap-0.5 ${isLast ? '' : 'opacity-0 group-hover:opacity-100'}`}>
+          <IconButton label="Add to note" side="top" className="!h-6 !w-6" onClick={() => onInsert(answer)}>
+            <FileInput className="h-3.5 w-3.5" />
+          </IconButton>
+          <IconButton
+            label={copied ? 'Copied' : 'Copy'}
+            side="top"
+            className="!h-6 !w-6"
+            onClick={() => {
+              navigator.clipboard.writeText(answer);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }}
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+          </IconButton>
+          {isLast && (
+            <IconButton label="Regenerate" side="top" className="!h-6 !w-6" onClick={onRegenerate}>
+              <RotateCcw className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
+          {message.mode === 'direct' && (
+            <Tip label="Answered from model knowledge, not your library" side="top">
+              <span className="ml-1 flex items-center gap-1 text-2xs text-studio-muted"><Sparkles className="h-3 w-3" /> Model</span>
+            </Tip>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+function relativeTime(ts: number): string {
+  const s = (Date.now() - ts) / 1000;
+  if (s < 60) return 'now';
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  if (s < 604800) return `${Math.floor(s / 86400)}d`;
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}

@@ -17,6 +17,8 @@ pub struct PinnedSourceRecord {
     pub id: String,
     pub title: String,
     pub pinned_at: String,
+    #[serde(default)]
+    pub notebook_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +30,8 @@ pub struct ProjectNoteRecord {
     pub updated_at: String,
     #[serde(default)]
     pub folder: Option<String>,
+    #[serde(default)]
+    pub notebook_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,12 +99,26 @@ impl AppStateStore {
                  messages_json TEXT NOT NULL,
                  created_at INTEGER NOT NULL,
                  updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS settings (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
              );",
         )
         .map_err(|e| format!("Failed initializing SQLite tables and pragma settings: {}", e))?;
 
-        // Safely ensure folder column exists on project_notes if migrated from older version
+        // Additive column migrations (errors mean the column already exists)
         let _ = conn.execute("ALTER TABLE project_notes ADD COLUMN folder TEXT;", []);
+        let _ = conn.execute("ALTER TABLE project_notes ADD COLUMN notebook_id TEXT;", []);
+        let _ = conn.execute("ALTER TABLE pinned_sources ADD COLUMN notebook_id TEXT;", []);
+
+        // Notes and pins used to be global. Assign any unscoped rows to the oldest notebook
+        // (or `default_notebook` on a fresh install) so nothing disappears after upgrading.
+        let owner: String = conn
+            .query_row("SELECT id FROM notebooks ORDER BY created_at ASC LIMIT 1", [], |r| r.get(0))
+            .unwrap_or_else(|_| "default_notebook".to_string());
+        let _ = conn.execute("UPDATE project_notes SET notebook_id = ?1 WHERE notebook_id IS NULL;", params![owner]);
+        let _ = conn.execute("UPDATE pinned_sources SET notebook_id = ?1 WHERE notebook_id IS NULL;", params![owner]);
 
         let mut lock = self.conn.lock().map_err(|e| e.to_string())?;
         *lock = Some(conn);
@@ -190,18 +208,25 @@ impl AppStateStore {
         self.with_conn(|conn| {
             conn.execute("DELETE FROM notebooks WHERE id = ?1;", params![id])?;
             conn.execute("DELETE FROM chat_threads WHERE notebook_id = ?1;", params![id])?;
+            conn.execute("DELETE FROM project_notes WHERE notebook_id = ?1;", params![id])?;
+            conn.execute("DELETE FROM pinned_sources WHERE notebook_id = ?1;", params![id])?;
+            conn.execute("DELETE FROM settings WHERE key = ?1;", params![format!("evidence:{}", id)])?;
             Ok(())
         })
     }
 
-    pub fn list_pinned_sources(&self) -> Result<Vec<PinnedSourceRecord>, String> {
+    pub fn list_pinned_sources(&self, notebook_id: &str) -> Result<Vec<PinnedSourceRecord>, String> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT id, title, pinned_at FROM pinned_sources ORDER BY pinned_at ASC")?;
-            let rows = stmt.query_map([], |row| {
+            let mut stmt = conn.prepare(
+                "SELECT id, title, pinned_at, notebook_id FROM pinned_sources
+                 WHERE notebook_id = ?1 ORDER BY pinned_at ASC",
+            )?;
+            let rows = stmt.query_map(params![notebook_id], |row| {
                 Ok(PinnedSourceRecord {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     pinned_at: row.get(2)?,
+                    notebook_id: row.get(3).ok(),
                 })
             })?;
 
@@ -213,7 +238,16 @@ impl AppStateStore {
         })
     }
 
-    pub fn add_pinned_source(&self, title: &str) -> Result<PinnedSourceRecord, String> {
+    /// Pin an article to a notebook. Pinning the same title twice returns the existing pin.
+    pub fn add_pinned_source(&self, notebook_id: &str, title: &str) -> Result<PinnedSourceRecord, String> {
+        if let Some(existing) = self
+            .list_pinned_sources(notebook_id)?
+            .into_iter()
+            .find(|p| p.title.eq_ignore_ascii_case(title))
+        {
+            return Ok(existing);
+        }
+
         let now_nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -222,12 +256,13 @@ impl AppStateStore {
             id: format!("pin_{}", now_nanos),
             title: title.to_string(),
             pinned_at: format!("{}", now_nanos),
+            notebook_id: Some(notebook_id.to_string()),
         };
 
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO pinned_sources (id, title, pinned_at) VALUES (?1, ?2, ?3);",
-                params![record.id, record.title, record.pinned_at],
+                "INSERT INTO pinned_sources (id, title, pinned_at, notebook_id) VALUES (?1, ?2, ?3, ?4);",
+                params![record.id, record.title, record.pinned_at, record.notebook_id],
             )?;
             Ok(())
         })?;
@@ -242,10 +277,13 @@ impl AppStateStore {
         })
     }
 
-    pub fn list_project_notes(&self) -> Result<Vec<ProjectNoteRecord>, String> {
+    pub fn list_project_notes(&self, notebook_id: &str) -> Result<Vec<ProjectNoteRecord>, String> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT id, title, filename, content, updated_at, folder FROM project_notes ORDER BY updated_at DESC")?;
-            let rows = stmt.query_map([], |row| {
+            let mut stmt = conn.prepare(
+                "SELECT id, title, filename, content, updated_at, folder, notebook_id FROM project_notes
+                 WHERE notebook_id = ?1 ORDER BY rowid DESC",
+            )?;
+            let rows = stmt.query_map(params![notebook_id], |row| {
                 Ok(ProjectNoteRecord {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -253,6 +291,7 @@ impl AppStateStore {
                     content: row.get(3)?,
                     updated_at: row.get(4)?,
                     folder: row.get(5).ok(),
+                    notebook_id: row.get(6).ok(),
                 })
             })?;
 
@@ -267,15 +306,16 @@ impl AppStateStore {
     pub fn save_project_note(&self, note: &ProjectNoteRecord) -> Result<(), String> {
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO project_notes (id, title, filename, content, updated_at, folder)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO project_notes (id, title, filename, content, updated_at, folder, notebook_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     filename = excluded.filename,
                     content = excluded.content,
                     updated_at = excluded.updated_at,
-                    folder = excluded.folder;",
-                params![note.id, note.title, note.filename, note.content, note.updated_at, note.folder],
+                    folder = excluded.folder,
+                    notebook_id = COALESCE(excluded.notebook_id, project_notes.notebook_id);",
+                params![note.id, note.title, note.filename, note.content, note.updated_at, note.folder, note.notebook_id],
             )?;
             Ok(())
         })
@@ -284,7 +324,7 @@ impl AppStateStore {
     pub fn get_project_note(&self, id: &str) -> Result<Option<ProjectNoteRecord>, String> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, title, filename, content, updated_at, folder FROM project_notes WHERE id = ?1",
+                "SELECT id, title, filename, content, updated_at, folder, notebook_id FROM project_notes WHERE id = ?1",
             )?;
             let mut rows = stmt.query(params![id])?;
 
@@ -296,6 +336,7 @@ impl AppStateStore {
                     content: row.get(3)?,
                     updated_at: row.get(4)?,
                     folder: row.get(5).ok(),
+                    notebook_id: row.get(6).ok(),
                 }))
             } else {
                 Ok(None)
@@ -364,6 +405,28 @@ impl AppStateStore {
         })
     }
 
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+            let mut rows = stmt.query(params![key])?;
+            Ok(match rows.next()? {
+                Some(row) => Some(row.get(0)?),
+                None => None,
+            })
+        })
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                params![key, value],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn db_path(&self) -> &Path {
         &self.db_path
     }
@@ -394,13 +457,52 @@ mod tests {
         assert!(loaded.is_some());
         assert_eq!(loaded.unwrap().title, "Solid-State Chemistry");
 
-        let pin = store.add_pinned_source("Fast ion conductor").unwrap();
-        let pins = store.list_pinned_sources().unwrap();
+        let pin = store.add_pinned_source("nb_1", "Fast ion conductor").unwrap();
+        let dup = store.add_pinned_source("nb_1", "fast ion conductor").unwrap();
+        assert_eq!(pin.id, dup.id, "pinning twice must not duplicate");
+        let pins = store.list_pinned_sources("nb_1").unwrap();
         assert_eq!(pins.len(), 1);
         assert_eq!(pins[0].title, "Fast ion conductor");
+        assert!(store.list_pinned_sources("nb_other").unwrap().is_empty());
 
         store.remove_pinned_source(&pin.id).unwrap();
-        let pins_after = store.list_pinned_sources().unwrap();
+        let pins_after = store.list_pinned_sources("nb_1").unwrap();
         assert_eq!(pins_after.len(), 0);
+    }
+
+    #[test]
+    fn test_notes_are_scoped_and_cascade_on_notebook_delete() {
+        let dir = tempdir().unwrap();
+        let store = AppStateStore::new(dir.path().join("app_state.sqlite"));
+        store.init_schema().unwrap();
+
+        let note = ProjectNoteRecord {
+            id: "n1".into(),
+            title: "Draft".into(),
+            filename: "Draft.md".into(),
+            content: "hello".into(),
+            updated_at: "2026-11-27T00:00:00Z".into(),
+            folder: None,
+            notebook_id: Some("nb_a".into()),
+        };
+        store.save_project_note(&note).unwrap();
+        assert_eq!(store.list_project_notes("nb_a").unwrap().len(), 1);
+        assert!(store.list_project_notes("nb_b").unwrap().is_empty());
+
+        store.set_setting("evidence:nb_a", "{}").unwrap();
+        store.delete_notebook("nb_a").unwrap();
+        assert!(store.list_project_notes("nb_a").unwrap().is_empty());
+        assert!(store.get_setting("evidence:nb_a").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_settings_roundtrip() {
+        let dir = tempdir().unwrap();
+        let store = AppStateStore::new(dir.path().join("app_state.sqlite"));
+        store.init_schema().unwrap();
+        assert!(store.get_setting("k").unwrap().is_none());
+        store.set_setting("k", "v1").unwrap();
+        store.set_setting("k", "v2").unwrap();
+        assert_eq!(store.get_setting("k").unwrap().as_deref(), Some("v2"));
     }
 }

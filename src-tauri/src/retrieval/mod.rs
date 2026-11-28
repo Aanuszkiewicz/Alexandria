@@ -7,11 +7,17 @@ use crate::storage::lance::LanceStorage;
 use crate::storage::tantivy::{TantivyHit, TantivySearcher};
 use rerank::FlashRankReranker;
 
+/// Hybrid BM25 + vector search, fused with RRF and reranked.
+///
+/// `restrict_to_pinned`: only return passages from `pinned_articles` (NotebookLM-style source scope).
+/// Otherwise pinned articles just get a ranking boost.
 pub async fn execute_hybrid_search(
     query: &str,
     top_k: usize,
     pinned_articles: &[String],
+    restrict_to_pinned: bool,
 ) -> Result<Vec<GroundedChunkResult>, String> {
+    let restrict = restrict_to_pinned && !pinned_articles.is_empty();
     let data_dir = crate::storage::resolve_data_dir();
     let tantivy_path = data_dir.join("tantivy_index");
     let lance_path = data_dir.join("corpus.lance");
@@ -98,9 +104,17 @@ pub async fn execute_hybrid_search(
         fused.sort_by(|a, b| b.rrf_score.partial_cmp(&a.rrf_score).unwrap_or(std::cmp::Ordering::Equal));
     }
 
+    let is_pinned = |title: &str| pinned_articles.iter().any(|p| p.eq_ignore_ascii_case(title));
+
     // Convert top RRF candidates to GroundedChunkResults (up to Top 40)
-    let candidates: Vec<GroundedChunkResult> = fused
+    let in_scope: std::collections::HashSet<u64> = hit_map
+        .values()
+        .filter(|h| !restrict || is_pinned(&h.article_title))
+        .map(|h| h.chunk_id)
+        .collect();
+    let mut candidates: Vec<GroundedChunkResult> = fused
         .into_iter()
+        .filter(|c| in_scope.contains(&c.chunk_id))
         .take(40)
         .filter_map(|candidate| {
             hit_map.remove(&candidate.chunk_id).map(|hit| GroundedChunkResult {
@@ -115,6 +129,28 @@ pub async fn execute_hybrid_search(
         })
         .collect();
 
+    // Scoped search: the pinned articles' own passages may not have made the global top-30,
+    // so add them directly and let the reranker choose.
+    if restrict && tantivy_path.exists() {
+        if let Ok(searcher) = TantivySearcher::open_or_create(&tantivy_path) {
+            for title in pinned_articles {
+                for hit in searcher.get_article_chunks_by_title(title).unwrap_or_default().into_iter().take(60) {
+                    if !candidates.iter().any(|c| c.chunk_id == hit.chunk_id) {
+                        candidates.push(GroundedChunkResult {
+                            chunk_id: hit.chunk_id,
+                            article_id: hit.article_id,
+                            article_title: hit.article_title,
+                            section_path: hit.section_path,
+                            stratum: hit.stratum,
+                            text: hit.text,
+                            rrf_score: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     // 4. FlashRank Cross-Encoder reranking down to top_k (typically Top 5)
     let reranker = FlashRankReranker::default_cpu();
     let reranked = reranker.rerank(query, candidates, top_k);
@@ -128,7 +164,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_hybrid_search_execution() {
-        let results = execute_hybrid_search("battery", 3, &[]).await;
+        let results = execute_hybrid_search("battery", 3, &[], false).await;
         assert!(results.is_ok());
         let hits = results.unwrap();
         assert!(!hits.is_empty());

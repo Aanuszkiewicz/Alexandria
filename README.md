@@ -9,22 +9,14 @@
 
 ## Key Features
 
-- **Tri-Pane Workspace:**
-  - **Panel 1 (Sources & Scope):** Toggle Global Wikipedia grounding (9.45M passages across Stratum A deep articles and Stratum B lead paragraphs), pin specific Wikipedia articles (`[[Article Title]]`) to bias retrieval, and manage project documents.
-  - **Panel 2 (Notebook Canvas):** TipTap rich WYSIWYG block editor with interactive `[1]` citation chips, `[[WikiLinks]]`, inline math, and live claim verification against local indexes.
-  - **Panel 3 (Research Chat):** Conversational assistant backed by local quantized LLM inference (`llama.cpp` sidecar) that cites exact Wikipedia passages and allows instant insertion into the active note canvas.
-- **Dual-Path Hybrid Retrieval:**
-  - Lexical full-text search via **Tantivy** with BM25 scoring and exact field boosts (Title 3.0×, Section 1.5×, Text 1.0×).
-  - Dense vector ANN search via **LanceDB** with 256-dimensional Matryoshka SQ8 quantized embeddings.
-  - Merged via **Reciprocal Rank Fusion (RRF)** ($k_{\text{rrf}} = 60$) and reranked using a lightweight **FlashRank** cross-encoder down to the Top 5 grounded passages.
-- **Hardware-Adaptive Inference:**
-  - Auto-probes host hardware (macOS `sysctl`, Windows DXGI, Linux `/proc/meminfo`).
-  - Dynamically configures the optimal tier:
-    - **Tier 1 (Lean, < 12 GB RAM):** 3B LLM (Q4_K_M) + 4k context window.
-    - **Tier 2 (Standard, 12–24 GB RAM):** 7B LLM (Q4_K_M) + 8k context window (e.g. Apple Silicon M-series 16GB baseline).
-    - **Tier 3 (Max Reasoning, > 24 GB RAM):** 14B LLM (Q4_K_M) + 16k context window.
-- **Local SQLite State:**
-  - Embedded `data/app_state.sqlite` with debounced auto-save for user notebooks, pinned sources, and custom notes.
+- **Notebooks, like NotebookLM, but offline.** Each notebook has its own sources, notes and chats.
+  - **Sources:** pin articles from your local library (title autocomplete). Choose whether answers search the whole library or **only your pinned sources**.
+  - **Notes:** TipTap editor with Markdown storage, folders, inline rename, and `.md`/`.txt` import by drag-and-drop. Select text to **Cite** (inserts a `[n]` chip linked to the exact passage) or **Verify** (shows the closest passages).
+  - **Chat:** streamed answers with `[n]` citations (hover to read the passage), a collapsible reasoning view for thinking models, **Stop** / **Regenerate**, and *Add to note*. Drag notes or sources into the chat to use them as context.
+- **Light and dark mode**, with a tooltip-first, low-text interface.
+- **Hybrid retrieval:** Tantivy BM25 + LanceDB vectors, fused with Reciprocal Rank Fusion and reranked with FlashRank.
+- **Local models (llama.cpp):** pick from a current catalog. Qwen3.5 9B is the default on 16 GB Macs; Qwen3.5 4B and Qwen3.8 27B cover smaller and larger machines, alongside Gemma 4, DeepSeek R1 0528 (Qwen3 8B), Granite 4.1 and gpt-oss 20B. The picker shows which models fit your RAM; switching reloads the engine. Details: `knowledge_base/hardware/model-catalog.md`.
+- **Local SQLite state** (`data/app_state.sqlite`) with debounced auto-save.
 
 ---
 
@@ -138,8 +130,11 @@ npm run tauri dev
 # Ingest sample corpus into LanceDB and Tantivy
 cargo run --manifest-path src-tauri/Cargo.toml --example ingest_corpus
 
-# Run Rust unit and integration test suite (12 tests)
+# Run Rust unit tests
 cargo test --manifest-path src-tauri/Cargo.toml
+
+# Run the live-model tests (needs an installed model + data/bin/llama-server)
+cargo test --manifest-path src-tauri/Cargo.toml -- --ignored
 
 # Run empirical verification benchmarks
 python3 tools/benchmark/verify_q2_directml.py

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22232A"/><stop offset="1" stop-color="#0B0C0F"/></linearGradient>
+    <linearGradient id="amber" gradientUnits="userSpaceOnUse" x1="0" y1="424" x2="0" y2="674"><stop offset="0" stop-color="#FCD34D"/><stop offset="1" stop-color="#D97706"/></linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="512" cy="550" r="210"><stop offset="0" stop-color="#F59E0B" stop-opacity="0.28"/><stop offset="1" stop-color="#F59E0B" stop-opacity="0"/></radialGradient>
+    <linearGradient id="stone" gradientUnits="userSpaceOnUse" x1="0" y1="268" x2="0" y2="756"><stop offset="0" stop-color="#F4F2EC"/><stop offset="1" stop-color="#D8D5CC"/></linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#fff" stroke-opacity="0.09" stroke-width="3"/>
+  <circle cx="512" cy="550" r="210" fill="url(#glow)"/>
+  <path d="M512 268 L 752 388 H 272 Z" fill="url(#stone)" stroke="url(#stone)" stroke-width="10" stroke-linejoin="round"/>
+  <rect x="318" y="424" width="58" height="250" rx="16" fill="url(#stone)"/>
+  <rect x="483" y="424" width="58" height="250" rx="16" fill="url(#amber)"/>
+  <rect x="648" y="424" width="58" height="250" rx="16" fill="url(#stone)"/>
+  <rect x="272" y="704" width="480" height="52" rx="18" fill="url(#stone)"/>
+</svg>

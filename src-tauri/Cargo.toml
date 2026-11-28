@@ -5,6 +5,10 @@ description = "Alexandria — Own your intelligence"
 authors = ["Alex"]
 edition = "2021"
 
+[[bin]]
+name = "Alexandria"
+path = "src/main.rs"
+
 [lib]
 name = "alexandria_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

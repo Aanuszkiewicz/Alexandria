@@ -3,23 +3,29 @@ pub mod storage;
 pub mod retrieval;
 pub mod sidecar;
 pub mod generation;
+pub mod models;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
+use generation::{EventSink, StreamEvent};
 use storage::state::{AppStateStore, NotebookRecord, PinnedSourceRecord, ProjectNoteRecord, ChatThreadRecord};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FullArticleSection {
     pub section_path: String,
     pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FullArticleRecord {
     pub title: String,
     pub sections: Vec<FullArticleSection>,
     pub full_text: String,
+    /// False when the title isn't in the local index.
+    pub found: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -27,6 +33,8 @@ pub struct SearchRequest {
     pub query: String,
     pub top_k: usize,
     pub pinned_articles: Vec<String>,
+    #[serde(default)]
+    pub restrict_to_pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,45 +48,17 @@ pub struct GroundedChunkResult {
     pub rrf_score: f32,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SynthesisRequest {
-    pub query: String,
-    pub passages: Vec<GroundedChunkResult>,
-    pub port: Option<u16>,
-    pub referenced_note: Option<generation::ReferencedNotePayload>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelBenchmarks {
-    pub mmlu: f32,
-    pub gsm8k: f32,
-    pub math: f32,
-    pub humaneval: f32,
-    pub gpqa: f32,
-    pub tokens_per_sec: f32,
-    pub strengths: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelTierOption {
-    pub id: String,
-    pub tier: String,
-    pub tier_name: String,
-    pub name: String,
-    pub architecture: String,
-    pub filename: String,
-    pub download_url: String,
-    pub size_gb: f32,
-    pub quantization: String,
-    pub context_window: u32,
-    pub gpu_layers: u32,
-    pub description: String,
-    pub recommended_ram: String,
+/// Catalog entry plus live install/download state, as shown in the model picker.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelOption {
+    #[serde(flatten)]
+    pub def: models::ModelDefinition,
     pub is_downloaded: bool,
     pub is_active: bool,
-    pub download_progress_pct: Option<f32>,
+    pub is_recommended: bool,
     pub is_downloading: bool,
-    pub benchmarks: Option<ModelBenchmarks>,
+    pub download_progress_pct: Option<f32>,
+    pub download_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,7 +82,10 @@ pub struct RunnerInfo {
     pub active_model: Option<String>,
 }
 
-static ACTIVE_MODEL_ID: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+#[derive(Debug, Clone, Serialize)]
+pub struct CorpusStats {
+    pub passages: u64,
+}
 
 static ACTIVE_DOWNLOADS: OnceLock<std::sync::Arc<tokio::sync::RwLock<HashMap<String, DownloadStatus>>>> = OnceLock::new();
 static CANCEL_CHANNELS: OnceLock<std::sync::Arc<tokio::sync::RwLock<HashMap<String, tokio::sync::watch::Sender<bool>>>>> = OnceLock::new();
@@ -115,355 +98,9 @@ fn get_cancel_channels() -> &'static std::sync::Arc<tokio::sync::RwLock<HashMap<
     CANCEL_CHANNELS.get_or_init(|| std::sync::Arc::new(tokio::sync::RwLock::new(HashMap::new())))
 }
 
-pub fn get_all_model_definitions() -> Vec<ModelTierOption> {
-    vec![
-        // ================= TIER 1: LEAN (< 12 GB RAM) =================
-        ModelTierOption {
-            id: "deepseek-r1-1.5b".to_string(),
-            tier: "Tier1_Lean".to_string(),
-            tier_name: "Tier 1: Lean (<12GB)".to_string(),
-            name: "DeepSeek-R1-Distill-Qwen-1.5B".to_string(),
-            architecture: "DeepSeek R1".to_string(),
-            filename: "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf".to_string(),
-            size_gb: 1.12,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 28,
-            description: "DeepSeek R1 chain-of-thought reasoning in an ultra-compact footprint. Exceptional speed and efficiency.".to_string(),
-            recommended_ram: "< 8 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 65.4,
-                gsm8k: 84.1,
-                math: 68.3,
-                humaneval: 62.8,
-                gpqa: 32.8,
-                tokens_per_sec: 62.0,
-                strengths: "Punches far above its weight in mathematical reasoning and chain-of-thought logic within a 1.5B parameter budget.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "qwen-2.5-3b".to_string(),
-            tier: "Tier1_Lean".to_string(),
-            tier_name: "Tier 1: Lean (<12GB)".to_string(),
-            name: "Qwen2.5-3B-Instruct".to_string(),
-            architecture: "Qwen 2.5".to_string(),
-            filename: "Qwen2.5-3B-Instruct-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf".to_string(),
-            size_gb: 2.05,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 36,
-            description: "High-speed multilingual synthesis, concise summarizing, and minimal RAM footprint.".to_string(),
-            recommended_ram: "< 10 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 68.4,
-                gsm8k: 79.2,
-                math: 54.1,
-                humaneval: 65.2,
-                gpqa: 35.2,
-                tokens_per_sec: 55.0,
-                strengths: "Fast instruction obedience, strong multilingual synthesis, and concise summary generation.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "llama-3.2-3b".to_string(),
-            tier: "Tier1_Lean".to_string(),
-            tier_name: "Tier 1: Lean (<12GB)".to_string(),
-            name: "Llama-3.2-3B-Instruct".to_string(),
-            architecture: "Llama 3.2".to_string(),
-            filename: "Llama-3.2-3B-Instruct-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf".to_string(),
-            size_gb: 2.02,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 28,
-            description: "Meta's lightweight edge model. Agile dialogue, quick question-answering, and low latency.".to_string(),
-            recommended_ram: "< 10 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 63.4,
-                gsm8k: 77.0,
-                math: 48.0,
-                humaneval: 61.0,
-                gpqa: 32.5,
-                tokens_per_sec: 56.0,
-                strengths: "Meta edge model with low latency, natural conversational cadence, and rapid question answering.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "smollm2-1.7b".to_string(),
-            tier: "Tier1_Lean".to_string(),
-            tier_name: "Tier 1: Lean (<12GB)".to_string(),
-            name: "SmolLM2-1.7B-Instruct".to_string(),
-            architecture: "SmolLM2".to_string(),
-            filename: "SmolLM2-1.7B-Instruct-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/main/SmolLM2-1.7B-Instruct-Q4_K_M.gguf".to_string(),
-            size_gb: 1.06,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 4096,
-            gpu_layers: 24,
-            description: "Compact open-weights model designed for resource-constrained laptops with sub-second generation.".to_string(),
-            recommended_ram: "< 6 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 57.2,
-                gsm8k: 63.5,
-                math: 38.0,
-                humaneval: 52.4,
-                gpqa: 27.0,
-                tokens_per_sec: 72.0,
-                strengths: "Ultra-compact sub-second generation designed for energy-efficient or power-saving battery workloads.".to_string(),
-            }),
-        },
-
-        // ================= TIER 2: STANDARD (12–24 GB RAM) =================
-        ModelTierOption {
-            id: "deepseek-r1-7b".to_string(),
-            tier: "Tier2_Standard".to_string(),
-            tier_name: "Tier 2: Standard (12-24GB)".to_string(),
-            name: "DeepSeek-R1-Distill-Qwen-7B".to_string(),
-            architecture: "DeepSeek R1".to_string(),
-            filename: "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf".to_string(),
-            size_gb: 4.68,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 33,
-            description: "Elite chain-of-thought mathematical and academic synthesis. Highly recommended for scientific analysis.".to_string(),
-            recommended_ram: "12 – 18 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 77.4,
-                gsm8k: 92.8,
-                math: 82.3,
-                humaneval: 78.0,
-                gpqa: 49.1,
-                tokens_per_sec: 38.0,
-                strengths: "Elite chain-of-thought mathematical and academic synthesis. Rivals 70B non-reasoning models in STEM tasks.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "qwen-2.5-7b".to_string(),
-            tier: "Tier2_Standard".to_string(),
-            tier_name: "Tier 2: Standard (Baseline)".to_string(),
-            name: "Qwen2.5-7B-Instruct".to_string(),
-            architecture: "Qwen 2.5".to_string(),
-            filename: "Qwen2.5-7B-Instruct-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf".to_string(),
-            size_gb: 4.68,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 33,
-            description: "Default baseline: perfect harmony of structured citation attribution, factual fidelity, and speed.".to_string(),
-            recommended_ram: "12 – 18 GB".to_string(),
-            is_downloaded: false,
-            is_active: true,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 76.2,
-                gsm8k: 85.5,
-                math: 72.8,
-                humaneval: 81.7,
-                gpqa: 44.5,
-                tokens_per_sec: 38.0,
-                strengths: "Alexandria default: exceptional citation attribution, low hallucination, and high code quality.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "llama-3.1-8b".to_string(),
-            tier: "Tier2_Standard".to_string(),
-            tier_name: "Tier 2: Standard (12-24GB)".to_string(),
-            name: "Llama-3.1-8B-Instruct".to_string(),
-            architecture: "Llama 3.1".to_string(),
-            filename: "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf".to_string(),
-            size_gb: 4.92,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 33,
-            description: "Meta's most versatile model with rich historical knowledge, broad generalization, and natural prose.".to_string(),
-            recommended_ram: "12 – 18 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 73.0,
-                gsm8k: 84.5,
-                math: 51.9,
-                humaneval: 72.6,
-                gpqa: 40.8,
-                tokens_per_sec: 35.0,
-                strengths: "Meta's flagship mid-weight model: broad historical knowledge, rich prose, and balanced general competence.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "mistral-7b".to_string(),
-            tier: "Tier2_Standard".to_string(),
-            tier_name: "Tier 2: Standard (12-24GB)".to_string(),
-            name: "Mistral-7B-Instruct-v0.3".to_string(),
-            architecture: "Mistral".to_string(),
-            filename: "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf".to_string(),
-            size_gb: 4.37,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 33,
-            description: "High-precision European open model renowned for concise writing and strict factual discipline.".to_string(),
-            recommended_ram: "12 – 18 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 70.5,
-                gsm8k: 78.4,
-                math: 46.2,
-                humaneval: 68.3,
-                gpqa: 39.0,
-                tokens_per_sec: 40.0,
-                strengths: "Concise, precise reasoning with strict European multilingual discipline and fast inference speed.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "gemma-2-9b".to_string(),
-            tier: "Tier2_Standard".to_string(),
-            tier_name: "Tier 2: Standard (12-24GB)".to_string(),
-            name: "Gemma-2-9B-It".to_string(),
-            architecture: "Gemma 2".to_string(),
-            filename: "gemma-2-9b-it-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/bartowski/gemma-2-9b-it-GGUF/resolve/main/gemma-2-9b-it-Q4_K_M.gguf".to_string(),
-            size_gb: 5.54,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 42,
-            description: "Google DeepMind's flagship architecture with sliding-window attention and dense knowledge encoding.".to_string(),
-            recommended_ram: "16 – 24 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 75.3,
-                gsm8k: 83.1,
-                math: 56.4,
-                humaneval: 71.3,
-                gpqa: 42.0,
-                tokens_per_sec: 30.0,
-                strengths: "Google DeepMind architecture with sliding-window attention, delivering rich factual recall on scientific literature.".to_string(),
-            }),
-        },
-
-        // ================= TIER 3: MAX REASONING (> 24 GB RAM) =================
-        ModelTierOption {
-            id: "deepseek-r1-14b".to_string(),
-            tier: "Tier3_MaxReasoning".to_string(),
-            tier_name: "Tier 3: Max Reasoning (>24GB)".to_string(),
-            name: "DeepSeek-R1-Distill-Qwen-14B".to_string(),
-            architecture: "DeepSeek R1".to_string(),
-            filename: "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf".to_string(),
-            size_gb: 8.99,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 16384,
-            gpu_layers: 49,
-            description: "Frontier mathematical and multi-step reasoning. Master of deep comparative synthesis across long documents.".to_string(),
-            recommended_ram: "> 24 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 80.8,
-                gsm8k: 94.6,
-                math: 89.2,
-                humaneval: 83.5,
-                gpqa: 56.2,
-                tokens_per_sec: 21.0,
-                strengths: "Frontier mathematical and algorithmic reasoning; exceptional multi-document synthesis and proof verification.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "qwen-2.5-14b".to_string(),
-            tier: "Tier3_MaxReasoning".to_string(),
-            tier_name: "Tier 3: Max Reasoning (>24GB)".to_string(),
-            name: "Qwen2.5-14B-Instruct".to_string(),
-            architecture: "Qwen 2.5".to_string(),
-            filename: "Qwen2.5-14B-Instruct-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/qwen2.5-14b-instruct-q4_k_m.gguf".to_string(),
-            size_gb: 8.99,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 16384,
-            gpu_layers: 49,
-            description: "High-parameter generalist with nuanced argumentation and extensive context retention.".to_string(),
-            recommended_ram: "> 24 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 81.2,
-                gsm8k: 89.7,
-                math: 80.2,
-                humaneval: 84.8,
-                gpqa: 53.8,
-                tokens_per_sec: 22.0,
-                strengths: "Heavyweight reasoning model with 16k context retention, top-tier coding ability, and master-level technical depth.".to_string(),
-            }),
-        },
-        ModelTierOption {
-            id: "deepseek-r1-8b".to_string(),
-            tier: "Tier3_MaxReasoning".to_string(),
-            tier_name: "Tier 3: Max Reasoning (>24GB)".to_string(),
-            name: "DeepSeek-R1-Distill-Llama-8B".to_string(),
-            architecture: "DeepSeek R1".to_string(),
-            filename: "DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf".to_string(),
-            download_url: "https://huggingface.co/unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF/resolve/main/DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf".to_string(),
-            size_gb: 4.92,
-            quantization: "Q4_K_M".to_string(),
-            context_window: 8192,
-            gpu_layers: 33,
-            description: "DeepSeek R1 reasoning capabilities combined with the expressive Llama 3.1 architecture.".to_string(),
-            recommended_ram: "16 – 24 GB".to_string(),
-            is_downloaded: false,
-            is_active: false,
-            download_progress_pct: None,
-            is_downloading: false,
-            benchmarks: Some(ModelBenchmarks {
-                mmlu: 74.8,
-                gsm8k: 89.1,
-                math: 76.5,
-                humaneval: 75.6,
-                gpqa: 46.7,
-                tokens_per_sec: 34.0,
-                strengths: "DeepSeek R1 reasoning distill on Meta's Llama 3.1 architecture; balances fluency with deep logical derivation.".to_string(),
-            }),
-        },
-    ]
-}
-
 static STATE_STORE: OnceLock<AppStateStore> = OnceLock::new();
 
-fn get_state_store() -> &'static AppStateStore {
+pub(crate) fn get_state_store() -> &'static AppStateStore {
     STATE_STORE.get_or_init(|| {
         let db_path = storage::resolve_data_dir().join("app_state.sqlite");
         let store = AppStateStore::new(db_path);
@@ -474,6 +111,18 @@ fn get_state_store() -> &'static AppStateStore {
     })
 }
 
+fn open_tantivy() -> Option<storage::tantivy::TantivySearcher> {
+    let path = storage::resolve_data_dir().join("tantivy_index");
+    if !path.exists() {
+        return None;
+    }
+    storage::tantivy::TantivySearcher::open_or_create(&path).ok()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hardware, search, corpus
+// ---------------------------------------------------------------------------------------------
+
 #[tauri::command]
 fn get_hardware_profile() -> Result<profiler::HardwareProfile, String> {
     profiler::probe_system_profile()
@@ -481,208 +130,246 @@ fn get_hardware_profile() -> Result<profiler::HardwareProfile, String> {
 
 #[tauri::command]
 async fn search_corpus(request: SearchRequest) -> Result<Vec<GroundedChunkResult>, String> {
-    // Dual path retrieval + RRF fusion + FlashRank cross-encoder reranking
-    retrieval::execute_hybrid_search(&request.query, request.top_k, &request.pinned_articles).await
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DirectChatRequest {
-    pub query: String,
-    pub history: Option<Vec<generation::ChatTurnMessage>>,
-    pub port: Option<u16>,
-    pub referenced_note: Option<generation::ReferencedNotePayload>,
+    retrieval::execute_hybrid_search(&request.query, request.top_k, &request.pinned_articles, request.restrict_to_pinned).await
 }
 
 #[tauri::command]
-async fn direct_chat(request: DirectChatRequest) -> Result<String, String> {
-    let port = match sidecar::ensure_llama_server_running().await {
-        Ok(p) => Some(p),
-        Err(e) => {
-            log::warn!("[Sidecar] ensure_llama_server_running in direct_chat: {}", e);
-            request.port
-        }
-    };
-    let client = generation::LlamaClient::discover_or_new(port).await;
-    let history = request.history.unwrap_or_default();
-    client.direct_chat(&request.query, &history, request.referenced_note.as_ref()).await
+fn search_titles(query: String, limit: Option<usize>) -> Result<Vec<String>, String> {
+    match open_tantivy() {
+        Some(s) => s.search_titles(&query, limit.unwrap_or(8).min(200)),
+        None => Ok(Vec::new()),
+    }
 }
 
 #[tauri::command]
-async fn synthesize_answer(request: SynthesisRequest) -> Result<String, String> {
-    let port = match sidecar::ensure_llama_server_running().await {
-        Ok(p) => Some(p),
-        Err(e) => {
-            log::warn!("[Sidecar] ensure_llama_server_running in synthesize_answer: {}", e);
-            request.port
-        }
-    };
-    let client = generation::LlamaClient::discover_or_new(port).await;
-    client.synthesize_grounded(&request.query, &request.passages, request.referenced_note.as_ref()).await
-}
-
-#[tauri::command]
-fn save_notebook_state(record: NotebookRecord) -> Result<(), String> {
-    let store = get_state_store();
-    store.save_notebook(&record)
-}
-
-#[tauri::command]
-fn load_notebook_state(id: String) -> Result<Option<NotebookRecord>, String> {
-    let store = get_state_store();
-    store.get_notebook(&id)
-}
-
-#[tauri::command]
-fn list_notebooks() -> Result<Vec<NotebookRecord>, String> {
-    let store = get_state_store();
-    store.list_notebooks()
-}
-
-#[tauri::command]
-fn delete_notebook(id: String) -> Result<(), String> {
-    let store = get_state_store();
-    store.delete_notebook(&id)
-}
-
-#[tauri::command]
-fn list_chat_threads(notebook_id: String) -> Result<Vec<ChatThreadRecord>, String> {
-    let store = get_state_store();
-    store.list_chat_threads(&notebook_id)
-}
-
-#[tauri::command]
-fn save_chat_thread(thread: ChatThreadRecord) -> Result<(), String> {
-    let store = get_state_store();
-    store.save_chat_thread(&thread)
-}
-
-#[tauri::command]
-fn delete_chat_thread(id: String) -> Result<(), String> {
-    let store = get_state_store();
-    store.delete_chat_thread(&id)
+fn get_corpus_stats() -> CorpusStats {
+    CorpusStats { passages: open_tantivy().map(|s| s.num_docs()).unwrap_or(0) }
 }
 
 #[tauri::command]
 fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
-    let data_dir = storage::resolve_data_dir();
-    let tantivy_path = data_dir.join("tantivy_index");
+    let hits = open_tantivy()
+        .and_then(|s| s.get_article_chunks_by_title(&title).ok())
+        .unwrap_or_default();
 
-    if tantivy_path.exists() {
-        if let Ok(searcher) = storage::tantivy::TantivySearcher::open_or_create(&tantivy_path) {
-            if let Ok(hits) = searcher.get_article_chunks_by_title(&title) {
-                if !hits.is_empty() {
-                    let mut sections = Vec::new();
-                    let mut full_text_parts = Vec::new();
+    let sections: Vec<FullArticleSection> = hits
+        .iter()
+        .map(|h| FullArticleSection { section_path: h.section_path.clone(), text: h.text.clone() })
+        .collect();
+    let full_text = sections
+        .iter()
+        .map(|s| format!("## {}\n\n{}", if s.section_path.is_empty() { "Introduction" } else { &s.section_path }, s.text))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let title = hits.first().map(|h| h.article_title.clone()).unwrap_or(title);
 
-                    for h in hits {
-                        sections.push(FullArticleSection {
-                            section_path: h.section_path.clone(),
-                            text: h.text.clone(),
-                        });
-                        full_text_parts.push(format!("## {}\n\n{}", h.section_path, h.text));
-                    }
+    Ok(FullArticleRecord { found: !sections.is_empty(), title, sections, full_text })
+}
 
-                    return Ok(FullArticleRecord {
-                        title: title.clone(),
-                        sections,
-                        full_text: full_text_parts.join("\n\n"),
-                    });
-                }
-            }
+// ---------------------------------------------------------------------------------------------
+// Generation
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ChatRequest {
+    pub query: String,
+    #[serde(default)]
+    pub history: Vec<generation::ChatTurnMessage>,
+    /// `None` → model-only answer. `Some(vec![])` → grounded mode found nothing.
+    pub passages: Option<Vec<GroundedChunkResult>>,
+    pub referenced_note: Option<generation::ReferencedNotePayload>,
+    #[serde(default)]
+    pub think: bool,
+}
+
+/// Stream an answer. Errors are reported in-band as `{"t":"error"}` events so the UI can show
+/// them inside the message instead of failing the whole call.
+#[tauri::command]
+async fn stream_chat(request: ChatRequest, on_event: tauri::ipc::Channel<String>) -> Result<(), String> {
+    let gen_id = generation::begin_generation();
+
+    let engine = match sidecar::ensure_engine().await {
+        Ok(h) => h,
+        Err(e) => {
+            on_event.emit(StreamEvent::Error(e));
+            return Ok(());
         }
+    };
+
+    let grounded = request.passages.as_ref().map(|p| !p.is_empty()).unwrap_or(false);
+    let sources: Option<Vec<generation::prompt::PromptSource>> = request.passages.as_ref().map(|ps| {
+        ps.iter()
+            .enumerate()
+            .map(|(i, p)| generation::prompt::PromptSource {
+                index: i + 1,
+                title: &p.article_title,
+                section: &p.section_path,
+                text: &p.text,
+            })
+            .collect()
+    });
+    let attachment = request
+        .referenced_note
+        .as_ref()
+        .map(|n| generation::prompt::Attachment { title: &n.title, content: &n.content });
+
+    // Leave room for sources, history and the answer: ~35% of the context for attachments.
+    let budget = (engine.context_window() as usize * 4 * 35 / 100).clamp(4_000, 60_000);
+    let messages = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), &request.history, budget);
+
+    let (reasoning, family) = engine
+        .model
+        .as_ref()
+        .map(|m| (m.reasoning, m.family.clone()))
+        .unwrap_or((models::ReasoningMode::None, String::new()));
+    let opts = generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family);
+
+    if let Err(e) = engine.client().stream_chat(&messages, &opts, gen_id, &on_event).await {
+        on_event.emit(StreamEvent::Error(e));
     }
-
-    // Fallback if local full article chunks not yet found
-    Ok(FullArticleRecord {
-        title: title.clone(),
-        sections: vec![
-            FullArticleSection {
-                section_path: "Article Overview".to_string(),
-                text: format!("Local reference entry for [[{}]]. Indexed in Alexandria knowledge repository.", title),
-            },
-            FullArticleSection {
-                section_path: "Dual-Path Retrieval Scope".to_string(),
-                text: "This document is actively prioritized in dual-path hybrid retrieval with +0.05 Reciprocal Rank Fusion bias boost. All verified statements can be cited directly into research notes.".to_string(),
-            }
-        ],
-        full_text: format!("# {}\n\nIndexed in Alexandria knowledge repository.\n\n## Article Overview\n\nLocal reference entry for [[{}]].\n\n## Dual-Path Retrieval Scope\n\nThis document is actively prioritized in dual-path hybrid retrieval with +0.05 Reciprocal Rank Fusion bias boost.", title, title),
-    })
+    Ok(())
 }
 
 #[tauri::command]
-fn get_pinned_sources() -> Result<Vec<PinnedSourceRecord>, String> {
-    let store = get_state_store();
-    store.list_pinned_sources()
+fn cancel_generation() {
+    generation::cancel_generation();
 }
 
 #[tauri::command]
-fn add_pinned_source(title: String) -> Result<PinnedSourceRecord, String> {
-    let store = get_state_store();
-    store.add_pinned_source(&title)
+fn get_engine_status() -> sidecar::EngineStatus {
+    sidecar::engine_status()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Notebooks, notes, pins, chats, settings
+// ---------------------------------------------------------------------------------------------
+
+#[tauri::command]
+fn save_notebook_state(record: NotebookRecord) -> Result<(), String> {
+    get_state_store().save_notebook(&record)
+}
+
+#[tauri::command]
+fn load_notebook_state(id: String) -> Result<Option<NotebookRecord>, String> {
+    get_state_store().get_notebook(&id)
+}
+
+#[tauri::command]
+fn list_notebooks() -> Result<Vec<NotebookRecord>, String> {
+    get_state_store().list_notebooks()
+}
+
+#[tauri::command]
+fn delete_notebook(id: String) -> Result<(), String> {
+    get_state_store().delete_notebook(&id)
+}
+
+#[tauri::command]
+fn list_chat_threads(notebook_id: String) -> Result<Vec<ChatThreadRecord>, String> {
+    get_state_store().list_chat_threads(&notebook_id)
+}
+
+#[tauri::command]
+fn save_chat_thread(thread: ChatThreadRecord) -> Result<(), String> {
+    get_state_store().save_chat_thread(&thread)
+}
+
+#[tauri::command]
+fn delete_chat_thread(id: String) -> Result<(), String> {
+    get_state_store().delete_chat_thread(&id)
+}
+
+#[tauri::command]
+fn get_pinned_sources(notebook_id: String) -> Result<Vec<PinnedSourceRecord>, String> {
+    get_state_store().list_pinned_sources(&notebook_id)
+}
+
+#[tauri::command]
+fn add_pinned_source(notebook_id: String, title: String) -> Result<PinnedSourceRecord, String> {
+    get_state_store().add_pinned_source(&notebook_id, &title)
 }
 
 #[tauri::command]
 fn remove_pinned_source(id: String) -> Result<(), String> {
-    let store = get_state_store();
-    store.remove_pinned_source(&id)
+    get_state_store().remove_pinned_source(&id)
 }
 
 #[tauri::command]
-fn list_project_notes() -> Result<Vec<ProjectNoteRecord>, String> {
-    let store = get_state_store();
-    store.list_project_notes()
+fn list_project_notes(notebook_id: String) -> Result<Vec<ProjectNoteRecord>, String> {
+    get_state_store().list_project_notes(&notebook_id)
 }
 
 #[tauri::command]
 fn save_project_note(note: ProjectNoteRecord) -> Result<(), String> {
-    let store = get_state_store();
-    store.save_project_note(&note)
+    get_state_store().save_project_note(&note)
 }
 
 #[tauri::command]
 fn get_project_note(id: String) -> Result<Option<ProjectNoteRecord>, String> {
-    let store = get_state_store();
-    store.get_project_note(&id)
+    get_state_store().get_project_note(&id)
 }
 
 #[tauri::command]
-async fn list_available_models() -> Result<Vec<ModelTierOption>, String> {
-    let data_dir = storage::resolve_data_dir();
-    let models_dir = data_dir.join("models");
+fn delete_project_note(id: String) -> Result<(), String> {
+    get_state_store().delete_project_note(&id)
+}
 
-    let is_downloaded = |filename: &str| -> bool {
-        models_dir.join(filename).exists()
-    };
+#[tauri::command]
+fn get_setting(key: String) -> Result<Option<String>, String> {
+    get_state_store().get_setting(&key)
+}
 
-    let active_id = ACTIVE_MODEL_ID.read().ok().and_then(|g| g.clone()).unwrap_or_else(|| "qwen-2.5-7b".to_string());
-    let mut catalog = get_all_model_definitions();
+#[tauri::command]
+fn set_setting(key: String, value: String) -> Result<(), String> {
+    get_state_store().set_setting(&key, &value)
+}
 
+// ---------------------------------------------------------------------------------------------
+// Models
+// ---------------------------------------------------------------------------------------------
+
+#[tauri::command]
+async fn list_available_models() -> Result<Vec<ModelOption>, String> {
+    let active_id = models::resolve_active_model().map(|m| m.id);
+    let total_ram = profiler::probe_system_profile().map(|p| p.total_ram_gb).unwrap_or(16.0);
+    let recommended = models::recommended_for_ram(total_ram);
     let downloads = get_active_downloads().read().await;
 
-    for model in &mut catalog {
-        model.is_downloaded = is_downloaded(&model.filename);
-        model.is_active = active_id == model.id;
-
-        if let Some(dl) = downloads.get(&model.id) {
-            model.is_downloading = dl.is_downloading;
-            model.download_progress_pct = Some(dl.progress_pct);
-            if dl.is_complete {
-                model.is_downloaded = true;
+    Ok(models::catalog()
+        .into_iter()
+        .filter_map(|def| {
+            let dl = downloads.get(&def.id);
+            let is_downloaded = models::is_installed(&def) || dl.map(|d| d.is_complete).unwrap_or(false);
+            if def.legacy && !is_downloaded {
+                return None;
             }
-        }
-    }
+            Some(ModelOption {
+                is_active: active_id.as_deref() == Some(def.id.as_str()),
+                is_recommended: def.id == recommended,
+                is_downloading: dl.map(|d| d.is_downloading).unwrap_or(false),
+                download_progress_pct: dl.map(|d| d.progress_pct),
+                download_error: dl.and_then(|d| d.error.clone()),
+                is_downloaded,
+                def,
+            })
+        })
+        .collect())
+}
 
-    Ok(catalog)
+async fn fail_download(downloads: &tokio::sync::RwLock<HashMap<String, DownloadStatus>>, id: &str, err: String, part: &std::path::Path) {
+    let _ = tokio::fs::remove_file(part).await;
+    let mut guard = downloads.write().await;
+    if let Some(st) = guard.get_mut(id) {
+        st.is_downloading = false;
+        st.error = Some(err);
+    }
 }
 
 #[tauri::command]
 async fn download_model(model_id: String) -> Result<(), String> {
-    let models = get_all_model_definitions();
-    let model = models.into_iter().find(|m| m.id == model_id)
-        .ok_or_else(|| format!("Unknown model id: {}", model_id))?;
+    let model = models::find(&model_id).ok_or_else(|| format!("Unknown model id: {}", model_id))?;
 
-    let data_dir = storage::resolve_data_dir();
-    let models_dir = data_dir.join("models");
+    let models_dir = models::models_dir();
     let _ = std::fs::create_dir_all(&models_dir);
     let target_path = models_dir.join(&model.filename);
     let part_path = models_dir.join(format!("{}.part", model.filename));
@@ -692,17 +379,16 @@ async fn download_model(model_id: String) -> Result<(), String> {
     }
 
     let downloads = get_active_downloads();
+    let default_bytes = (model.size_gb * 1_000_000_000.0) as u64;
     {
         let mut guard = downloads.write().await;
-        if let Some(st) = guard.get(&model_id) {
-            if st.is_downloading {
-                return Ok(());
-            }
+        if guard.get(&model_id).map(|st| st.is_downloading).unwrap_or(false) {
+            return Ok(());
         }
         guard.insert(model_id.clone(), DownloadStatus {
             model_id: model_id.clone(),
             bytes_downloaded: 0,
-            total_bytes: (model.size_gb * 1024.0 * 1024.0 * 1024.0) as u64,
+            total_bytes: default_bytes,
             progress_pct: 0.0,
             speed_mb_s: 0.0,
             is_downloading: true,
@@ -712,58 +398,31 @@ async fn download_model(model_id: String) -> Result<(), String> {
     }
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    {
-        let mut cancels = get_cancel_channels().write().await;
-        cancels.insert(model_id.clone(), cancel_tx);
-    }
+    get_cancel_channels().write().await.insert(model_id.clone(), cancel_tx);
 
     let mid = model_id.clone();
     let url = model.download_url.clone();
     let downloads_clone = downloads.clone();
-    let default_bytes = (model.size_gb * 1024.0 * 1024.0 * 1024.0) as u64;
 
     tokio::spawn(async move {
         use futures::StreamExt;
         use tokio::io::AsyncWriteExt;
 
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(7200))
+            .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .unwrap_or_default();
 
         let res = match client.get(&url).send().await {
             Ok(r) if r.status().is_success() => r,
-            Ok(r) => {
-                let err_msg = format!("HTTP error: {}", r.status());
-                let mut guard = downloads_clone.write().await;
-                if let Some(st) = guard.get_mut(&mid) {
-                    st.is_downloading = false;
-                    st.error = Some(err_msg);
-                }
-                return;
-            }
-            Err(e) => {
-                let mut guard = downloads_clone.write().await;
-                if let Some(st) = guard.get_mut(&mid) {
-                    st.is_downloading = false;
-                    st.error = Some(e.to_string());
-                }
-                return;
-            }
+            Ok(r) => return fail_download(&downloads_clone, &mid, format!("Download failed (HTTP {})", r.status()), &part_path).await,
+            Err(e) => return fail_download(&downloads_clone, &mid, format!("Download failed: {}", e), &part_path).await,
         };
 
         let total_bytes = res.content_length().unwrap_or(default_bytes);
-
         let mut file = match tokio::fs::File::create(&part_path).await {
             Ok(f) => f,
-            Err(e) => {
-                let mut guard = downloads_clone.write().await;
-                if let Some(st) = guard.get_mut(&mid) {
-                    st.is_downloading = false;
-                    st.error = Some(e.to_string());
-                }
-                return;
-            }
+            Err(e) => return fail_download(&downloads_clone, &mid, e.to_string(), &part_path).await,
         };
 
         let mut stream = res.bytes_stream();
@@ -771,53 +430,39 @@ async fn download_model(model_id: String) -> Result<(), String> {
         let start_time = std::time::Instant::now();
         let mut last_update = std::time::Instant::now();
 
-        while let Some(chunk_res) = stream.next().await {
+        loop {
+            // Stalled connections would otherwise hang forever.
+            let next = match tokio::time::timeout(std::time::Duration::from_secs(60), stream.next()).await {
+                Ok(n) => n,
+                Err(_) => return fail_download(&downloads_clone, &mid, "Download stalled (no data for 60s)".into(), &part_path).await,
+            };
+            let Some(chunk_res) = next else { break };
+
             if *cancel_rx.borrow() {
+                drop(file);
                 let _ = tokio::fs::remove_file(&part_path).await;
-                let mut guard = downloads_clone.write().await;
-                guard.remove(&mid);
+                downloads_clone.write().await.remove(&mid);
                 return;
             }
 
-            match chunk_res {
-                Ok(chunk) => {
-                    if let Err(e) = file.write_all(&chunk).await {
-                        let mut guard = downloads_clone.write().await;
-                        if let Some(st) = guard.get_mut(&mid) {
-                            st.is_downloading = false;
-                            st.error = Some(e.to_string());
-                        }
-                        return;
-                    }
-                    downloaded += chunk.len() as u64;
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => return fail_download(&downloads_clone, &mid, format!("Download interrupted: {}", e), &part_path).await,
+            };
+            if let Err(e) = file.write_all(&chunk).await {
+                return fail_download(&downloads_clone, &mid, e.to_string(), &part_path).await;
+            }
+            downloaded += chunk.len() as u64;
 
-                    if last_update.elapsed() >= std::time::Duration::from_millis(400) {
-                        last_update = std::time::Instant::now();
-                        let elapsed_sec = start_time.elapsed().as_secs_f32().max(0.001);
-                        let speed = (downloaded as f32 / (1024.0 * 1024.0)) / elapsed_sec;
-                        let pct = if total_bytes > 0 {
-                            (downloaded as f32 / total_bytes as f32) * 100.0
-                        } else {
-                            0.0
-                        };
-
-                        let mut guard = downloads_clone.write().await;
-                        if let Some(st) = guard.get_mut(&mid) {
-                            st.bytes_downloaded = downloaded;
-                            st.total_bytes = total_bytes;
-                            st.progress_pct = pct.min(100.0);
-                            st.speed_mb_s = speed;
-                        }
-                    }
-                }
-                Err(e) => {
-                    let mut guard = downloads_clone.write().await;
-                    if let Some(st) = guard.get_mut(&mid) {
-                        st.is_downloading = false;
-                        st.error = Some(e.to_string());
-                    }
-                    let _ = tokio::fs::remove_file(&part_path).await;
-                    return;
+            if last_update.elapsed() >= std::time::Duration::from_millis(400) {
+                last_update = std::time::Instant::now();
+                let elapsed_sec = start_time.elapsed().as_secs_f32().max(0.001);
+                let mut guard = downloads_clone.write().await;
+                if let Some(st) = guard.get_mut(&mid) {
+                    st.bytes_downloaded = downloaded;
+                    st.total_bytes = total_bytes;
+                    st.progress_pct = if total_bytes > 0 { (downloaded as f32 / total_bytes as f32 * 100.0).min(100.0) } else { 0.0 };
+                    st.speed_mb_s = (downloaded as f32 / 1_000_000.0) / elapsed_sec;
                 }
             }
         }
@@ -825,22 +470,31 @@ async fn download_model(model_id: String) -> Result<(), String> {
         let _ = file.flush().await;
         drop(file);
 
+        if total_bytes > 0 && downloaded < total_bytes {
+            return fail_download(&downloads_clone, &mid, "Download ended early; try again".into(), &part_path).await;
+        }
         if let Err(e) = tokio::fs::rename(&part_path, &target_path).await {
-            let mut guard = downloads_clone.write().await;
-            if let Some(st) = guard.get_mut(&mid) {
-                st.is_downloading = false;
-                st.error = Some(e.to_string());
-            }
-            return;
+            return fail_download(&downloads_clone, &mid, e.to_string(), &part_path).await;
         }
 
-        let mut guard = downloads_clone.write().await;
-        if let Some(st) = guard.get_mut(&mid) {
-            st.bytes_downloaded = total_bytes;
-            st.progress_pct = 100.0;
-            st.is_downloading = false;
-            st.is_complete = true;
-            st.error = None;
+        {
+            let mut guard = downloads_clone.write().await;
+            if let Some(st) = guard.get_mut(&mid) {
+                st.bytes_downloaded = total_bytes;
+                st.progress_pct = 100.0;
+                st.is_downloading = false;
+                st.is_complete = true;
+                st.error = None;
+            }
+        }
+
+        // If nothing usable is loaded (e.g. this is the first model), start using it now.
+        let state = sidecar::engine_status().state;
+        if state != "ready" && state != "loading" {
+            if !models::persisted_model_installed() {
+                let _ = models::persist_active_model(&mid);
+            }
+            sidecar::restart_engine().await;
         }
     });
 
@@ -849,135 +503,79 @@ async fn download_model(model_id: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn cancel_model_download(model_id: String) -> Result<(), String> {
-    let cancels = get_cancel_channels().write().await;
-    if let Some(sender) = cancels.get(&model_id) {
+    if let Some(sender) = get_cancel_channels().write().await.remove(&model_id) {
         let _ = sender.send(true);
     }
-    let mut downloads = get_active_downloads().write().await;
-    downloads.remove(&model_id);
+    get_active_downloads().write().await.remove(&model_id);
     Ok(())
 }
 
 #[tauri::command]
 async fn get_model_download_progress() -> Result<HashMap<String, DownloadStatus>, String> {
-    let downloads = get_active_downloads().read().await;
-    Ok(downloads.clone())
+    Ok(get_active_downloads().read().await.clone())
 }
 
 #[tauri::command]
 async fn delete_model(model_id: String) -> Result<(), String> {
-    let models = get_all_model_definitions();
-    let model = models.into_iter().find(|m| m.id == model_id)
-        .ok_or_else(|| format!("Unknown model id: {}", model_id))?;
-
-    let data_dir = storage::resolve_data_dir();
-    let target_path = data_dir.join("models").join(&model.filename);
-    if target_path.exists() {
-        let _ = tokio::fs::remove_file(&target_path).await;
+    let model = models::find(&model_id).ok_or_else(|| format!("Unknown model id: {}", model_id))?;
+    if models::resolve_active_model().map(|m| m.id == model_id).unwrap_or(false) {
+        return Err("This model is in use. Switch to another model first.".into());
     }
-    let mut downloads = get_active_downloads().write().await;
-    downloads.remove(&model_id);
+    let target_path = models::models_dir().join(&model.filename);
+    if target_path.exists() {
+        tokio::fs::remove_file(&target_path).await.map_err(|e| e.to_string())?;
+    }
+    get_active_downloads().write().await.remove(&model_id);
     Ok(())
 }
 
+/// Persist the choice and reload the engine in the background. Poll `get_engine_status`.
 #[tauri::command]
-fn switch_active_model(model_id: String) -> Result<String, String> {
-    let data_dir = storage::resolve_data_dir();
-    let models_dir = data_dir.join("models");
-
-    let models = get_all_model_definitions();
-    let model = models.into_iter().find(|m| m.id == model_id)
-        .ok_or_else(|| format!("Unknown model id: {}", model_id))?;
-
-    if !models_dir.join(&model.filename).exists() {
-        return Err(format!(
-            "Model weights for '{}' are not installed on disk. Click Install to download.",
-            model.name
-        ));
+async fn switch_active_model(model_id: String) -> Result<String, String> {
+    let model = models::find(&model_id).ok_or_else(|| format!("Unknown model id: {}", model_id))?;
+    if !models::is_installed(&model) {
+        return Err(format!("{} isn't downloaded yet.", model.name));
     }
-
-    if let Ok(mut g) = ACTIVE_MODEL_ID.write() {
-        *g = Some(model_id.clone());
-    }
-
-    Ok(format!("Active model switched to {}", model.name))
+    models::persist_active_model(&model_id)?;
+    tauri::async_runtime::spawn(sidecar::restart_engine());
+    Ok(model.name)
 }
 
 #[tauri::command]
 async fn check_inference_runners() -> Result<Vec<RunnerInfo>, String> {
-    let runners = vec![
-        ("llama-server (Native Metal)", 8080),
-        ("Ollama", 11434),
-        ("LM Studio", 1234),
-    ];
+    let status = sidecar::engine_status();
+    let mut results = vec![RunnerInfo {
+        name: "Built-in (llama.cpp)".into(),
+        port: status.port.unwrap_or(0),
+        is_online: status.state == "ready",
+        latency_ms: None,
+        active_model: if status.state == "ready" { status.model_name.clone() } else { None },
+    }];
 
-    let mut results = Vec::new();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(400))
-        .no_proxy()
-        .build()
-        .unwrap_or_default();
-
-    for (name, port) in runners {
+    for (name, port) in [("Ollama", 11434u16), ("LM Studio", 1234u16)] {
+        let client = generation::LlamaClient::new(port);
         let start = std::time::Instant::now();
-        let url = format!("http://127.0.0.1:{}/health", port);
-        let models_url = format!("http://127.0.0.1:{}/v1/models", port);
-
-        let mut is_online = false;
-
-        if let Ok(res) = client.get(&url).send().await {
-            if res.status().is_success() {
-                is_online = true;
-            }
-        }
-
-        if !is_online {
-            if let Ok(res) = client.get(&models_url).send().await {
-                if res.status().is_success() {
-                    is_online = true;
-                }
-            }
-        }
-
-        let latency_ms = if is_online {
-            Some(start.elapsed().as_millis().max(1) as u64)
-        } else {
-            None
-        };
-
-        let active_model = if is_online && port == 8080 {
-            Some("Qwen2.5-7B-Instruct (Metal)".to_string())
-        } else {
-            None
-        };
-
+        let is_online = client.check_health().await;
         results.push(RunnerInfo {
-            name: name.to_string(),
+            name: name.into(),
             port,
             is_online,
-            latency_ms,
-            active_model,
+            latency_ms: is_online.then(|| start.elapsed().as_millis().max(1) as u64),
+            active_model: if is_online { client.first_model_id().await } else { None },
         });
     }
-
     Ok(results)
-}
-
-#[tauri::command]
-fn delete_project_note(id: String) -> Result<(), String> {
-    let store = get_state_store();
-    store.delete_project_note(&id)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .setup(|_app| {
-            // Warm up native Metal inference sidecar in background using Tauri async runtime
+            // Load the selected model in the background so the first question is fast.
             tauri::async_runtime::spawn(async {
-                if let Err(e) = sidecar::ensure_llama_server_running().await {
-                    log::info!("[Sidecar] Startup sidecar init: {}", e);
+                if let Err(e) = sidecar::ensure_engine().await {
+                    log::info!("[Sidecar] startup: {}", e);
                 }
             });
             Ok(())
@@ -985,8 +583,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             search_corpus,
-            direct_chat,
-            synthesize_answer,
+            search_titles,
+            get_corpus_stats,
+            get_full_article,
+            stream_chat,
+            cancel_generation,
+            get_engine_status,
             save_notebook_state,
             load_notebook_state,
             list_notebooks,
@@ -994,7 +596,6 @@ pub fn run() {
             list_chat_threads,
             save_chat_thread,
             delete_chat_thread,
-            get_full_article,
             get_pinned_sources,
             add_pinned_source,
             remove_pinned_source,
@@ -1002,6 +603,8 @@ pub fn run() {
             save_project_note,
             get_project_note,
             delete_project_note,
+            get_setting,
+            set_setting,
             list_available_models,
             check_inference_runners,
             switch_active_model,
@@ -1010,6 +613,13 @@ pub fn run() {
             get_model_download_progress,
             delete_model
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            // Statics are never dropped, so the child process must be stopped explicitly.
+            tauri::async_runtime::block_on(sidecar::shutdown_engine());
+        }
+    });
 }

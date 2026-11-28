@@ -4,7 +4,7 @@ title: "LLM Sidecar Supervisor & Process Watchdog"
 aliases: ["Sidecar Supervisor", "llama-server", "Process Supervisor"]
 tags: [sidecar, llama-cpp, supervisor, rust, tauri]
 created: 2026-11-06
-updated: 2026-11-08
+updated: 2026-11-27
 status: stable
 prerequisites:
   - "[[system-overview]]"
@@ -12,6 +12,8 @@ prerequisites:
 related_docs:
   - "[[grounded-prompt-specification]]"
   - "[[cross-platform-matrix]]"
+  - "[[model-catalog]]"
+  - "[[llm-streaming-and-ipc-protocol]]"
 affected_components:
   - "src-tauri/src/sidecar.rs"
   - "src-tauri/src/generation/mod.rs"
@@ -24,102 +26,43 @@ summary: >-
 
 The application isolates large-language model neural inference into an external process (`llama-server` compiled from `llama.cpp` with Apple Silicon Metal acceleration). This sandboxes native C/C++ SIMD/Metal execution away from the Tauri desktop shell.
 
-## Supervised Architecture & Auto-Discovery
+## Engine lifecycle (`sidecar::ensure_engine`)
 
-1. **Auto-Discovery Multi-Runner Strategy:**
-   Before launching a child process, the supervisor probes standard loopback ports for an existing active neural inference runner:
-   - Port `8080`: `llama-server` native instance
-   - Port `11434`: `Ollama` local service
-   - Port `1234`: `LM Studio` local service
-   If any local runner is healthy, requests are automatically routed via standard `/v1/chat/completions`.
+`ensure_engine()` is called at startup (background) and before every chat request. It returns an `EngineHandle { port, model, external_model }` and keeps a global `EngineStatus` the UI polls via `get_engine_status`.
 
-2. **Automated Metal Sidecar Launch:**
-   If no existing runner is active, the supervisor locates:
-   - Binary: `data/bin/llama-server` (or Tauri externalBin `src-tauri/binaries/llama-server-aarch64-apple-darwin`)
-   - Weights: `data/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf` (~4.68 GB, Q4_K_M quantization)
-   And automatically spawns the process on `127.0.0.1:8080` with `-ngl 99` (all layers offloaded to Apple Silicon Metal) and context size `4096`.
+1. Resolve the active model (`models::resolve_active_model`, see [[model-catalog]]).
+2. If our supervised server is already running **that** model and `/health` is OK, reuse it.
+3. Otherwise, if a model and the `llama-server` binary exist: stop the old child, reap any orphan from a previous run, set status `loading`, spawn on a free loopback port, wait up to 180 s for `/health`, set status `ready`.
+4. Only if no model is installed (or the binary is missing): fall back to an already-running **Ollama (11434)**, **LM Studio (1234)** or llama-server on 8080 (status `external`; the runner's first `/v1/models` id is sent as `model`).
+5. Otherwise status `no_model` with a user-facing message.
 
-3. **Safe Teardown & Lifecycle:**
-   Processes are spawned with `kill_on_drop(true)` and an explicit `shutdown()` method to guarantee no orphan background processes when the user exits the application.
+The previous version probed external ports *first* and always loaded `Qwen2.5-7B-Instruct-Q4_K_M.gguf` with a 4k context, so the model picker had no effect.
 
-## Rust Supervisor Implementation Contract
+### Spawn arguments
 
-```rust
-// Supervision lifecycle in src-tauri/src/sidecar.rs
-use std::path::Path;
-use std::time::Duration;
-use tauri_plugin_shell::ShellExt;
-
-pub struct LlamaServerSupervisor {
-    child_process: Option<tauri_plugin_shell::process::CommandChild>,
-    port: u16,
-}
-
-impl LlamaServerSupervisor {
-    pub async fn spawn(
-        app: &tauri::AppHandle, 
-        model_path: &Path, 
-        port: u16, 
-        gpu_layers: u32,
-        ctx_size: u32
-    ) -> Result<Self, String> {
-        let (mut rx, child) = app.shell()
-            .sidecar("llama-server")
-            .map_err(|e| e.to_string())?
-            .args([
-                "--model", model_path.to_str().ok_or("Invalid model path")?,
-                "--port", &port.to_string(),
-                "--n-gpu-layers", &gpu_layers.to_string(),
-                "--ctx-size", &ctx_size.to_string(),
-                "--parallel", "1",
-                "--embeddings", "false"
-            ])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-
-        // Await health endpoint ready: http://127.0.0.1:{port}/health
-        Self::poll_health_check(port, Duration::from_secs(30)).await?;
-        
-        Ok(Self { 
-            child_process: Some(child), 
-            port 
-        })
-    }
-
-    pub async fn poll_health_check(port: u16, timeout: Duration) -> Result<(), String> {
-        let start = std::time::Instant::now();
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(500))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let url = format!("http://127.0.0.1:{}/health", port);
-
-        while start.elapsed() < timeout {
-            if let Ok(res) = client.get(&url).send().await {
-                if res.status().is_success() {
-                    return Ok(());
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-
-        Err(format!("llama-server failed to respond healthy within {:?}", timeout))
-    }
-
-    pub fn shutdown(&mut self) {
-        if let Some(child) = self.child_process.take() {
-            let _ = child.kill();
-        }
-    }
-}
+```
+llama-server --host 127.0.0.1 --model <file> --port <free> --n-gpu-layers 999
+             --ctx-size <model.context_window> --parallel 1 --jinja --reasoning-format deepseek
 ```
 
-## Lifecycle & Supervision Rules
+`--reasoning-format deepseek` puts chain-of-thought into `delta.reasoning_content`, which the UI shows as a collapsible "Reasoning" block ([[llm-streaming-and-ipc-protocol]]). stdout/stderr of the last run go to `data/llama-server.log`.
 
-1. **Port Selection:** Dynamically finds an open loopback port (defaulting to `8080` or random unprivileged loopback `127.0.0.1:0`) to avoid conflicts.
-2. **Health Check Gate:** Tauri IPC commands for text generation remain blocked with informative loading states until `http://127.0.0.1:{port}/health` returns HTTP 200 OK.
-3. **Crash Recovery Watchdog:** The supervisor listens to stdout/stderr event receivers. If the child process terminates unexpectedly:
-   - Captures last stderr traces.
-   - Restarts child process up to 3 times with exponential backoff.
-   - Emits a typed Tauri event `llama-server://crashed` to the UI.
-4. **Clean Exit:** Implements Rust `Drop` trait and hooks into Tauri's window close/application exit lifecycle to ensure no orphan `llama-server` background processes remain.
+### Binary lookup
+
+`data/bin/llama-server` first (it ships with its dylibs), then the repo's `data/bin`, then the copy next to the app executable. The Tauri `externalBin` copy in `target/debug/` lacks `libllama-server-impl.dylib` and fails to start.
+
+## Switching models
+
+`switch_active_model(id)` validates the file exists, persists the id (`settings.active_model_id`), and runs `restart_engine()` in the background. The UI shows "Loading <model>…" in the header until status becomes `ready`. After the first model download completes, the app activates it automatically.
+
+## Clean exit & orphans
+
+- `RunEvent::Exit` calls `shutdown_engine()`. Statics are never dropped in Rust, so the previous `Drop`-based cleanup never ran and left llama-server processes behind after every quit.
+- The child's PID is written to `data/llama-server.pid`. On the next spawn, if that PID is still a `llama-server`, it is killed first. This covers crashes, force-quits and `tauri dev` restarts, which bypass the exit hook.
+
+## Verification
+
+- `sidecar::tests::test_ensure_engine_and_query` (ignored by default): spawns the installed model, asks "2+2", checks for "4", shuts down.
+- `sidecar::tests::test_grounded_stream_cites_sources` (ignored): streams a grounded answer and checks both citations ([[grounded-prompt-specification]]).
+
+Run with `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored` on a machine with a model installed.

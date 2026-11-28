@@ -4,7 +4,7 @@ title: "Alexandria: Own Your Intelligence - Knowledge Base (MOC)"
 aliases: ["MOC", "Index", "Knowledge Base Home", "Alexandria Docs"]
 tags: [alexandria, knowledge-base, moc, architecture, system-design]
 created: 2026-11-06
-updated: 2026-11-10
+updated: 2026-11-27
 status: stable
 prerequisites: []
 related_docs:
@@ -13,12 +13,16 @@ related_docs:
   - "[[dual-path-hybrid-search]]"
   - "[[hardware-profiling-and-memory-matrix]]"
   - "[[llama-server-supervisor]]"
+  - "[[llm-streaming-and-ipc-protocol]]"
   - "[[tri-pane-notebooklm-ui]]"
+  - "[[comprehensive-research-workflow-plan]]"
   - "[[cross-platform-matrix]]"
   - "[[open-empirical-verification-items]]"
   - "[[delivery-milestones]]"
   - "[[security-and-airgap-hardening]]"
   - "[[sqlite-app-state-schema]]"
+  - "[[model-catalog]]"
+  - "[[theming-and-tooltips]]"
 affected_components:
   - "Entire Workspace"
 summary: >-
@@ -60,14 +64,18 @@ This knowledge base acts as the permanent single source of truth for all system 
 ### 4. Hardware Profiling & Resource Management
 * [[hardware-profiling-and-memory-matrix]] — Hardware detection routines (`sysctl`, DXGI, `/proc/meminfo`), tier profiles (Lean, Standard, Max Reasoning).
 * [[apple-silicon-memory-budget]] — Baseline memory allocation breakdown for M5 16GB Unified Memory hardware.
-* [[model-benchmarks-and-evaluations]] — Standardized benchmark matrix (MMLU, GSM8K, MATH, HumanEval, GPQA, tok/s) and evaluation suite.
+* [[model-catalog]] — The verified November 2026 GGUF catalog (Qwen3.5/3.8, Gemma 4, DeepSeek R1 0528, Granite 4.1, gpt-oss), RAM-based recommendation and thinking control.
+* [[model-benchmarks-and-evaluations]] — *Deprecated.* Former benchmark table; superseded by [[model-catalog]].
 
 ### 5. LLM Sidecar & Process Supervision
 * [[llama-server-supervisor]] — `llama.cpp` sidecar child process supervisor, port allocation, health-check polling, and crash recovery.
+* [[llm-streaming-and-ipc-protocol]] — Real-time token streaming architecture over Tauri v2 typed IPC Channels with SSE parsing.
 
 ### 6. User Interface & Editor
 * [[tri-pane-notebooklm-ui]] — Tri-pane desktop interface layout (Panel 1: Sources, Panel 2: Canvas, Panel 3: Chat/Inspector).
-* [[tiptap-editor-and-citation-chips]] — TipTap rich-text editor, interactive citation badge nodes, Evidence Cards, and Wikilink autocompletion.
+* [[tiptap-editor-and-citation-chips]] — TipTap editor, Markdown bridge (marked/turndown), Cite/Verify bubble, citation chips and hover cards.
+* [[theming-and-tooltips]] — Light/dark design tokens, palette mirroring, and the tooltip-first UI convention.
+* [[comprehensive-research-workflow-plan]] — End-to-end research workflow audit, highlight-gated verification, and five high-value roadmap expansions.
 
 ### 7. Packaging & Distribution
 * [[cross-platform-matrix]] — Binary packaging matrix (macOS aarch64/x86_64, Windows, Linux) and pre-compiled corpus distribution.

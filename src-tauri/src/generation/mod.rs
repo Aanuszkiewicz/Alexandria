@@ -1,31 +1,15 @@
+//! OpenAI-compatible chat client for the local inference engine (llama-server, Ollama, LM Studio).
+//! Streaming protocol: `knowledge_base/generation/llm-streaming-and-ipc-protocol.md`.
+
 pub mod prompt;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
-use crate::GroundedChunkResult;
-use prompt::GroundedPromptBuilder;
+use tauri::ipc::Channel;
 
-#[derive(Debug, Serialize)]
-struct LlamaCompletionRequest<'a> {
-    prompt: &'a str,
-    n_predict: u32,
-    temperature: f32,
-    stream: bool,
-    stop: Vec<&'a str>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LlamaCompletionChunk {
-    content: Option<String>,
-    stop: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LlamaCompletionResponse {
-    content: Option<String>,
-}
+use crate::models::ReasoningMode;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ChatTurnMessage {
@@ -39,496 +23,320 @@ pub struct ReferencedNotePayload {
     pub content: String,
 }
 
-pub fn truncate_note_for_context(content: &str, max_chars: usize) -> &str {
-    if content.len() <= max_chars {
-        content
-    } else {
-        let slice = &content[..max_chars];
-        if let Some(pos) = slice.rfind("\n\n") {
-            &content[..pos]
-        } else if let Some(pos) = slice.rfind('\n') {
-            &content[..pos]
-        } else {
-            slice
+/// Monotonic generation counter. A stream stops as soon as the counter moves past its own id,
+/// which happens when a new request starts or `cancel_generation` is called.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn begin_generation() -> u64 {
+    GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+pub fn cancel_generation() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+fn is_current(id: u64) -> bool {
+    GENERATION.load(Ordering::SeqCst) == id
+}
+
+/// Events sent to the UI over the Tauri channel, serialized as `{"t": "...", "v": "..."}`.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(tag = "t", content = "v", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Token(String),
+    Reasoning(String),
+    Error(String),
+}
+
+pub trait EventSink: Send + Sync {
+    fn emit(&self, ev: StreamEvent);
+}
+
+impl EventSink for Channel<String> {
+    fn emit(&self, ev: StreamEvent) {
+        if let Ok(json) = serde_json::to_string(&ev) {
+            let _ = self.send(json);
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct OpenAiChatResponse {
-    choices: Vec<OpenAiChoice>,
+#[derive(Debug, Clone)]
+pub struct GenerationOptions {
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub top_p: f32,
+    pub top_k: u32,
+    pub presence_penalty: f32,
+    pub think: bool,
+    pub reasoning: ReasoningMode,
+    /// gpt-oss style effort control ("low" | "medium" | "high").
+    pub reasoning_effort: Option<&'static str>,
 }
 
-#[derive(Debug, Deserialize)]
-struct OpenAiChoice {
-    message: OpenAiChoiceMessage,
+impl GenerationOptions {
+    /// Sampling defaults follow the Qwen3.5/3.8 model cards (non-thinking vs thinking).
+    pub fn for_mode(grounded: bool, think: bool, reasoning: ReasoningMode, family: &str) -> Self {
+        let thinking = match reasoning {
+            ReasoningMode::Always => true,
+            ReasoningMode::Toggle => think,
+            ReasoningMode::None => false,
+        };
+        let (temperature, top_p, presence_penalty) = if thinking {
+            (if grounded { 0.6 } else { 0.8 }, 0.95, 0.0)
+        } else if grounded {
+            (0.3, 0.8, 1.0)
+        } else {
+            (0.7, 0.8, 1.0)
+        };
+        Self {
+            max_tokens: if thinking { 6144 } else { 2048 },
+            temperature,
+            top_p,
+            top_k: 20,
+            presence_penalty,
+            think: thinking,
+            reasoning,
+            reasoning_effort: if family == "OpenAI" { Some(if think { "high" } else { "low" }) } else { None },
+        }
+    }
 }
 
-#[derive(Debug, Deserialize)]
-struct OpenAiChoiceMessage {
-    content: Option<String>,
+/// Splits inline `<think>…</think>` blocks (emitted by runners that don't separate reasoning)
+/// out of the content stream, handling tags that arrive split across chunks.
+#[derive(Default)]
+struct ThinkFilter {
+    in_think: bool,
+    pending: String,
+}
+
+impl ThinkFilter {
+    fn push(&mut self, chunk: &str) -> Vec<StreamEvent> {
+        self.pending.push_str(chunk);
+        let mut out = Vec::new();
+        loop {
+            let tag = if self.in_think { "</think>" } else { "<think>" };
+            if let Some(pos) = self.pending.find(tag) {
+                let before: String = self.pending[..pos].to_string();
+                self.emit_text(&before, &mut out);
+                self.pending.drain(..pos + tag.len());
+                self.in_think = !self.in_think;
+                continue;
+            }
+            // Hold back a possible partial tag at the end of the buffer.
+            let keep = (1..tag.len())
+                .rev()
+                .find(|&n| self.pending.len() >= n && tag.starts_with(&self.pending[self.pending.len() - n..]) && self.pending.is_char_boundary(self.pending.len() - n))
+                .unwrap_or(0);
+            let flush_to = self.pending.len() - keep;
+            let text: String = self.pending[..flush_to].to_string();
+            self.emit_text(&text, &mut out);
+            self.pending.drain(..flush_to);
+            break;
+        }
+        out
+    }
+
+    fn finish(&mut self) -> Vec<StreamEvent> {
+        let rest = std::mem::take(&mut self.pending);
+        let mut out = Vec::new();
+        self.emit_text(&rest, &mut out);
+        out
+    }
+
+    fn emit_text(&self, text: &str, out: &mut Vec<StreamEvent>) {
+        if text.is_empty() {
+            return;
+        }
+        out.push(if self.in_think { StreamEvent::Reasoning(text.into()) } else { StreamEvent::Token(text.into()) });
+    }
 }
 
 #[derive(Clone)]
 pub struct LlamaClient {
     base_url: String,
     http_client: reqwest::Client,
+    /// Required by Ollama / LM Studio; llama-server ignores it.
+    model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelsResponse {
+    data: Vec<ModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelEntry {
+    id: String,
 }
 
 impl LlamaClient {
     pub fn new(port: u16) -> Self {
         let http_client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(3))
             .no_proxy()
             .build()
             .unwrap_or_default();
-
-        Self {
-            base_url: format!("http://127.0.0.1:{}", port),
-            http_client,
-        }
+        Self { base_url: format!("http://127.0.0.1:{}", port), http_client, model: None }
     }
 
-    /// Auto-discover an active local inference runner (llama-server: 8080, Ollama: 11434, LM Studio: 1234).
-    pub async fn discover_or_new(preferred_port: Option<u16>) -> Self {
-        let ports_to_probe = if let Some(p) = preferred_port {
-            vec![p, 8080, 11434, 1234]
-        } else {
-            vec![8080, 11434, 1234]
-        };
-
-        for port in ports_to_probe {
-            let client = Self::new(port);
-            if client.check_health().await {
-                return client;
-            }
-        }
-
-        Self::new(preferred_port.unwrap_or(8080))
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model;
+        self
     }
 
-    /// Check if the local inference endpoint is responding (supports llama-server, Ollama, LM Studio).
+    /// Cheap liveness probe across llama-server, OpenAI-compatible and Ollama endpoints.
     pub async fn check_health(&self) -> bool {
-        // 1. llama-server native health
-        let health_url = format!("{}/health", self.base_url);
-        if let Ok(res) = self.http_client.get(&health_url).timeout(Duration::from_millis(1500)).send().await {
-            if res.status().is_success() {
-                return true;
+        for path in ["/health", "/v1/models", "/api/version"] {
+            let url = format!("{}{}", self.base_url, path);
+            if let Ok(res) = self.http_client.get(&url).timeout(Duration::from_millis(1200)).send().await {
+                if res.status().is_success() {
+                    return true;
+                }
             }
         }
-
-        // 2. OpenAI-compatible /v1/models (supported by llama-server, Ollama, LM Studio)
-        let models_url = format!("{}/v1/models", self.base_url);
-        if let Ok(res) = self.http_client.get(&models_url).timeout(Duration::from_millis(1500)).send().await {
-            if res.status().is_success() {
-                return true;
-            }
-        }
-
-        // 3. Ollama native /api/version
-        let ollama_url = format!("{}/api/version", self.base_url);
-        if let Ok(res) = self.http_client.get(&ollama_url).timeout(Duration::from_millis(1500)).send().await {
-            if res.status().is_success() {
-                return true;
-            }
-        }
-
         false
     }
 
-    /// Execute a chat completion with a full message array against local LLM (/v1/chat/completions).
-    pub async fn chat(
+    /// First model id reported by `/v1/models` (used for external runners).
+    pub async fn first_model_id(&self) -> Option<String> {
+        let url = format!("{}/v1/models", self.base_url);
+        let res = self.http_client.get(&url).timeout(Duration::from_millis(1500)).send().await.ok()?;
+        let body: ModelsResponse = res.json().await.ok()?;
+        body.data.into_iter().next().map(|m| m.id)
+    }
+
+    fn payload(&self, messages: &[ChatTurnMessage], opts: &GenerationOptions, stream: bool) -> serde_json::Value {
+        let mut p = serde_json::json!({
+            "messages": messages,
+            "max_tokens": opts.max_tokens,
+            "temperature": opts.temperature,
+            "top_p": opts.top_p,
+            "top_k": opts.top_k,
+            "presence_penalty": opts.presence_penalty,
+            "stream": stream,
+        });
+        if let Some(m) = &self.model {
+            p["model"] = serde_json::json!(m);
+        }
+        if opts.reasoning == ReasoningMode::Toggle {
+            p["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": opts.think });
+        }
+        if let Some(effort) = opts.reasoning_effort {
+            p["reasoning_effort"] = serde_json::json!(effort);
+        }
+        p
+    }
+
+    /// Non-streaming completion. Returns the answer content with any inline reasoning removed.
+    pub async fn chat(&self, messages: &[ChatTurnMessage], opts: &GenerationOptions) -> Result<String, String> {
+        let url = format!("{}/v1/chat/completions", self.base_url);
+        let res = self
+            .http_client
+            .post(&url)
+            .timeout(Duration::from_secs(600))
+            .json(&self.payload(messages, opts, false))
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach the local model: {}", e))?;
+        let status = res.status();
+        let body: serde_json::Value = res.json().await.map_err(|e| format!("Bad response from model: {}", e))?;
+        if !status.is_success() {
+            return Err(format!("Model returned {}: {}", status, body));
+        }
+        let text = body.pointer("/choices/0/message/content").and_then(|v| v.as_str()).unwrap_or("");
+        let mut filter = ThinkFilter::default();
+        let mut answer = String::new();
+        for ev in filter.push(text).into_iter().chain(filter.finish()) {
+            if let StreamEvent::Token(t) = ev {
+                answer.push_str(&t);
+            }
+        }
+        Ok(answer.trim().to_string())
+    }
+
+    /// Stream a completion to `sink`. Returns the final answer text (reasoning excluded).
+    pub async fn stream_chat(
         &self,
         messages: &[ChatTurnMessage],
-        max_tokens: u32,
-        temperature: f32,
+        opts: &GenerationOptions,
+        generation_id: u64,
+        sink: &dyn EventSink,
     ) -> Result<String, String> {
-        // 1. Try standard OpenAI-compatible /v1/chat/completions first (llama-server, Ollama, LM Studio)
-        let chat_url = format!("{}/v1/chat/completions", self.base_url);
-        let payload = serde_json::json!({
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": false,
-        });
-
-        if let Ok(response) = self.http_client.post(&chat_url).json(&payload).send().await {
-            if response.status().is_success() {
-                if let Ok(body) = response.json::<OpenAiChatResponse>().await {
-                    if let Some(choice) = body.choices.first() {
-                        if let Some(ref text) = choice.message.content {
-                            let trimmed = text.trim().to_string();
-                            if !trimmed.is_empty() {
-                                return Ok(trimmed);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Fallback to llama.cpp native /completion
-        let completion_url = format!("{}/completion", self.base_url);
-        let mut prompt = String::new();
-        for msg in messages {
-            let role_prefix = match msg.role.as_str() {
-                "system" => "<|im_start|>system\n",
-                "assistant" => "<|im_start|>assistant\n",
-                _ => "<|im_start|>user\n",
-            };
-            prompt.push_str(role_prefix);
-            prompt.push_str(&msg.content);
-            prompt.push_str("<|im_end|>\n");
-        }
-        prompt.push_str("<|im_start|>assistant\n");
-
-        let request = LlamaCompletionRequest {
-            prompt: &prompt,
-            n_predict: max_tokens,
-            temperature,
-            stream: false,
-            stop: vec!["<|im_end|>", "</s>", "\n\nUser:"],
-        };
-
-        if let Ok(response) = self.http_client.post(&completion_url).json(&request).send().await {
-            if response.status().is_success() {
-                if let Ok(body) = response.json::<LlamaCompletionResponse>().await {
-                    if let Some(content) = body.content {
-                        let trimmed = content.trim().to_string();
-                        if !trimmed.is_empty() {
-                            return Ok(trimmed);
-                        }
-                    }
-                }
-            }
-        }
-
-        Err("Local inference engine failed to respond.".to_string())
-    }
-
-    /// Execute a chat completion against the local inference engine (prioritizes /v1/chat/completions).
-    pub async fn complete_chat(
-        &self,
-        system_prompt: &str,
-        user_prompt: &str,
-        max_tokens: u32,
-        temperature: f32,
-    ) -> Result<String, String> {
-        self.chat(
-            &[
-                ChatTurnMessage {
-                    role: "system".into(),
-                    content: system_prompt.into(),
-                },
-                ChatTurnMessage {
-                    role: "user".into(),
-                    content: user_prompt.into(),
-                },
-            ],
-            max_tokens,
-            temperature,
-        )
-        .await
-    }
-
-    /// Direct LLM chat mode: directly queries the LLM to answer any question without RAG or synthesis mode.
-    pub async fn direct_chat(
-        &self,
-        question: &str,
-        history: &[ChatTurnMessage],
-        referenced_note: Option<&ReferencedNotePayload>,
-    ) -> Result<String, String> {
-        // 1. Instant math evaluation
-        if let Some(math_ans) = Self::try_eval_simple_math(question) {
-            return Ok(math_ans);
-        }
-
-        // 2. Conversational greetings (only if no note is attached)
-        if referenced_note.is_none() {
-            if let Some(greeting) = Self::check_conversational(question) {
-                return Ok(greeting);
-            }
-        }
-
-        let system_prompt = if let Some(note) = referenced_note {
-            format!(
-                "You are Alexandria, an advanced, highly knowledgeable personal AI assistant. \
-                 The user has attached their personal research note: \"{}\". \
-                 Reference, analyze, explain, critique, or edit this note as requested by the user. \
-                 Answer directly, accurately, and thoroughly. Do not use citation brackets or refer to external retrieval passages unless discussing the note.",
-                note.title
-            )
-        } else {
-            "You are Alexandria, an advanced, highly knowledgeable, articulate personal AI assistant. \
-             Answer the user's inquiry directly, accurately, and thoroughly based on your extensive knowledge. \
-             Do not use citation brackets or refer to external retrieval passages.".to_string()
-        };
-
-        let mut messages = Vec::new();
-        messages.push(ChatTurnMessage {
-            role: "system".into(),
-            content: system_prompt,
-        });
-
-        // If a referenced note is provided, inject its truncated content as a high-priority context turn
-        if let Some(note) = referenced_note {
-            let note_body = truncate_note_for_context(&note.content, 8000);
-            messages.push(ChatTurnMessage {
-                role: "system".into(),
-                content: format!(
-                    "--- ATTACHED USER RESEARCH NOTE: \"{}\" ---\n{}\n--------------------------------------------",
-                    note.title, note_body
-                ),
-            });
-        }
-
-        // Add history turns
-        for turn in history {
-            messages.push(turn.clone());
-        }
-
-        // Ensure current question is the last message
-        if history.last().map(|m| m.content.as_str()) != Some(question) {
-            messages.push(ChatTurnMessage {
-                role: "user".into(),
-                content: question.to_string(),
-            });
-        }
-
-        if self.check_health().await {
-            match self.chat(&messages, 2048, 0.7).await {
-                Ok(answer) => return Ok(answer),
-                Err(err) => {
-                    log::warn!("[DirectChat] chat error: {}", err);
-                    return Err(format!("Local model error: {}", err));
-                }
-            }
-        }
-
-        // Fallback when sidecar is booting
-        if let Some(note) = referenced_note {
-            Ok(format!(
-                "I am analyzing your attached note \"{}\". The local model is currently loading into memory to provide direct answers based on your note.",
-                note.title
-            ))
-        } else {
-            Ok(format!(
-                "I'm ready to answer: \"{}\".\n\nThe local inference engine is initializing with your selected model. Once loaded, direct responses will generate locally on your Apple Silicon hardware.",
-                question
-            ))
-        }
-    }
-
-    /// Execute a non-streaming grounded completion against the local inference engine.
-    pub async fn complete(
-        &self,
-        prompt: &str,
-        max_tokens: u32,
-        temperature: f32,
-    ) -> Result<String, String> {
-        self.complete_chat(
-            "You are Alexandria, the evidence-grounded research engine. Own your intelligence.",
-            prompt,
-            max_tokens,
-            temperature,
-        )
-        .await
-    }
-
-    /// Stream completion tokens back via an async tokio mpsc channel.
-    pub async fn complete_stream(
-        &self,
-        prompt: &str,
-        max_tokens: u32,
-        temperature: f32,
-    ) -> Result<mpsc::Receiver<String>, String> {
-        let url = format!("{}/completion", self.base_url);
-        let request = LlamaCompletionRequest {
-            prompt,
-            n_predict: max_tokens,
-            temperature,
-            stream: true,
-            stop: vec!["\n\n\n\n", "User Question:"],
-        };
-
+        let url = format!("{}/v1/chat/completions", self.base_url);
         let response = self
             .http_client
             .post(&url)
-            .json(&request)
+            .json(&self.payload(messages, opts, true))
             .send()
             .await
-            .map_err(|e| format!("HTTP streaming request error: {}", e))?;
+            .map_err(|e| format!("Could not reach the local model: {}", e))?;
 
         if !response.status().is_success() {
-            return Err(format!("llama-server streaming status: {}", response.status()));
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("Model returned {}: {}", status, body.chars().take(400).collect::<String>()));
         }
 
-        let (tx, rx) = mpsc::channel(128);
-        let mut byte_stream = response.bytes_stream();
+        let mut stream = response.bytes_stream();
+        let mut buffer: Vec<u8> = Vec::new();
+        let mut answer = String::new();
+        let mut filter = ThinkFilter::default();
+        let emit = |ev: StreamEvent, answer: &mut String| {
+            if let StreamEvent::Token(t) = &ev {
+                answer.push_str(t);
+            }
+            sink.emit(ev);
+        };
 
-        tokio::spawn(async move {
-            let mut buffer = String::new();
+        loop {
+            if !is_current(generation_id) {
+                // Dropping the stream closes the connection, which stops llama-server decoding.
+                return Ok(answer);
+            }
+            // Prompt processing on a long context can take a while before the first token.
+            let next = tokio::time::timeout(Duration::from_secs(300), stream.next())
+                .await
+                .map_err(|_| "The model stopped responding (5 min without output).".to_string())?;
+            let Some(chunk) = next else { break };
+            let bytes = chunk.map_err(|e| format!("Stream interrupted: {}", e))?;
+            buffer.extend_from_slice(&bytes);
 
-            while let Some(chunk_res) = byte_stream.next().await {
-                if let Ok(bytes) = chunk_res {
-                    buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-                    while let Some(pos) = buffer.find('\n') {
-                        let line = buffer[..pos].trim().to_string();
-                        buffer = buffer[pos + 1..].to_string();
-
-                        if let Some(json_str) = line.strip_prefix("data: ") {
-                            if let Ok(chunk) = serde_json::from_str::<LlamaCompletionChunk>(json_str) {
-                                if let Some(content) = chunk.content {
-                                    if tx.send(content).await.is_err() {
-                                        return;
-                                    }
-                                }
-                                if chunk.stop.unwrap_or(false) {
-                                    return;
-                                }
-                            }
+            // Split on newlines at the byte level so multi-byte characters are never cut.
+            while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line_bytes);
+                let Some(data) = line.trim().strip_prefix("data:") else { continue };
+                let data = data.trim();
+                if data == "[DONE]" {
+                    for ev in filter.finish() {
+                        emit(ev, &mut answer);
+                    }
+                    return Ok(answer);
+                }
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+                if let Some(err) = val.get("error") {
+                    return Err(format!("Model error: {}", err));
+                }
+                let delta = val.pointer("/choices/0/delta");
+                // llama-server uses `reasoning_content`; Ollama's compat layer uses `reasoning`.
+                for key in ["reasoning_content", "reasoning"] {
+                    if let Some(r) = delta.and_then(|d| d.get(key)).and_then(|v| v.as_str()) {
+                        if !r.is_empty() {
+                            emit(StreamEvent::Reasoning(r.into()), &mut answer);
                         }
                     }
                 }
-            }
-        });
-
-        Ok(rx)
-    }
-
-    /// Assemble grounded passages into system prompt with strict citation constraints
-    /// and generate synthesis.
-    pub async fn synthesize_grounded(
-        &self,
-        question: &str,
-        passages: &[GroundedChunkResult],
-        referenced_note: Option<&ReferencedNotePayload>,
-    ) -> Result<String, String> {
-        // 1. Direct arithmetic resolution (e.g. "what is 1+1?")
-        if let Some(math_ans) = Self::try_eval_simple_math(question) {
-            return Ok(math_ans);
-        }
-
-        // 2. Conversational greetings and intro queries (only if no note is attached)
-        if referenced_note.is_none() {
-            if let Some(greeting) = Self::check_conversational(question) {
-                return Ok(greeting);
-            }
-        }
-
-        if passages.is_empty() {
-            // Direct generation mode (RAG Grounding bypassed) - invoke LLM directly with note
-            return self.direct_chat(question, &[], referenced_note).await;
-        }
-
-        let passage_tuples: Vec<(usize, &str, &str, &str)> = passages
-            .iter()
-            .enumerate()
-            .map(|(idx, p)| {
-                (
-                    idx + 1,
-                    p.article_title.as_str(),
-                    p.section_path.as_str(),
-                    p.text.as_str(),
-                )
-            })
-            .collect();
-
-        let ref_note_tuple = referenced_note.map(|n| (n.title.as_str(), n.content.as_str()));
-        let (system_prompt, user_content) =
-            GroundedPromptBuilder::build_chat_messages(question, &passage_tuples, ref_note_tuple);
-
-        if self.check_health().await {
-            match self.complete_chat(&system_prompt, &user_content, 1024, 0.2).await {
-                Ok(answer) => Ok(answer),
-                Err(err) => {
-                    eprintln!(
-                        "[Generation] Local neural inference failed: {}, falling back to deterministic synthesis",
-                        err
-                    );
-                    Ok(Self::mock_synthesize(question, passages))
-                }
-            }
-        } else {
-            // Simulated / Mock generation mode for development when sidecar binary is not running
-            Ok(Self::mock_synthesize(question, passages))
-        }
-    }
-
-    /// Helper to evaluate basic arithmetic inquiries without hallucination.
-    fn try_eval_simple_math(query: &str) -> Option<String> {
-        let clean = query.trim().to_lowercase();
-        let trimmed = clean
-            .trim_start_matches("what is")
-            .trim_start_matches("calculate")
-            .trim_start_matches("compute")
-            .trim_end_matches('?')
-            .trim();
-
-        for op in ['+', '-', '*', '/'] {
-            if let Some((left, right)) = trimmed.split_once(op) {
-                if let (Ok(a), Ok(b)) = (left.trim().parse::<f64>(), right.trim().parse::<f64>()) {
-                    let result = match op {
-                        '+' => a + b,
-                        '-' => a - b,
-                        '*' => a * b,
-                        '/' => {
-                            if b.abs() < 1e-9 {
-                                return Some("Division by zero is undefined.".to_string());
-                            }
-                            a / b
-                        }
-                        _ => return None,
-                    };
-                    let formatted = if (result - result.round()).abs() < 1e-6 {
-                        format!("{}", result.round() as i64)
-                    } else {
-                        format!("{:.4}", result)
-                    };
-                    return Some(format!(
-                        "{} = {}\n\n*(Note: Alexandria is an evidence-grounded research assistant. For encyclopedic research, ask about topics in your indexed library.)*",
-                        trimmed, formatted
-                    ));
+                if let Some(c) = delta.and_then(|d| d.get("content")).and_then(|v| v.as_str()) {
+                    for ev in filter.push(c) {
+                        emit(ev, &mut answer);
+                    }
                 }
             }
         }
-        None
-    }
-
-    /// Helper to handle friendly greetings and meta questions.
-    fn check_conversational(query: &str) -> Option<String> {
-        let q = query.trim().to_lowercase();
-        let cleaned = q.trim_end_matches('?').trim_end_matches('!').trim();
-        match cleaned {
-            "hi" | "hello" | "hey" | "greetings" => Some(
-                "Hello! I am Alexandria, your privacy-first local AI assistant. I synthesize grounded answers with citations based on your indexed corpus (currently loaded with solid-state battery & materials science research).\n\nTry asking: *\"What are the primary dendrite mitigation techniques?\"* or *\"How do fast ion conductors work?\"*".to_string()
-            ),
-            "who are you" | "what are you" | "what is this" | "help" => Some(
-                "I am the Alexandria research assistant. I run 100% locally on your hardware with zero telemetry. My answers are strictly grounded in your local Wikipedia index with interactive [1] citations linking directly to verified source passages.".to_string()
-            ),
-            _ => None,
+        for ev in filter.finish() {
+            emit(ev, &mut answer);
         }
-    }
-
-    /// Deterministic fallback synthesizer for local testing when sidecar process is not spawned.
-    fn mock_synthesize(question: &str, passages: &[GroundedChunkResult]) -> String {
-        let mut synthesis = format!("Synthesized grounded response for inquiry: \"{}\"\n\n", question);
-        for (i, p) in passages.iter().take(3).enumerate() {
-            let marker = i + 1;
-            let summary_sentence = p
-                .text
-                .split('.')
-                .next()
-                .unwrap_or(&p.text)
-                .trim();
-            synthesis.push_str(&format!(
-                "According to {} [{}], {}. [{}]\n\n",
-                p.article_title, marker, summary_sentence, marker
-            ));
-        }
-        synthesis.push_str("All claims are verified against the local Wikipedia corpus index.\n\n*(Note: Running in local fallback synthesis mode. To connect an active neural LLM, launch llama-server on port 8080.)*");
-        synthesis
+        Ok(answer)
     }
 }
 
@@ -536,40 +344,68 @@ impl LlamaClient {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_mock_synthesize_with_citations() {
-        let passages = vec![
-            GroundedChunkResult {
-                chunk_id: 101,
-                article_id: 28491,
-                article_title: "Fast ion conductor".to_string(),
-                section_path: "Applications".to_string(),
-                stratum: 0,
-                text: "Solid ion conductors allow the rapid migration of ions through a rigid crystal lattice.".to_string(),
-                rrf_score: 0.032,
-            },
-            GroundedChunkResult {
-                chunk_id: 102,
-                article_id: 19482,
-                article_title: "Solid-state battery".to_string(),
-                section_path: "Failure mechanisms".to_string(),
-                stratum: 0,
-                text: "Dendrite penetration across ceramic separators remains the principal failure mechanism.".to_string(),
-                rrf_score: 0.029,
-            },
-        ];
-
-        let result = LlamaClient::mock_synthesize("How do solid-state batteries fail?", &passages);
-        assert!(result.contains("[1]") || result.contains("[2]"));
-        assert!(result.contains("Fast ion conductor") || result.contains("Solid-state battery"));
+    fn run(chunks: &[&str]) -> (String, String) {
+        let mut f = ThinkFilter::default();
+        let (mut tok, mut reas) = (String::new(), String::new());
+        for c in chunks {
+            for ev in f.push(c) {
+                match ev {
+                    StreamEvent::Token(t) => tok.push_str(&t),
+                    StreamEvent::Reasoning(r) => reas.push_str(&r),
+                    _ => {}
+                }
+            }
+        }
+        for ev in f.finish() {
+            if let StreamEvent::Token(t) = ev {
+                tok.push_str(&t)
+            }
+        }
+        (tok, reas)
     }
 
-    #[tokio::test]
-    async fn test_empty_passages_fallback() {
-        let client = LlamaClient::new(8080);
-        let result = client.synthesize_grounded("Unknown topic", &[], None).await.unwrap();
-        assert!(!result.is_empty());
-        // Direct mode must never hallucinate citation brackets when no passages exist
-        assert!(!result.contains("[1]"));
+    #[test]
+    fn think_filter_handles_split_tags() {
+        let (tok, reas) = run(&["<thi", "nk>plan", " it</th", "ink>Answer [1]."]);
+        assert_eq!(reas, "plan it");
+        assert_eq!(tok, "Answer [1].");
+    }
+
+    #[test]
+    fn think_filter_passes_plain_text_and_lone_angle_brackets() {
+        let (tok, reas) = run(&["a < b and ", "c <", " d"]);
+        assert_eq!(tok, "a < b and c < d");
+        assert!(reas.is_empty());
+    }
+
+    #[test]
+    fn stream_event_wire_format() {
+        let json = serde_json::to_string(&StreamEvent::Token("hi".into())).unwrap();
+        assert_eq!(json, r#"{"t":"token","v":"hi"}"#);
+        let json = serde_json::to_string(&StreamEvent::Reasoning("x".into())).unwrap();
+        assert_eq!(json, r#"{"t":"reasoning","v":"x"}"#);
+    }
+
+    #[test]
+    fn generation_ids_invalidate_previous_streams() {
+        let a = begin_generation();
+        assert!(is_current(a));
+        let b = begin_generation();
+        assert!(!is_current(a));
+        assert!(is_current(b));
+        cancel_generation();
+        assert!(!is_current(b));
+    }
+
+    #[test]
+    fn options_respect_reasoning_mode() {
+        let o = GenerationOptions::for_mode(true, false, ReasoningMode::Toggle, "Qwen");
+        assert!(!o.think);
+        let o = GenerationOptions::for_mode(true, false, ReasoningMode::Always, "DeepSeek");
+        assert!(o.think, "always-thinking models can't be switched off");
+        let o = GenerationOptions::for_mode(false, true, ReasoningMode::None, "Granite");
+        assert!(!o.think);
+        let o = GenerationOptions::for_mode(false, false, ReasoningMode::Always, "OpenAI");
+        assert_eq!(o.reasoning_effort, Some("low"));
     }
 }

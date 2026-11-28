@@ -1,264 +1,145 @@
-import React, { useState } from 'react';
-import { 
-  BookOpen, 
-  Bookmark, 
-  Copy, 
-  Check, 
-  FilePlus, 
-  MessageSquare, 
-  Layers, 
-  Tag,
-  Hash,
-  List,
-  Sparkles,
-  ExternalLink
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, FileInput, Pin } from 'lucide-react';
 import { CitationEvidence, FullArticleRecord } from '../../types';
 import { MarkdownMathView } from '../common/MarkdownMathView';
+import { Tip } from '../common/Tooltip';
 
 interface SourceNoteCanvasProps {
   title: string;
-  sectionPath?: string;
   evidence?: CitationEvidence;
-  fullArticle?: FullArticleRecord;
+  article?: FullArticleRecord;
   mode: 'passage' | 'full';
   onModeChange: (mode: 'passage' | 'full') => void;
-  onPinArticle: (title: string) => void;
+  onInsertQuote: (markdown: string) => void;
+  onPin: () => void;
   isPinned: boolean;
-  onInsertToNote: (text: string) => void;
-  onAskChat: (query: string) => void;
 }
 
+export function formatSectionPath(path?: string): string {
+  if (!path || !path.trim() || /^(overview|article overview|lead section)$/i.test(path.trim())) return 'Introduction';
+  return path.replace(/\s*>\s*/g, ' › ');
+}
+
+const quote = (text: string, title: string, section: string) =>
+  `> ${text.trim().replace(/\n+/g, '\n> ')}\n>\n> — [[${title}]], ${formatSectionPath(section)}`;
+
 export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
-  title,
-  sectionPath,
-  evidence,
-  fullArticle,
-  mode,
-  onModeChange,
-  onPinArticle,
-  isPinned,
-  onInsertToNote,
-  onAskChat,
+  title, evidence, article, mode, onModeChange, onInsertQuote, onPin, isPinned,
 }) => {
-  const [copiedType, setCopiedType] = useState<'text' | 'citation' | null>(null);
-  const [activeSectionId, setActiveSectionId] = useState<number | null>(null);
+  const sections = article?.sections ?? [];
+  const highlightRef = useRef<HTMLElement | null>(null);
 
-  const handleCopyText = (text: string, type: 'text' | 'citation') => {
-    navigator.clipboard.writeText(text);
-    setCopiedType(type);
-    setTimeout(() => setCopiedType(null), 2000);
-  };
+  // In full-article mode, scroll to the cited section.
+  useEffect(() => {
+    if (mode === 'full' && evidence) {
+      window.setTimeout(() => highlightRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
+    }
+  }, [mode, evidence]);
 
-  const handleInsertExcerpt = () => {
-    const textToInsert = evidence 
-      ? `\n\n> "${evidence.text}"\n> — [[${title}]] (${evidence.sectionPath || 'Overview'})\n`
-      : `\n\n[[${title}]]\n`;
-    onInsertToNote(textToInsert);
-  };
-
-  const sections = fullArticle?.sections || [];
+  const notFound = article && !article.found && !evidence;
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto px-8 py-6 bg-studio-bg select-text">
-      <div className="mx-auto max-w-3xl w-full space-y-6">
-        {/* Document Header & Metadata Pills */}
-        <div className="border-b border-studio-border/60 pb-5">
-          <div className="flex items-center gap-2 mb-2 flex-wrap">
-            <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
-              <BookOpen className="h-3 w-3 text-amber-400" />
-              <span>Wikipedia Corpus</span>
-            </span>
+    <div className="flex-1 overflow-y-auto select-text">
+      <div className="mx-auto w-full max-w-3xl px-10 py-10">
+        <header className="mb-6">
+          <h1 className="text-[26px] font-bold leading-tight tracking-tight text-studio-strong">{title}</h1>
+          {evidence && mode === 'passage' && (
+            <p className="mt-1 text-xs text-studio-muted">{formatSectionPath(evidence.sectionPath)}</p>
+          )}
+          {!isPinned && !notFound && (
+            <button
+              onClick={onPin}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-studio-border px-2 py-1 text-xs text-studio-muted hover:border-studio-accent/40 hover:text-studio-strong"
+            >
+              <Pin className="h-3 w-3" /> Pin to this notebook
+            </button>
+          )}
+        </header>
 
-            {evidence && (
-              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 text-[10px] font-mono text-amber-300">
-                <Hash className="h-3 w-3" />
-                <span>Citation [{evidence.index}]</span>
-              </span>
-            )}
-
-            {evidence && (
-              <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
-                <Layers className="h-3 w-3 text-emerald-400" />
-                <span>{evidence.stratum === 0 ? 'Stratum A (Deep)' : 'Stratum B (Lead)'}</span>
-              </span>
-            )}
-
-            {evidence && (
-              <span className="inline-flex items-center gap-1 rounded bg-studio-card border border-studio-border/60 px-2 py-0.5 text-[10px] font-mono text-studio-muted">
-                <Tag className="h-3 w-3 text-amber-400" />
-                <span>RRF: {evidence.score.toFixed(4)}</span>
-              </span>
-            )}
+        {notFound && (
+          <div className="rounded-xl border border-dashed border-studio-border p-6 text-sm text-studio-muted">
+            This article isn't in your local library.
           </div>
+        )}
 
-          <h1 className="text-2xl font-bold tracking-tight text-white">
-            {title}
-          </h1>
-          <p className="mt-1 text-xs text-studio-muted">
-            {sectionPath ? `Section: ${sectionPath}` : 'Full encyclopedia document'}
-          </p>
-        </div>
-
-        {/* VIEW MODE 1: GROUNDED PASSAGE EXCERPT */}
         {mode === 'passage' && evidence && (
-          <div className="space-y-6 animate-in fade-in duration-150">
-            <div className="rounded-xl border border-amber-500/30 bg-studio-card/40 p-6 shadow-sm">
-              <div className="flex items-center justify-between mb-3 text-xs text-amber-400 font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Cited Evidence Passage</span>
-                </span>
-                <span className="text-[11px] text-studio-muted font-mono">
-                  Chunk {evidence.chunkId}
-                </span>
-              </div>
-
-              <div className="text-base leading-relaxed text-gray-200 border-l-2 border-amber-500 pl-4 py-1">
-                <MarkdownMathView content={evidence.text} />
-              </div>
-
-              <div className="mt-5 flex items-center justify-between pt-4 border-t border-studio-border/40 text-xs">
-                <button
-                  onClick={() => onModeChange('full')}
-                  className="flex items-center gap-1.5 text-amber-400 hover:text-amber-300 font-medium transition-colors cursor-pointer"
-                >
-                  <span>Read complete stitched article ({sections.length} sections)</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </button>
-
-                <button
-                  onClick={() => handleCopyText(evidence.text, 'text')}
-                  className="flex items-center gap-1 text-studio-muted hover:text-studio-text transition-colors cursor-pointer"
-                >
-                  {copiedType === 'text' ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  <span>{copiedType === 'text' ? 'Copied' : 'Copy passage'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Quick Actions Panel */}
-            <div className="rounded-xl border border-studio-border bg-studio-card/20 p-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-studio-muted mb-2">
-                Source Actions
-              </h3>
-              <div className="flex flex-wrap gap-2 text-xs">
-                <button
-                  onClick={handleInsertExcerpt}
-                  className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card px-3 py-1.5 text-studio-text hover:bg-studio-border transition-colors cursor-pointer"
-                >
-                  <FilePlus className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Insert Excerpt to Note</span>
-                </button>
-                <button
-                  onClick={() => onPinArticle(title)}
-                  className="flex items-center gap-1.5 rounded-lg border border-studio-border bg-studio-card px-3 py-1.5 text-studio-text hover:bg-studio-border transition-colors cursor-pointer"
-                >
-                  <Bookmark className="h-3.5 w-3.5 text-amber-400" />
-                  <span>{isPinned ? 'Remove Pin' : 'Pin to Research Scope'}</span>
-                </button>
-                <button
-                  onClick={() => onAskChat(`Explain the significance of "${evidence.text.slice(0, 80)}..." in [[${title}]]`)}
-                  className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer"
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  <span>Explain in Chat</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* VIEW MODE 2: FULL STITCHED ARTICLE WITH SECTIONS */}
-        {(mode === 'full' || !evidence) && (
-          <div className="space-y-6 animate-in fade-in duration-150">
-            {/* Quick Table of Contents Pill Bar */}
+          <>
+            <Passage text={evidence.text} onInsert={() => onInsertQuote(quote(evidence.text, title, evidence.sectionPath))} highlighted />
             {sections.length > 1 && (
-              <div className="rounded-xl border border-studio-border bg-studio-card/30 p-3 mb-6">
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-studio-muted mb-2">
-                  <span className="flex items-center gap-1.5">
-                    <List className="h-3.5 w-3.5 text-amber-400" />
-                    Table of Contents ({sections.length} Sections)
-                  </span>
-                  <span className="text-[10px] text-studio-muted/70 font-normal">Jump to section</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-1">
-                  {sections.map((sec, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => {
-                        setActiveSectionId(idx);
-                        const el = document.getElementById(`section-${idx}`);
-                        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      }}
-                      className={`rounded-md px-2 py-0.5 text-xs transition-colors cursor-pointer border ${
-                        activeSectionId === idx
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-semibold'
-                          : 'border-studio-border/50 bg-studio-bg text-studio-muted hover:text-white hover:border-studio-border'
-                      }`}
-                    >
-                      {sec.sectionPath || `Section ${idx + 1}`}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <button onClick={() => onModeChange('full')} className="mt-4 text-xs font-medium text-studio-accent-fg hover:underline">
+                Read the full article · {sections.length} sections
+              </button>
             )}
-
-            {/* Article Content Stream */}
-            {sections.length === 0 ? (
-              <div className="rounded-xl border border-studio-border bg-studio-card/30 p-6 text-sm text-studio-muted">
-                <MarkdownMathView content={fullArticle?.fullText || evidence?.text || 'Loading article content from local index...'} />
-              </div>
-            ) : (
-              sections.map((sec, idx) => (
-                <article
-                  key={idx}
-                  id={`section-${idx}`}
-                  className="rounded-xl border border-studio-border/70 bg-studio-card/20 p-5 space-y-3 transition-colors hover:border-studio-border"
-                >
-                  <div className="flex items-center justify-between border-b border-studio-border/40 pb-2">
-                    <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                      <span className="text-[11px] font-mono text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded">
-                        § {idx + 1}
-                      </span>
-                      <span>{sec.sectionPath || 'Overview'}</span>
-                    </h2>
-                    <span className="text-[10px] text-studio-muted font-mono">
-                      Section {idx + 1}
-                    </span>
-                  </div>
-
-                  <div className="text-sm leading-relaxed text-gray-300">
-                    <MarkdownMathView content={sec.text} />
-                  </div>
-
-                  <div className="pt-2 flex items-center justify-end gap-2 text-xs">
-                    <button
-                      onClick={() => onInsertToNote(`\n\n> "${sec.text.slice(0, 200)}..."\n> — [[${title}]] (${sec.sectionPath})\n`)}
-                      className="flex items-center gap-1 text-[11px] text-studio-muted hover:text-emerald-400 transition-colors cursor-pointer"
-                      title="Insert this section excerpt into your note"
-                    >
-                      <FilePlus className="h-3 w-3" />
-                      <span>Insert Section</span>
-                    </button>
-                    <button
-                      onClick={() => handleCopyText(sec.text, 'text')}
-                      className="flex items-center gap-1 text-[11px] text-studio-muted hover:text-white transition-colors cursor-pointer"
-                      title="Copy section text"
-                    >
-                      <Copy className="h-3 w-3" />
-                      <span>Copy</span>
-                    </button>
-                  </div>
-                </article>
-              ))
-            )}
-          </div>
+          </>
         )}
+
+        {(mode === 'full' || (!evidence && !notFound)) && (
+          <>
+            {sections.length > 3 && (
+              <nav className="mb-8 rounded-xl border border-studio-border-subtle bg-studio-card/40 p-3">
+                <div className="mb-1.5 text-2xs font-semibold uppercase tracking-wide text-studio-muted">Contents</div>
+                <ol className="columns-2 gap-6 text-xs">
+                  {sections.map((s, i) => (
+                    <li key={i} className="break-inside-avoid">
+                      <button
+                        onClick={() => document.getElementById(`src-sec-${i}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                        className="block w-full truncate py-0.5 text-left text-studio-text hover:text-studio-accent-fg"
+                      >
+                        {formatSectionPath(s.sectionPath)}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </nav>
+            )}
+            {sections.map((s, i) => {
+              const isCited = !!evidence && s.text === evidence.text;
+              return (
+                <section
+                  key={i}
+                  id={`src-sec-${i}`}
+                  ref={isCited ? (el) => { highlightRef.current = el; } : undefined}
+                  className="mb-7 scroll-mt-6"
+                >
+                  <h2 className="mb-2 text-[15px] font-semibold text-studio-strong">{formatSectionPath(s.sectionPath)}</h2>
+                  <Passage text={s.text} onInsert={() => onInsertQuote(quote(s.text, title, s.sectionPath))} highlighted={isCited} />
+                </section>
+              );
+            })}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const Passage: React.FC<{ text: string; onInsert: () => void; highlighted?: boolean }> = ({ text, onInsert, highlighted }) => {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div
+      className={`group relative rounded-lg ${
+        highlighted ? 'border-l-[3px] border-studio-accent bg-studio-accent/[0.06] py-3 pl-4 pr-12' : 'pr-12'
+      }`}
+    >
+      <MarkdownMathView content={text} />
+      <div className="absolute right-1 top-1 flex flex-col gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+        <Tip label="Quote into note" side="left">
+          <button onClick={onInsert} className="flex h-7 w-7 items-center justify-center rounded-md text-studio-muted hover:bg-studio-card hover:text-studio-strong">
+            <FileInput className="h-3.5 w-3.5" />
+          </button>
+        </Tip>
+        <Tip label={copied ? 'Copied' : 'Copy'} side="left">
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(text);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-studio-muted hover:bg-studio-card hover:text-studio-strong"
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+          </button>
+        </Tip>
       </div>
     </div>
   );

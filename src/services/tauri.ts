@@ -1,13 +1,23 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { 
-  HardwareProfile, 
-  PinnedSource, 
+import { invoke, isTauri, Channel } from '@tauri-apps/api/core';
+import {
+  HardwareProfile,
+  PinnedSource,
   CitationEvidence,
-  ModelTierOption,
-  RunnerInfo
+  ModelOption,
+  RunnerInfo,
+  EngineStatus,
+  ProjectNote,
+  NotebookSummary,
+  ChatThread,
+  FullArticleRecord,
 } from '../types';
 
-export interface GroundedChunkResult {
+/**
+ * Typed bridge to the Rust backend. Outside Tauri (plain `npm run dev`) every call falls back to a
+ * small in-memory mock so the UI can be developed and screenshotted in a browser.
+ */
+
+interface GroundedChunkResult {
   chunk_id: number;
   article_id: number;
   article_title: string;
@@ -25,210 +35,127 @@ export interface NotebookRecord {
   updated_at: number;
 }
 
-export interface PinnedSourceRecord {
-  id: string;
-  title: string;
-  pinned_at: string;
+export interface StreamHandlers {
+  onToken: (t: string) => void;
+  onReasoning?: (t: string) => void;
 }
 
-const DEFAULT_PROFILE: HardwareProfile = {
-  tier: 'Tier2_Standard',
-  availableRamGb: 12.0,
-  totalRamGb: 16.0,
-  cpuCores: 10,
-  accelerator: 'Metal',
-  chipName: 'Apple M5',
-  generatorModel: 'Qwen2.5-7B-Instruct',
-  quantization: 'Q4_K_M',
-  contextWindow: 8192,
-  gpuLayers: 33,
-  rerankerEngine: 'FlashRank CPU',
-};
+export interface StreamResult {
+  answer: string;
+  reasoning: string;
+  error?: string;
+}
+
+const toEvidence = (r: GroundedChunkResult, i: number): CitationEvidence => ({
+  index: i + 1,
+  chunkId: `chunk_${r.chunk_id}`,
+  articleId: r.article_id,
+  articleTitle: r.article_title,
+  sectionPath: r.section_path,
+  text: r.text,
+  score: r.rrf_score,
+  stratum: (r.stratum === 0 ? 0 : 1) as 0 | 1,
+});
+
+const fromEvidence = (p: CitationEvidence): GroundedChunkResult => ({
+  chunk_id: parseInt(p.chunkId.replace('chunk_', ''), 10) || 0,
+  article_id: p.articleId,
+  article_title: p.articleTitle,
+  section_path: p.sectionPath,
+  stratum: p.stratum,
+  text: p.text,
+  rrf_score: p.score,
+});
+
+const toNote = (r: any): ProjectNote => ({
+  id: r.id,
+  title: r.title,
+  filename: r.filename,
+  content: r.content,
+  updatedAt: r.updated_at,
+  folder: r.folder || undefined,
+  notebookId: r.notebook_id || undefined,
+});
+
+const toModel = (m: any): ModelOption => ({
+  id: m.id,
+  name: m.name,
+  family: m.family,
+  tier: m.tier,
+  filename: m.filename,
+  downloadUrl: m.download_url,
+  sizeGb: m.size_gb,
+  quantization: m.quantization,
+  contextWindow: m.context_window,
+  minRamGb: m.min_ram_gb,
+  reasoning: m.reasoning,
+  bestFor: m.best_for,
+  legacy: m.legacy,
+  isDownloaded: m.is_downloaded,
+  isActive: m.is_active,
+  isRecommended: m.is_recommended,
+  isDownloading: m.is_downloading,
+  downloadProgressPct: m.download_progress_pct ?? undefined,
+  downloadError: m.download_error ?? undefined,
+});
+
+const toEngine = (s: any): EngineStatus => ({
+  state: s.state,
+  modelId: s.model_id ?? undefined,
+  modelName: s.model_name ?? undefined,
+  runner: s.runner ?? undefined,
+  port: s.port ?? undefined,
+  contextWindow: s.context_window ?? undefined,
+  reasoning: s.reasoning ?? undefined,
+  error: s.error ?? undefined,
+});
+
+async function safe<T>(fn: () => Promise<T>, fallback: T, label: string): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    console.error(`${label} failed:`, err);
+    return fallback;
+  }
+}
 
 export const api = {
+  isNative: isTauri(),
+
+  // ------------------------------------------------------------------ hardware & engine
   async getHardwareProfile(): Promise<HardwareProfile> {
-    if (!isTauri()) return DEFAULT_PROFILE;
-    try {
-      const res = await invoke<any>('get_hardware_profile');
+    if (!isTauri()) return mock.profile;
+    return safe(async () => {
+      const r = await invoke<any>('get_hardware_profile');
       return {
-        tier: res.tier,
-        availableRamGb: res.available_ram_gb,
-        totalRamGb: res.total_ram_gb,
-        cpuCores: res.cpu_cores || 10,
-        accelerator: res.accelerator,
-        chipName: res.chip_name || 'Apple Silicon',
-        generatorModel: res.generator_model,
-        quantization: res.quantization,
-        contextWindow: res.context_window,
-        gpuLayers: res.gpu_layers || 33,
-        rerankerEngine: res.reranker_engine,
+        tier: r.tier,
+        availableRamGb: r.available_ram_gb,
+        totalRamGb: r.total_ram_gb,
+        cpuCores: r.cpu_cores,
+        accelerator: r.accelerator,
+        chipName: r.chip_name,
+        generatorModel: r.generator_model,
+        quantization: r.quantization,
+        contextWindow: r.context_window,
+        gpuLayers: r.gpu_layers,
+        rerankerEngine: r.reranker_engine,
       };
-    } catch (err) {
-      console.warn('Failed to get hardware profile via IPC, falling back to default:', err);
-      return DEFAULT_PROFILE;
-    }
+    }, mock.profile, 'get_hardware_profile');
   },
 
-  async listAvailableModels(): Promise<ModelTierOption[]> {
-    if (!isTauri()) {
-      return [
-        {
-          id: 'deepseek-r1-7b',
-          tier: 'Tier2_Standard',
-          tierName: 'Tier 2: Standard (12-24GB)',
-          name: 'DeepSeek-R1-Distill-Qwen-7B',
-          architecture: 'DeepSeek R1',
-          filename: 'DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
-          downloadUrl: 'https://huggingface.co/unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
-          sizeGb: 4.68,
-          quantization: 'Q4_K_M',
-          contextWindow: 8192,
-          gpuLayers: 33,
-          description: 'Elite chain-of-thought mathematical and academic synthesis.',
-          recommendedRam: '12 – 18 GB',
-          isDownloaded: false,
-          isActive: false,
-          benchmarks: {
-            mmlu: 77.4,
-            gsm8k: 92.8,
-            math: 82.3,
-            humaneval: 78.0,
-            gpqa: 49.1,
-            tokensPerSec: 38.0,
-            strengths: 'Elite chain-of-thought mathematical and academic synthesis. Rivals 70B non-reasoning models in STEM tasks.',
-          },
-        },
-        {
-          id: 'qwen-2.5-7b',
-          tier: 'Tier2_Standard',
-          tierName: 'Tier 2: Standard (Baseline)',
-          name: 'Qwen2.5-7B-Instruct',
-          architecture: 'Qwen 2.5',
-          filename: 'Qwen2.5-7B-Instruct-Q4_K_M.gguf',
-          downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf',
-          sizeGb: 4.68,
-          quantization: 'Q4_K_M',
-          contextWindow: 8192,
-          gpuLayers: 33,
-          description: 'Optimal balance of deep reasoning, precise citation grounding, and speed on 16GB Apple Silicon.',
-          recommendedRam: '10 – 18 GB',
-          isDownloaded: true,
-          isActive: true,
-          benchmarks: {
-            mmlu: 76.2,
-            gsm8k: 85.5,
-            math: 72.8,
-            humaneval: 81.7,
-            gpqa: 44.5,
-            tokensPerSec: 38.0,
-            strengths: 'Alexandria default: exceptional citation attribution, low hallucination, and high code quality.',
-          },
-        },
-        {
-          id: 'llama-3.2-3b',
-          tier: 'Tier1_Lean',
-          tierName: 'Tier 1: Lean',
-          name: 'Llama-3.2-3B-Instruct',
-          architecture: 'Llama 3.2',
-          filename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-          downloadUrl: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
-          sizeGb: 2.2,
-          quantization: 'Q4_K_M',
-          contextWindow: 4096,
-          gpuLayers: 28,
-          description: 'Ultra-low memory footprint for machines with < 10 GB available RAM. Fast latency.',
-          recommendedRam: '< 10 GB',
-          isDownloaded: false,
-          isActive: false,
-          benchmarks: {
-            mmlu: 63.4,
-            gsm8k: 77.0,
-            math: 48.0,
-            humaneval: 61.0,
-            gpqa: 32.5,
-            tokensPerSec: 56.0,
-            strengths: 'Meta edge model with low latency, natural conversational cadence, and rapid question answering.',
-          },
-        },
-        {
-          id: 'qwen-2.5-14b',
-          tier: 'Tier3_MaxReasoning',
-          tierName: 'Tier 3: Max Reasoning',
-          name: 'Qwen2.5-14B-Instruct',
-          architecture: 'Qwen 2.5',
-          filename: 'Qwen2.5-14B-Instruct-Q4_K_M.gguf',
-          downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-GGUF/resolve/main/qwen2.5-14b-instruct-q4_k_m.gguf',
-          sizeGb: 8.5,
-          quantization: 'Q4_K_M',
-          contextWindow: 8192,
-          gpuLayers: 49,
-          description: 'Maximum reasoning capability for high-memory workstations (> 18 GB RAM or 16GB+ VRAM).',
-          recommendedRam: '> 18 GB',
-          isDownloaded: false,
-          isActive: false,
-          benchmarks: {
-            mmlu: 81.2,
-            gsm8k: 89.7,
-            math: 80.2,
-            humaneval: 84.8,
-            gpqa: 53.8,
-            tokensPerSec: 22.0,
-            strengths: 'Heavyweight reasoning model with 16k context retention, top-tier coding ability, and master-level technical depth.',
-          },
-        },
-      ];
-    }
+  async getEngineStatus(): Promise<EngineStatus> {
+    if (!isTauri()) return { state: 'ready', modelId: 'qwen3.5-9b', modelName: 'Qwen3.5 9B', runner: 'Built-in', reasoning: 'toggle' };
+    return safe(async () => toEngine(await invoke('get_engine_status')), { state: 'idle' }, 'get_engine_status');
+  },
 
-    try {
-      const res = await invoke<any[]>('list_available_models');
-      return res.map((m) => ({
-        id: m.id,
-        tier: m.tier,
-        tierName: m.tier_name,
-        name: m.name,
-        architecture: m.architecture || 'Open Architecture',
-        filename: m.filename,
-        downloadUrl: m.download_url || '',
-        sizeGb: m.size_gb,
-        quantization: m.quantization,
-        contextWindow: m.context_window,
-        gpuLayers: m.gpu_layers,
-        description: m.description,
-        recommendedRam: m.recommended_ram,
-        isDownloaded: m.is_downloaded,
-        isActive: m.is_active,
-        downloadProgressPct: m.download_progress_pct,
-        isDownloading: m.is_downloading,
-        benchmarks: m.benchmarks
-          ? {
-              mmlu: m.benchmarks.mmlu,
-              gsm8k: m.benchmarks.gsm8k,
-              math: m.benchmarks.math,
-              humaneval: m.benchmarks.humaneval,
-              gpqa: m.benchmarks.gpqa,
-              tokensPerSec: m.benchmarks.tokens_per_sec,
-              strengths: m.benchmarks.strengths,
-            }
-          : undefined,
-      }));
-    } catch (err) {
-      console.warn('Failed to list models via IPC:', err);
-      return [];
-    }
+  async listModels(): Promise<ModelOption[]> {
+    if (!isTauri()) return mock.models;
+    return safe(async () => (await invoke<any[]>('list_available_models')).map(toModel), [], 'list_available_models');
   },
 
   async downloadModel(modelId: string): Promise<void> {
     if (!isTauri()) return;
     await invoke('download_model', { modelId });
-  },
-
-  async getModelDownloadProgress(): Promise<Record<string, any>> {
-    if (!isTauri()) return {};
-    try {
-      return await invoke<Record<string, any>>('get_model_download_progress');
-    } catch {
-      return {};
-    }
   },
 
   async cancelModelDownload(modelId: string): Promise<void> {
@@ -241,465 +168,326 @@ export const api = {
     await invoke('delete_model', { modelId });
   },
 
-  async checkInferenceRunners(): Promise<RunnerInfo[]> {
-    if (!isTauri()) {
-      return [
-        { name: 'llama-server (Native Metal)', port: 8080, isOnline: true, latencyMs: 1, activeModel: 'Qwen2.5-7B-Instruct (Metal)' },
-        { name: 'Ollama', port: 11434, isOnline: false },
-        { name: 'LM Studio', port: 1234, isOnline: false },
-      ];
-    }
-    try {
-      const res = await invoke<any[]>('check_inference_runners');
-      return res.map((r) => ({
-        name: r.name,
-        port: r.port,
-        isOnline: r.is_online,
-        latencyMs: r.latency_ms,
-        activeModel: r.active_model,
-      }));
-    } catch (err) {
-      console.warn('Failed to check inference runners:', err);
-      return [];
-    }
+  async switchModel(modelId: string): Promise<string> {
+    if (!isTauri()) return modelId;
+    return invoke<string>('switch_active_model', { modelId });
   },
 
-  async switchActiveModel(modelId: string): Promise<string> {
-    if (!isTauri()) return `Active model switched to ${modelId}`;
-    return await invoke<string>('switch_active_model', { modelId });
+  async checkRunners(): Promise<RunnerInfo[]> {
+    if (!isTauri()) return [{ name: 'Built-in (llama.cpp)', port: 51607, isOnline: true, activeModel: 'Qwen3.5 9B' }];
+    return safe(async () => (await invoke<any[]>('check_inference_runners')).map((r) => ({
+      name: r.name,
+      port: r.port,
+      isOnline: r.is_online,
+      latencyMs: r.latency_ms ?? undefined,
+      activeModel: r.active_model ?? undefined,
+    })), [], 'check_inference_runners');
   },
 
-  async searchCorpus(query: string, topK: number = 5, pinnedArticles: string[] = []): Promise<CitationEvidence[]> {
-    if (!isTauri()) {
-      return [
-        {
-          index: 1,
-          chunkId: 'chunk_8849201',
-          articleId: 28491,
-          articleTitle: 'Fast ion conductor',
-          sectionPath: 'Applications > Solid electrolytes',
-          text: 'Solid ion conductors allow the rapid migration of ions through a rigid crystal lattice. In solid-state battery applications, these materials substitute flammable liquid organic electrolytes to enhance electrochemical stability and energy density.',
-          score: 0.0321,
-          stratum: 0,
-        },
-        {
-          index: 2,
-          chunkId: 'chunk_4920194',
-          articleId: 19482,
-          articleTitle: 'Solid-state battery',
-          sectionPath: 'Failure mechanisms > Dendrite growth',
-          text: 'Dendrite penetration across ceramic separators remains the principal failure mechanism during high-rate charging. Localized current constriction at grain boundaries induces non-uniform lithium dissolution and short-circuits.',
-          score: 0.0298,
-          stratum: 0,
-        },
-      ];
-    }
-
-    try {
+  // ------------------------------------------------------------------ library
+  async searchCorpus(query: string, topK = 5, pinnedTitles: string[] = [], restrictToPinned = false): Promise<CitationEvidence[]> {
+    if (!isTauri()) return mock.search(query, topK);
+    return safe(async () => {
       const results = await invoke<GroundedChunkResult[]>('search_corpus', {
+        request: { query, top_k: topK, pinned_articles: pinnedTitles, restrict_to_pinned: restrictToPinned },
+      });
+      return results.map(toEvidence);
+    }, [], 'search_corpus');
+  },
+
+  async searchTitles(query: string, limit = 8): Promise<string[]> {
+    if (!isTauri()) {
+      const q = query.toLowerCase();
+      return mock.articles.map((a) => a.title).filter((t) => t.toLowerCase().includes(q)).slice(0, limit);
+    }
+    return safe(() => invoke<string[]>('search_titles', { query, limit }), [], 'search_titles');
+  },
+
+  async getCorpusStats(): Promise<{ passages: number }> {
+    if (!isTauri()) return { passages: mock.articles.reduce((n, a) => n + a.sections.length, 0) };
+    return safe(() => invoke<{ passages: number }>('get_corpus_stats'), { passages: 0 }, 'get_corpus_stats');
+  },
+
+  async getFullArticle(title: string): Promise<FullArticleRecord> {
+    const empty: FullArticleRecord = { title, sections: [], fullText: '', found: false };
+    if (!isTauri()) {
+      const a = mock.articles.find((x) => x.title.toLowerCase() === title.toLowerCase());
+      if (!a) return empty;
+      return { title: a.title, sections: a.sections, fullText: a.sections.map((s) => `## ${s.sectionPath}\n\n${s.text}`).join('\n\n'), found: true };
+    }
+    return safe(() => invoke<FullArticleRecord>('get_full_article', { title }), empty, 'get_full_article');
+  },
+
+  // ------------------------------------------------------------------ generation
+  /**
+   * Stream an answer. `passages === null` asks the model directly; an array (possibly empty)
+   * grounds the answer in those sources. Errors come back in the result, never thrown.
+   */
+  async streamChat(
+    req: {
+      query: string;
+      history: Array<{ role: string; content: string }>;
+      passages: CitationEvidence[] | null;
+      attachment?: { title: string; content: string };
+      think?: boolean;
+    },
+    handlers: StreamHandlers
+  ): Promise<StreamResult> {
+    let answer = '';
+    let reasoning = '';
+    let error: string | undefined;
+
+    if (!isTauri()) {
+      const text = mock.answer(req.passages);
+      for (const part of text.split(/(\s+)/)) {
+        answer += part;
+        handlers.onToken(part);
+        await new Promise((r) => setTimeout(r, 12));
+      }
+      return { answer, reasoning };
+    }
+
+    const channel = new Channel<string>();
+    channel.onmessage = (raw: string) => {
+      let ev: { t: string; v: string };
+      try {
+        ev = JSON.parse(raw);
+      } catch {
+        ev = { t: 'token', v: raw };
+      }
+      if (ev.t === 'token') {
+        answer += ev.v;
+        handlers.onToken(ev.v);
+      } else if (ev.t === 'reasoning') {
+        reasoning += ev.v;
+        handlers.onReasoning?.(ev.v);
+      } else if (ev.t === 'error') {
+        error = ev.v;
+      }
+    };
+
+    try {
+      await invoke('stream_chat', {
         request: {
-          query,
-          top_k: topK,
-          pinned_articles: pinnedArticles,
+          query: req.query,
+          history: req.history,
+          passages: req.passages ? req.passages.map(fromEvidence) : null,
+          referenced_note: req.attachment ?? null,
+          think: !!req.think,
         },
-      });
-
-      return results.map((r, i) => ({
-        index: i + 1,
-        chunkId: `chunk_${r.chunk_id}`,
-        articleId: r.article_id,
-        articleTitle: r.article_title,
-        sectionPath: r.section_path,
-        text: r.text,
-        score: r.rrf_score,
-        stratum: (r.stratum === 0 ? 0 : 1) as 0 | 1,
-      }));
-    } catch (err) {
-      console.error('search_corpus IPC error:', err);
-      return [];
-    }
-  },
-
-  async directChat(
-    query: string,
-    history: Array<{ role: string; content: string }> = [],
-    port: number = 8080,
-    referencedNote?: { title: string; content: string }
-  ): Promise<string> {
-    if (!isTauri()) {
-      if (referencedNote) {
-        return `Referenced Note analysis ("${referencedNote.title}"): I evaluated your note against your prompt "${query}". The note contains ${referencedNote.content.split(/\s+/).length} words.`;
-      }
-      const clean = query.trim().toLowerCase();
-      if (clean.includes('hello') || clean.includes('hi') || clean.includes('hey')) {
-        return "Hello! I am Alexandria, your privacy-first local AI assistant. How can I help you today?";
-      }
-      if (clean.includes('1+1') || clean.includes('1 + 1')) {
-        return "1 + 1 = 2.";
-      }
-      return `Direct response: I received your inquiry "${query}". In Direct LLM Mode, Alexandria invokes the local neural model directly without corpus retrieval or synthesis constraints.`;
-    }
-
-    try {
-      return await invoke<string>('direct_chat', {
-        request: {
-          query,
-          history,
-          port,
-          referenced_note: referencedNote,
-        },
+        onEvent: channel,
       });
     } catch (err) {
-      console.warn('direct_chat IPC failed:', err);
-      return `Direct response: ${err}`;
+      error = String(err);
     }
+    return { answer, reasoning, error };
   },
 
-  async synthesizeAnswer(
-    query: string,
-    passages: CitationEvidence[],
-    port: number = 8080,
-    referencedNote?: { title: string; content: string }
-  ): Promise<string> {
-    if (!isTauri()) {
-      if (referencedNote) {
-        return `Grounded note synthesis for "${referencedNote.title}": Drawing from your note and local corpus, solid electrolyte interfaces significantly reduce lithium dendrite propagation [1].`;
-      }
-      return `According to verified local sources, dendrite penetration across ceramic separators is the principal degradation mode [2]. Solid ion conductors provide high ionic transference numbers which significantly suppresses electrodeposition instability [1].`;
-    }
-
-    try {
-      const groundedPassages: GroundedChunkResult[] = passages.map((p) => ({
-        chunk_id: parseInt(p.chunkId.replace('chunk_', ''), 10) || 1,
-        article_id: p.articleId,
-        article_title: p.articleTitle,
-        section_path: p.sectionPath,
-        stratum: p.stratum,
-        text: p.text,
-        rrf_score: p.score,
-      }));
-
-      return await invoke<string>('synthesize_answer', {
-        request: {
-          query,
-          passages: groundedPassages,
-          port,
-          referenced_note: referencedNote,
-        },
-      });
-    } catch (err) {
-      console.warn('synthesize_answer IPC failed, using grounded fallback summary:', err);
-      if (passages.length > 0) {
-        return `Based on local corpus evidence: ${passages[0].articleTitle} indicates that ${passages[0].text.slice(0, 150)}... [1].`;
-      }
-      return 'No grounded passages available to synthesize an answer.';
-    }
-  },
-
-  async loadNotebookState(id: string = 'default_notebook'): Promise<NotebookRecord | null> {
-    if (!isTauri()) return null;
-    try {
-      return await invoke<NotebookRecord | null>('load_notebook_state', { id });
-    } catch (err) {
-      console.error('load_notebook_state IPC error:', err);
-      return null;
-    }
-  },
-
-  async saveNotebookState(record: NotebookRecord): Promise<void> {
+  async cancelGeneration(): Promise<void> {
     if (!isTauri()) return;
-    try {
-      await invoke('save_notebook_state', { record });
-    } catch (err) {
-      console.error('save_notebook_state IPC error:', err);
-    }
+    await invoke('cancel_generation').catch(() => {});
   },
 
-  async getPinnedSources(): Promise<PinnedSource[]> {
-    if (!isTauri()) {
-      return [
-        { id: '1', title: 'Solid-state battery', pinnedAt: '2026-11-06' },
-        { id: '2', title: 'Fast ion conductor', pinnedAt: '2026-11-06' },
-        { id: '3', title: 'Lithium dendrite', pinnedAt: '2026-11-06' },
-      ];
-    }
-    try {
-      const records = await invoke<PinnedSourceRecord[]>('get_pinned_sources');
-      return records.map((r) => ({
-        id: r.id,
-        title: r.title,
-        pinnedAt: r.pinned_at,
-      }));
-    } catch (err) {
-      console.error('get_pinned_sources IPC error:', err);
-      return [];
-    }
+  // ------------------------------------------------------------------ notebooks
+  async listNotebooks(): Promise<NotebookSummary[]> {
+    if (!isTauri()) return [...mock.notebooks.values()].map((n) => ({ id: n.id, title: n.title, content: n.content, createdAt: n.created_at, updatedAt: n.updated_at }));
+    return safe(async () => (await invoke<NotebookRecord[]>('list_notebooks')).map((r) => ({
+      id: r.id, title: r.title, content: r.content, createdAt: r.created_at, updatedAt: r.updated_at,
+    })), [], 'list_notebooks');
   },
 
-  async addPinnedSource(title: string): Promise<PinnedSource | null> {
-    if (!isTauri()) {
-      return { id: Date.now().toString(), title, pinnedAt: new Date().toISOString() };
-    }
-    try {
-      const record = await invoke<PinnedSourceRecord>('add_pinned_source', { title });
-      return {
-        id: record.id,
-        title: record.title,
-        pinnedAt: record.pinned_at,
-      };
-    } catch (err) {
-      console.error('add_pinned_source IPC error:', err);
-      return null;
-    }
+  async loadNotebook(id: string): Promise<NotebookRecord | null> {
+    if (!isTauri()) return mock.notebooks.get(id) ?? null;
+    return safe(() => invoke<NotebookRecord | null>('load_notebook_state', { id }), null, 'load_notebook_state');
   },
 
-  async removePinnedSource(id: string): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      await invoke('remove_pinned_source', { id });
-    } catch (err) {
-      console.error('remove_pinned_source IPC error:', err);
-    }
-  },
-
-  async listProjectNotes(): Promise<import('../types').ProjectNote[]> {
-    if (!isTauri()) {
-      return [
-        {
-          id: 'note_dendrites',
-          title: 'Dendrites',
-          filename: 'Dendrites.md',
-          content: `# Dendrite Formation Analysis\n\nLocalized current constriction at grain boundaries induces non-uniform lithium dissolution and short-circuits [2].\n\nMitigation relies on interfacial mechanical pressure and [[Fast ion conductor]] solid electrolytes.`,
-          updatedAt: '2026-11-06',
-          folder: 'Literature',
-        },
-        {
-          id: 'note_ionic_calc',
-          title: 'Ionic Calculations',
-          filename: 'Ionic_calc.md',
-          content: `# Ionic Transport Dynamics\n\nNernst-Einstein conductivity calculation:\n$$\\sigma = \\frac{n q^2 D}{k_B T}$$\n\nLithium transference number $t_{\\text{Li}^+} \\ge 0.85$ required for suppression of space-charge layer growth [1].`,
-          updatedAt: '2026-11-06',
-          folder: 'Calculations',
-        }
-      ];
-    }
-    try {
-      const records = await invoke<any[]>('list_project_notes');
-      return records.map((r) => ({
-        id: r.id,
-        title: r.title,
-        filename: r.filename,
-        content: r.content,
-        updatedAt: r.updated_at,
-        folder: r.folder || 'General',
-      }));
-    } catch (err) {
-      console.error('list_project_notes IPC error:', err);
-      return [];
-    }
-  },
-
-  async saveProjectNote(note: import('../types').ProjectNote): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      await invoke('save_project_note', {
-        note: {
-          id: note.id,
-          title: note.title,
-          filename: note.filename,
-          content: note.content || '',
-          updated_at: note.updatedAt,
-          folder: note.folder || 'General',
-        }
-      });
-    } catch (err) {
-      console.error('save_project_note IPC error:', err);
-    }
-  },
-
-  async getProjectNote(id: string): Promise<import('../types').ProjectNote | null> {
-    if (!isTauri()) return null;
-    try {
-      const record = await invoke<any | null>('get_project_note', { id });
-      if (!record) return null;
-      return {
-        id: record.id,
-        title: record.title,
-        filename: record.filename,
-        content: record.content,
-        updatedAt: record.updated_at,
-        folder: record.folder || 'General',
-      };
-    } catch (err) {
-      console.error('get_project_note IPC error:', err);
-      return null;
-    }
-  },
-
-  async deleteProjectNote(id: string): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      await invoke('delete_project_note', { id });
-    } catch (err) {
-      console.error('delete_project_note IPC error:', err);
-    }
-  },
-
-  async listNotebooks(): Promise<import('../types').NotebookSummary[]> {
-    if (!isTauri()) {
-      return [
-        {
-          id: 'default_notebook',
-          title: 'Solid-State Battery Chemistry',
-          content: '',
-          createdAt: Date.now() - 86400000,
-          updatedAt: Date.now(),
-        },
-        {
-          id: 'quantum_computing',
-          title: 'Quantum Topological Qubits',
-          content: '# Quantum Error Correction\n\nSurface code fault tolerance and Majorana fermions.',
-          createdAt: Date.now() - 172800000,
-          updatedAt: Date.now() - 40000000,
-        },
-      ];
-    }
-    try {
-      const records = await invoke<any[]>('list_notebooks');
-      return records.map((r) => ({
-        id: r.id,
-        title: r.title,
-        content: r.content,
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      }));
-    } catch (err) {
-      console.error('list_notebooks IPC error:', err);
-      return [];
-    }
+  async saveNotebook(record: NotebookRecord): Promise<void> {
+    if (!isTauri()) { mock.notebooks.set(record.id, { ...mock.notebooks.get(record.id), ...record }); return; }
+    await safe(() => invoke('save_notebook_state', { record }), undefined, 'save_notebook_state');
   },
 
   async deleteNotebook(id: string): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      await invoke('delete_notebook', { id });
-    } catch (err) {
-      console.error('delete_notebook IPC error:', err);
-    }
+    if (!isTauri()) { mock.notebooks.delete(id); return; }
+    await safe(() => invoke('delete_notebook', { id }), undefined, 'delete_notebook');
   },
 
-  async listChatThreads(notebookId: string): Promise<import('../types').ChatThread[]> {
+  // ------------------------------------------------------------------ notes
+  async listNotes(notebookId: string): Promise<ProjectNote[]> {
+    if (!isTauri()) return [...mock.notes.values()].filter((n) => n.notebookId === notebookId);
+    return safe(async () => (await invoke<any[]>('list_project_notes', { notebookId })).map(toNote), [], 'list_project_notes');
+  },
+
+  async saveNote(note: ProjectNote): Promise<void> {
+    if (!isTauri()) { mock.notes.set(note.id, note); return; }
+    await safe(() => invoke('save_project_note', {
+      note: {
+        id: note.id,
+        title: note.title,
+        filename: note.filename,
+        content: note.content || '',
+        updated_at: note.updatedAt,
+        folder: note.folder || null,
+        notebook_id: note.notebookId || null,
+      },
+    }), undefined, 'save_project_note');
+  },
+
+  async getNote(id: string): Promise<ProjectNote | null> {
+    if (!isTauri()) return mock.notes.get(id) ?? null;
+    return safe(async () => {
+      const r = await invoke<any | null>('get_project_note', { id });
+      return r ? toNote(r) : null;
+    }, null, 'get_project_note');
+  },
+
+  async deleteNote(id: string): Promise<void> {
+    if (!isTauri()) { mock.notes.delete(id); return; }
+    await safe(() => invoke('delete_project_note', { id }), undefined, 'delete_project_note');
+  },
+
+  // ------------------------------------------------------------------ pinned sources
+  async listPins(notebookId: string): Promise<PinnedSource[]> {
+    if (!isTauri()) return mock.pins.filter((p) => p.nb === notebookId);
+    return safe(async () => (await invoke<any[]>('get_pinned_sources', { notebookId })).map((r) => ({
+      id: r.id, title: r.title, pinnedAt: r.pinned_at,
+    })), [], 'get_pinned_sources');
+  },
+
+  async addPin(notebookId: string, title: string): Promise<PinnedSource | null> {
     if (!isTauri()) {
-      return [
-        {
-          id: 'default_thread',
-          notebookId,
-          title: 'Solid-State Electrolyte Synthesis',
-          messages: [
-            {
-              id: '1',
-              role: 'user',
-              content: 'What are the main degradation mechanisms in solid-state lithium batteries?',
-              timestamp: '10:42 AM',
-            },
-            {
-              id: '2',
-              role: 'assistant',
-              content: 'Dendrite penetration across ceramic separators remains the principal failure mechanism during high-rate charging [2]. Solid ion conductors with high shear modulus provide mechanical suppression against lithium filament propagation [1].',
-              timestamp: '10:42 AM',
-            },
-          ],
-          createdAt: Date.now() - 86400000,
-          updatedAt: Date.now(),
-        },
-      ];
+      const p = { id: `pin_${Date.now()}`, title, pinnedAt: new Date().toISOString(), nb: notebookId };
+      mock.pins.push(p);
+      return p;
     }
-    try {
-      const records = await invoke<any[]>('list_chat_threads', { notebookId });
-      return records.map((r) => {
-        let messages = [];
-        try {
-          messages = JSON.parse(r.messages_json);
-        } catch {
-          messages = [];
-        }
-        return {
-          id: r.id,
-          notebookId: r.notebook_id,
-          title: r.title,
-          messages,
-          createdAt: r.created_at,
-          updatedAt: r.updated_at,
-        };
-      });
-    } catch (err) {
-      console.error('list_chat_threads IPC error:', err);
-      return [];
-    }
+    return safe(async () => {
+      const r = await invoke<any>('add_pinned_source', { notebookId, title });
+      return { id: r.id, title: r.title, pinnedAt: r.pinned_at };
+    }, null, 'add_pinned_source');
   },
 
-  async saveChatThread(thread: import('../types').ChatThread): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      await invoke('save_chat_thread', {
-        thread: {
-          id: thread.id,
-          notebook_id: thread.notebookId,
-          title: thread.title,
-          messages_json: JSON.stringify(thread.messages),
-          created_at: thread.createdAt,
-          updated_at: thread.updatedAt,
-        },
-      });
-    } catch (err) {
-      console.error('save_chat_thread IPC error:', err);
-    }
+  async removePin(id: string): Promise<void> {
+    if (!isTauri()) { mock.pins = mock.pins.filter((p) => p.id !== id); return; }
+    await safe(() => invoke('remove_pinned_source', { id }), undefined, 'remove_pinned_source');
   },
 
-  async deleteChatThread(id: string): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      await invoke('delete_chat_thread', { id });
-    } catch (err) {
-      console.error('delete_chat_thread IPC error:', err);
-    }
+  // ------------------------------------------------------------------ chat threads
+  async listThreads(notebookId: string): Promise<ChatThread[]> {
+    if (!isTauri()) return mock.threads.filter((t) => t.notebookId === notebookId);
+    return safe(async () => (await invoke<any[]>('list_chat_threads', { notebookId })).map((r) => {
+      let messages = [];
+      try { messages = JSON.parse(r.messages_json); } catch { messages = []; }
+      return { id: r.id, notebookId: r.notebook_id, title: r.title, messages, createdAt: r.created_at, updatedAt: r.updated_at };
+    }), [], 'list_chat_threads');
   },
 
-  async getFullArticle(title: string): Promise<import('../types').FullArticleRecord> {
+  async saveThread(thread: ChatThread): Promise<void> {
     if (!isTauri()) {
-      return {
-        title,
-        sections: [
-          {
-            sectionPath: 'Overview',
-            text: `Comprehensive encyclopedia document for [[${title}]]. Fully indexed within the local Alexandria repository with dense vectors and BM25 postings lists.`,
-          },
-          {
-            sectionPath: 'Historical Context & Fundamentals',
-            text: `First synthesized and investigated in academic literature to overcome interfacial impedance bottlenecks. Demonstrates high ionic conductivity at ambient room temperatures.`,
-          },
-          {
-            sectionPath: 'Electrochemical Performance',
-            text: `Exhibits broad electrochemical stability window up to 4.5V vs Li/Li+. Compatible with high-nickel NMC-811 cathodes and pure lithium metal anodes.`,
-          },
-        ],
-        fullText: `# ${title}\n\nComprehensive local encyclopedia document.\n\n## Overview\n\nFully indexed within the local Alexandria repository with dense vectors and BM25 postings lists.\n\n## Historical Context\n\nFirst synthesized to overcome interfacial impedance.\n\n## Electrochemical Performance\n\nExhibits broad electrochemical stability window.`,
-      };
+      mock.threads = [thread, ...mock.threads.filter((t) => t.id !== thread.id)];
+      return;
     }
-    try {
-      return await invoke<import('../types').FullArticleRecord>('get_full_article', { title });
-    } catch (err) {
-      console.error('get_full_article IPC error:', err);
-      return {
-        title,
-        sections: [
-          {
-            sectionPath: 'Overview',
-            text: `Local reference entry for [[${title}]].`,
-          },
-        ],
-        fullText: `# ${title}\n\nLocal reference entry.`,
-      };
-    }
+    await safe(() => invoke('save_chat_thread', {
+      thread: {
+        id: thread.id,
+        notebook_id: thread.notebookId,
+        title: thread.title,
+        messages_json: JSON.stringify(thread.messages),
+        created_at: thread.createdAt,
+        updated_at: thread.updatedAt,
+      },
+    }), undefined, 'save_chat_thread');
+  },
+
+  async deleteThread(id: string): Promise<void> {
+    if (!isTauri()) { mock.threads = mock.threads.filter((t) => t.id !== id); return; }
+    await safe(() => invoke('delete_chat_thread', { id }), undefined, 'delete_chat_thread');
+  },
+
+  // ------------------------------------------------------------------ settings (key/value)
+  async getSetting(key: string): Promise<string | null> {
+    if (!isTauri()) return localStorage.getItem(`mock_setting_${key}`);
+    return safe(() => invoke<string | null>('get_setting', { key }), null, 'get_setting');
+  },
+
+  async setSetting(key: string, value: string): Promise<void> {
+    if (!isTauri()) { localStorage.setItem(`mock_setting_${key}`, value); return; }
+    await safe(() => invoke('set_setting', { key, value }), undefined, 'set_setting');
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// Browser-only mock (npm run dev without Tauri)
+// ---------------------------------------------------------------------------------------------
+
+const mockArticles = [
+  {
+    title: 'Constitution of the United States',
+    sections: [
+      { sectionPath: 'Preamble', text: 'We the People of the United States, in Order to form a more perfect Union, establish Justice, insure domestic Tranquility, provide for the common defence, promote the general Welfare, and secure the Blessings of Liberty to ourselves and our Posterity, do ordain and establish this Constitution.' },
+      { sectionPath: 'Article I > Legislative branch', text: 'All legislative Powers herein granted shall be vested in a Congress of the United States, which shall consist of a Senate and House of Representatives.' },
+      { sectionPath: 'Ratification', text: 'The Constitution became operative on June 21, 1788, when New Hampshire became the ninth state to ratify it.' },
+    ],
+  },
+  {
+    title: 'Federalist Papers',
+    sections: [
+      { sectionPath: 'Overview', text: 'The Federalist Papers are 85 essays written by Alexander Hamilton, James Madison, and John Jay under the pseudonym "Publius" to promote ratification of the Constitution.' },
+      { sectionPath: 'Federalist No. 10', text: 'Madison argues that a large republic is the best guard against the dangers of faction.' },
+    ],
+  },
+  { title: 'Bill of Rights (United States)', sections: [{ sectionPath: 'Overview', text: 'The first ten amendments to the Constitution, ratified on December 15, 1791.' }] },
+  { title: 'Articles of Confederation', sections: [{ sectionPath: 'Overview', text: 'The first constitution of the United States, in force from 1781 until 1789.' }] },
+];
+
+let chunkId = 1000;
+const mockChunks = mockArticles.flatMap((a, ai) =>
+  a.sections.map((s) => ({ chunk_id: chunkId++, article_id: ai + 1, article_title: a.title, section_path: s.sectionPath, stratum: 0, text: s.text, rrf_score: 0.03 }))
+);
+
+const now = Date.now();
+const mock = {
+  profile: {
+    tier: 'Tier2_Standard',
+    availableRamGb: 9.4,
+    totalRamGb: 16,
+    cpuCores: 10,
+    accelerator: 'Metal',
+    chipName: 'Apple M5',
+    generatorModel: 'Qwen3.5 9B',
+    quantization: 'Q4_K_M',
+    contextWindow: 32768,
+    gpuLayers: 999,
+    rerankerEngine: 'FlashRank',
+  } as HardwareProfile,
+  articles: mockArticles,
+  notebooks: new Map<string, NotebookRecord>([
+    ['default_notebook', { id: 'default_notebook', title: 'Founding of the United States', content: '# Founding of the United States\n\nThe Constitution became operative in 1788 [1].\n\n## Open questions\n\n- Why did the Articles of Confederation fail?\n- How did the Federalist Papers shape ratification?', created_at: now - 864e5, updated_at: now }],
+  ]),
+  notes: new Map<string, ProjectNote>([
+    ['note_1', { id: 'note_1', title: 'Ratification timeline', filename: 'Ratification timeline.md', content: '# Ratification timeline\n\n- 1787: Convention\n- 1788: Ninth state ratifies', updatedAt: new Date().toISOString(), folder: 'Drafts', notebookId: 'default_notebook' }],
+  ]),
+  pins: [
+    { id: 'pin_1', title: 'Constitution of the United States', pinnedAt: '1', nb: 'default_notebook' },
+    { id: 'pin_2', title: 'Federalist Papers', pinnedAt: '2', nb: 'default_notebook' },
+  ] as Array<PinnedSource & { nb: string }>,
+  threads: [] as ChatThread[],
+  models: [
+    { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', family: 'Qwen', tier: 'lean', sizeGb: 2.74, minRamGb: 8, reasoning: 'toggle', bestFor: 'Fast everyday Q&A', isDownloaded: false },
+    { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', family: 'Qwen', tier: 'standard', sizeGb: 5.68, minRamGb: 12, reasoning: 'toggle', bestFor: 'Best all-rounder for 16 GB', isDownloaded: true, isActive: true, isRecommended: true },
+    { id: 'gemma-4-12b', name: 'Gemma 4 12B', family: 'Gemma', tier: 'standard', sizeGb: 7.12, minRamGb: 16, reasoning: 'toggle', bestFor: 'Long-form writing & summaries', isDownloaded: false, isDownloading: true, downloadProgressPct: 42 },
+    { id: 'deepseek-r1-0528-qwen3-8b', name: 'DeepSeek R1 0528 (Qwen3 8B)', family: 'DeepSeek', tier: 'standard', sizeGb: 5.03, minRamGb: 12, reasoning: 'always', bestFor: 'Step-by-step reasoning & math', isDownloaded: false },
+    { id: 'qwen3.8-27b', name: 'Qwen3.8 27B', family: 'Qwen', tier: 'max', sizeGb: 16.56, minRamGb: 32, reasoning: 'toggle', bestFor: 'Strongest overall', isDownloaded: false },
+  ].map((m) => ({ filename: '', downloadUrl: '', quantization: 'Q4_K_M', contextWindow: 32768, legacy: false, isActive: false, isRecommended: false, isDownloading: false, ...m })) as ModelOption[],
+  search(query: string, topK: number): CitationEvidence[] {
+    const words = query.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
+    const scored = mockChunks
+      .map((c) => ({ c, s: words.filter((w) => (c.text + c.article_title).toLowerCase().includes(w)).length }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s);
+    return (scored.length ? scored.map((x) => x.c) : mockChunks).slice(0, topK).map(toEvidence);
+  },
+  answer(passages: CitationEvidence[] | null): string {
+    if (!passages) return 'This is a model-only answer (browser preview). In the desktop app, your local model writes this.';
+    if (!passages.length) return "Nothing in your library matched that. From general knowledge: (browser preview).";
+    return `The Constitution became operative on **June 21, 1788**, when New Hampshire became the ninth state to ratify it [1]. Its ratification was promoted by the *Federalist Papers*, 85 essays by Hamilton, Madison, and Jay [2].\n\n- Ninth state: New Hampshire [1]\n- Authors wrote as "Publius" [2]`;
   },
 };

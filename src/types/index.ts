@@ -7,8 +7,9 @@ export interface HardwareProfile {
   availableRamGb: number;
   totalRamGb: number;
   cpuCores: number;
-  accelerator: 'Metal' | 'DirectML' | 'CUDA' | 'Vulkan' | 'CPU' | string;
+  accelerator: string;
   chipName: string;
+  /** Recommended model name for this machine. */
   generatorModel: string;
   quantization: string;
   contextWindow: number;
@@ -16,45 +17,40 @@ export interface HardwareProfile {
   rerankerEngine: string;
 }
 
-export interface ModelBenchmarks {
-  mmlu: number;
-  gsm8k: number;
-  math: number;
-  humaneval: number;
-  gpqa: number;
-  tokensPerSec: number;
-  strengths: string;
-}
+export type ReasoningMode = 'none' | 'toggle' | 'always';
 
-export interface ModelTierOption {
+export interface ModelOption {
   id: string;
-  tier: HardwareProfileTier;
-  tierName: string;
   name: string;
-  architecture: string;
+  family: string;
+  tier: 'lean' | 'standard' | 'max';
   filename: string;
   downloadUrl: string;
   sizeGb: number;
   quantization: string;
   contextWindow: number;
-  gpuLayers: number;
-  description: string;
-  recommendedRam: string;
+  minRamGb: number;
+  reasoning: ReasoningMode;
+  bestFor: string;
+  legacy: boolean;
   isDownloaded: boolean;
   isActive: boolean;
+  isRecommended: boolean;
+  isDownloading: boolean;
   downloadProgressPct?: number;
-  isDownloading?: boolean;
-  benchmarks?: ModelBenchmarks;
+  downloadError?: string;
 }
 
-export interface DownloadStatus {
-  modelId: string;
-  bytesDownloaded: number;
-  totalBytes: number;
-  progressPct: number;
-  speedMbS: number;
-  isDownloading: boolean;
-  isComplete: boolean;
+export type EngineState = 'idle' | 'loading' | 'ready' | 'external' | 'no_model' | 'error';
+
+export interface EngineStatus {
+  state: EngineState;
+  modelId?: string;
+  modelName?: string;
+  runner?: string;
+  port?: number;
+  contextWindow?: number;
+  reasoning?: ReasoningMode;
   error?: string;
 }
 
@@ -90,6 +86,15 @@ export interface ProjectNote {
   content?: string;
   updatedAt: string;
   folder?: string;
+  notebookId?: string;
+}
+
+/** Something attached to the next chat message as context (a note or a library article). */
+export interface ChatAttachment {
+  id: string;
+  kind: 'note' | 'article';
+  title: string;
+  content: string;
 }
 
 export interface ChatMessage {
@@ -97,9 +102,20 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  /** Model's chain-of-thought, if it produced one. */
+  reasoning?: string;
+  /** Sources retrieved for this answer (indices are notebook-wide). */
   sources?: CitationEvidence[];
-  isStreaming?: boolean;
+  /** 'grounded' = answered from library sources, 'direct' = model only. */
+  mode?: 'grounded' | 'direct';
+  /** Grounded mode, but nothing in the library matched. */
+  noMatches?: boolean;
+  error?: string;
+  /** Titles of attachments sent with a user message. */
+  attachments?: string[];
+  /** Legacy single-attachment field from older saved threads. */
   referencedNoteTitle?: string;
+  isStreaming?: boolean;
 }
 
 export interface ChatThread {
@@ -128,13 +144,7 @@ export interface FullArticleRecord {
   title: string;
   sections: FullArticleSection[];
   fullText: string;
+  found: boolean;
 }
 
-export interface NotebookState {
-  id: string;
-  title: string;
-  canvasMarkdown: string;
-  pinnedArticles: PinnedSource[];
-  projectNotes: ProjectNote[];
-  globalWikiEnabled: boolean;
-}
+export type SourceScope = 'all' | 'pinned';

@@ -4,7 +4,7 @@ title: "Stratified Corpus Ingestion & Storage Architecture (Blueprint B)"
 aliases: ["Corpus Ingestion", "Stratum Storage", "Blueprint B"]
 tags: [storage, wikipedia, lancedb, tantivy, embeddings]
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-13
 status: stable
 prerequisites:
   - "[[system-overview]]"
@@ -38,6 +38,20 @@ To satisfy the deep historical and technical inquiry requirement while respectin
    - **Yield:** Approximately $6,250,000\text{ chunks}$.
 
 3. **Total Corpus Population:** $\approx 9,450,000\text{ chunks}$.
+
+---
+
+## Section Block Segmentation & Path Hierarchy
+
+Section blocks represent semantic divisions derived during wikitext ingestion:
+1. **Stratum A Section Parsing:**
+   - Evaluates Wikipedia wikitext headers (`== Header ==` for level 1, `=== Subheader ===` for level 2).
+   - Generates hierarchical breadcrumbs stored in `section_path` (e.g. `Applications > Solid electrolytes` or `Instruments > NIRCam`).
+   - If a section exceeds the $350\text{ token}$ sliding window, multiple sequential chunks share the identical `section_path`, ordered by `chunk_id`.
+2. **Stratum B & Lead Section Handling:**
+   - Any paragraphs occurring prior to the first `== Header ==` represent the introductory summary.
+   - Standardized as `"Lead Section (Introduction)"` across the database, Tantivy indices, and frontend reader.
+   - Historical artifact: Previous mock stubs and fallback endpoints used the generic placeholder string `"Overview"`. This has been updated to descriptive breadcrumbs and `"Lead Section (Introduction)"` to eliminate ambiguity.
 
 ---
 
@@ -97,3 +111,18 @@ Therefore:
 - Split into verifiable ~2 GB chunks via HTTP range requests or peer-to-peer torrents.
 - Managed transparently by the desktop client's setup wizard during first-run initialization.
 - See [[cross-platform-matrix]].
+
+---
+
+## Seeded Historical Test Corpus (United States Constitution & Early Republic)
+
+For wordy, dense, humanities-based verification of dual-path hybrid search, RRF scoring, and FlashRank reranking, the local corpus includes a full deep-indexed Stratum A corpus (`tools/ingest/seed_us_constitution.py`):
+1. **Constitution of the United States** (12 chunks, Article I–VII, Preamble, Necessary and Proper Clause, Commerce Clause, Supremacy Clause).
+2. **Federalist Papers** (10 chunks, Publius essays, Federalist No. 10 factions, No. 51 checks and balances, No. 70 executive energy, No. 78 judicial review).
+3. **Articles of Confederation** (7 chunks, unicameral structure, state sovereignty, requisition failures, Shays' Rebellion).
+4. **Declaration of Independence** (7 chunks, Second Continental Congress, Committee of Five, Locke's natural rights, 27 grievances against George III).
+5. **Constitutional Convention (United States)** (8 chunks, Philadelphia 1787, Virginia Plan, New Jersey Plan, Great Compromise, Three-Fifths Clause).
+6. **Bill of Rights (United States)** (8 chunks, Massachusetts Compromise, Madison's proposals, Amendments 1–10).
+7. **Alexander Hamilton** (6 chunks, Federalist authorship, 1790 Report on Public Credit, Bank of the United States implied powers doctrine, Burr duel).
+
+All 58 historical chunks are embedded with 256-dimensional Matryoshka vectors and indexed into both `data/corpus.lance` and `data/tantivy_index`.

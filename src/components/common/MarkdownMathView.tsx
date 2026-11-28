@@ -1,357 +1,246 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import katex from 'katex';
-import { BookOpen, Copy, Check } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
+import { Marked, type Token, type Tokens, type TokenizerAndRendererExtension } from 'marked';
 import { CitationEvidence } from '../../types';
+import { CitationChip } from './CitationHoverCard';
 
 interface MarkdownMathViewProps {
   content: string;
   evidenceRegistry?: Record<number, CitationEvidence>;
   onCitationClick?: (evidence: CitationEvidence) => void;
   onPinArticle?: (title: string) => void;
+  onWikiLinkClick?: (title: string) => void;
+  /** Smaller type for chat bubbles. */
+  compact?: boolean;
   className?: string;
-  onDoubleClick?: () => void;
-  title?: string;
 }
 
-interface MarkdownBlock {
-  type: 'h1' | 'h2' | 'h3' | 'blockquote' | 'math-block' | 'code-block' | 'list-item' | 'paragraph' | 'blank';
-  content: string;
-  lang?: string;
+export function cleanTexForKatex(tex: string): string {
+  if (!tex) return '';
+  return tex
+    .replace(/&amp;/g, '&')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&ge;/g, '\\ge')
+    .replace(/&le;/g, '\\le')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
 }
 
-function renderKatexHtml(tex: string, displayMode: boolean): string {
+function katexHtml(tex: string, displayMode: boolean): string {
   try {
-    return katex.renderToString(tex, {
-      displayMode,
-      throwOnError: false,
-    });
-  } catch (err) {
-    console.warn('KaTeX rendering error:', err);
-    return `<span class="text-amber-400/80 font-mono text-xs">${tex}</span>`;
+    return katex.renderToString(cleanTexForKatex(tex), { displayMode, throwOnError: false });
+  } catch {
+    return cleanTexForKatex(tex);
   }
 }
 
-const CodeBlockCard: React.FC<{ code: string; lang?: string }> = ({ code, lang }) => {
+// Same syntax rules as the editor bridge (src/lib/markdown.ts), plus [[WikiLinks]].
+const ext: TokenizerAndRendererExtension[] = [
+  {
+    name: 'mathBlock',
+    level: 'block',
+    start: (src) => src.match(/\$\$/)?.index,
+    tokenizer(src) {
+      const m = /^\$\$([\s\S]+?)\$\$[ \t]*(?:\n|$)/.exec(src);
+      return m ? { type: 'mathBlock', raw: m[0], tex: m[1].trim() } : undefined;
+    },
+    renderer: () => '',
+  },
+  {
+    name: 'mathInline',
+    level: 'inline',
+    start: (src) => src.match(/\$/)?.index,
+    tokenizer(src) {
+      const m = /^\$\$([^$]+?)\$\$/.exec(src) || /^\$(?!\s)((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\d)/.exec(src);
+      return m ? { type: 'mathInline', raw: m[0], tex: m[1], display: m[0].startsWith('$$') } : undefined;
+    },
+    renderer: () => '',
+  },
+  {
+    name: 'wikiLink',
+    level: 'inline',
+    start: (src) => src.match(/\[\[/)?.index,
+    tokenizer(src) {
+      const m = /^\[\[([^\]\n]+)\]\]/.exec(src);
+      return m ? { type: 'wikiLink', raw: m[0], title: m[1] } : undefined;
+    },
+    renderer: () => '',
+  },
+  {
+    name: 'citation',
+    level: 'inline',
+    start: (src) => src.match(/\[\d/)?.index,
+    tokenizer(src) {
+      const m = /^\[(\d{1,4})\](?![(:])/.exec(src);
+      return m ? { type: 'citation', raw: m[0], index: parseInt(m[1], 10) } : undefined;
+    },
+    renderer: () => '',
+  },
+];
+
+const parser = new Marked({ gfm: true, breaks: true });
+parser.use({ extensions: ext });
+
+const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) => {
   const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   return (
-    <div className="my-3 rounded-xl border border-studio-border bg-[#0a0b10] shadow-sm overflow-hidden text-xs font-mono">
-      {/* Terminal Title Bar */}
-      <div className="flex h-8 items-center justify-between border-b border-studio-border/60 bg-studio-card/60 px-3 select-none">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 opacity-60">
-            <span className="h-2 w-2 rounded-full bg-red-400" />
-            <span className="h-2 w-2 rounded-full bg-amber-400" />
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-          </div>
-          {lang && (
-            <span className="text-[10px] uppercase font-bold tracking-wider text-amber-400/90 ml-1">
-              {lang}
-            </span>
-          )}
-        </div>
-
-        <button
-          onClick={handleCopy}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-studio-muted hover:text-white hover:bg-studio-border transition-colors cursor-pointer"
-          title="Copy code to clipboard"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3 w-3 text-emerald-400" />
-              <span className="text-emerald-400 font-sans font-medium">Copied!</span>
-            </>
-          ) : (
-            <>
-              <Copy className="h-3 w-3" />
-              <span className="font-sans">Copy</span>
-            </>
-          )}
-        </button>
-      </div>
-
-      {/* Code Content */}
-      <pre className="p-3.5 overflow-x-auto text-xs leading-relaxed text-gray-200 selection:bg-amber-500/30">
+    <div className="group relative">
+      <pre>
         <code>{code}</code>
       </pre>
+      <div className="absolute right-2 top-2 flex items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
+        {lang && <span className="text-2xs uppercase tracking-wide text-studio-muted">{lang}</span>}
+        <button
+          onClick={() => {
+            navigator.clipboard.writeText(code);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          }}
+          className="flex h-6 w-6 items-center justify-center rounded-md border border-studio-border bg-studio-panel text-studio-muted hover:text-studio-strong"
+          aria-label="Copy code"
+        >
+          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+        </button>
+      </div>
     </div>
   );
 };
-
-function parseMarkdownBlocks(md: string): MarkdownBlock[] {
-  const blocks: MarkdownBlock[] = [];
-  const lines = md.split('\n');
-  let inMathBlock = false;
-  let mathBuffer: string[] = [];
-  let inCodeBlock = false;
-  let codeBuffer: string[] = [];
-  let currentCodeLang = '';
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    // Multiline or single-line math block ($$)
-    if (!inCodeBlock && trimmed.startsWith('$$')) {
-      if (!inMathBlock) {
-        if (trimmed.endsWith('$$') && trimmed.length > 2) {
-          blocks.push({ type: 'math-block', content: trimmed.slice(2, -2).trim() });
-        } else {
-          inMathBlock = true;
-          mathBuffer = [trimmed.slice(2)];
-        }
-        continue;
-      } else {
-        inMathBlock = false;
-        mathBuffer.push(trimmed.slice(0, -2));
-        blocks.push({ type: 'math-block', content: mathBuffer.join('\n').trim() });
-        mathBuffer = [];
-        continue;
-      }
-    }
-
-    if (inMathBlock) {
-      if (trimmed.endsWith('$$')) {
-        inMathBlock = false;
-        mathBuffer.push(trimmed.slice(0, -2));
-        blocks.push({ type: 'math-block', content: mathBuffer.join('\n').trim() });
-        mathBuffer = [];
-      } else {
-        mathBuffer.push(line);
-      }
-      continue;
-    }
-
-    // Code block (```)
-    if (!inMathBlock && trimmed.startsWith('```')) {
-      if (!inCodeBlock) {
-        inCodeBlock = true;
-        currentCodeLang = trimmed.slice(3).trim();
-        codeBuffer = [];
-      } else {
-        inCodeBlock = false;
-        blocks.push({ 
-          type: 'code-block', 
-          content: codeBuffer.join('\n'),
-          lang: currentCodeLang
-        });
-        codeBuffer = [];
-        currentCodeLang = '';
-      }
-      continue;
-    }
-
-    if (inCodeBlock) {
-      codeBuffer.push(line);
-      continue;
-    }
-
-    // Headings, blockquotes, lists
-    if (trimmed.startsWith('# ')) {
-      blocks.push({ type: 'h1', content: line.replace(/^#\s+/, '') });
-    } else if (trimmed.startsWith('## ')) {
-      blocks.push({ type: 'h2', content: line.replace(/^##\s+/, '') });
-    } else if (trimmed.startsWith('### ')) {
-      blocks.push({ type: 'h3', content: line.replace(/^###\s+/, '') });
-    } else if (trimmed.startsWith('> ')) {
-      blocks.push({ type: 'blockquote', content: line.replace(/^>\s+/, '') });
-    } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-      blocks.push({ type: 'list-item', content: line.replace(/^[-*]\s+/, '') });
-    } else if (trimmed.length === 0) {
-      blocks.push({ type: 'blank', content: '' });
-    } else {
-      blocks.push({ type: 'paragraph', content: line });
-    }
-  }
-
-  if (inMathBlock && mathBuffer.length > 0) {
-    blocks.push({ type: 'math-block', content: mathBuffer.join('\n').trim() });
-  }
-  if (inCodeBlock && codeBuffer.length > 0) {
-    blocks.push({ 
-      type: 'code-block', 
-      content: codeBuffer.join('\n'),
-      lang: currentCodeLang
-    });
-  }
-
-  return blocks;
-}
 
 export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
-  content,
-  evidenceRegistry = {},
-  onCitationClick,
-  onPinArticle,
-  className = '',
-  onDoubleClick,
-  title,
+  content, evidenceRegistry = {}, onCitationClick, onPinArticle, onWikiLinkClick, compact, className = '',
 }) => {
-  const blocks = parseMarkdownBlocks(content);
+  const tokens = useMemo(() => parser.lexer(content || ''), [content]);
 
-  // Regex to detect:
-  // 1. Inline display math: $$...$$
-  // 2. Inline math: $...$ (requires non-space bounds)
-  // 3. Inline code: `...`
-  // 4. WikiLink: [[...]]
-  // 5. Citation marker: [1], [2], etc.
-  const inlineTokenRegex = /(\$\$[\s\S]*?\$\$|(?<![\w\\\$])\$(?!\s)[^\$\n]+?(?<!\s)\$(?![\w\\\$])|`[^`\n]+`|\[\[.*?\]\]|\[\d+\])/g;
-
-  const renderInlineElements = (text: string, blockKey: string | number) => {
-    const parts = text.split(inlineTokenRegex);
-
-    return parts.map((part, pIdx) => {
-      const key = `${blockKey}-${pIdx}`;
-
-      // 1. Block/Display Math inside line: $$...$$
-      if (part.startsWith('$$') && part.endsWith('$$') && part.length > 3) {
-        const tex = part.slice(2, -2).trim();
-        return (
-          <span
-            key={key}
-            className="my-1.5 inline-block text-amber-200"
-            dangerouslySetInnerHTML={{ __html: renderKatexHtml(tex, true) }}
-          />
-        );
+  const inline = (toks: Token[] | undefined, key: string): React.ReactNode[] =>
+    (toks ?? []).map((t, i) => {
+      const k = `${key}.${i}`;
+      const any = t as any;
+      switch (t.type) {
+        case 'text':
+          return any.tokens ? <React.Fragment key={k}>{inline(any.tokens, k)}</React.Fragment> : <React.Fragment key={k}>{decodeEntities(any.text)}</React.Fragment>;
+        case 'escape':
+          return <React.Fragment key={k}>{any.text}</React.Fragment>;
+        case 'strong':
+          return <strong key={k}>{inline(any.tokens, k)}</strong>;
+        case 'em':
+          return <em key={k}>{inline(any.tokens, k)}</em>;
+        case 'del':
+          return <del key={k} className="text-studio-muted">{inline(any.tokens, k)}</del>;
+        case 'codespan':
+          return <code key={k}>{decodeEntities(any.text)}</code>;
+        case 'br':
+          return <br key={k} />;
+        case 'link':
+          return (
+            <a key={k} href={any.href} title={any.title || any.href} onClick={(e) => e.preventDefault()}>
+              {inline(any.tokens, k)}
+            </a>
+          );
+        case 'mathInline':
+          return <span key={k} dangerouslySetInnerHTML={{ __html: katexHtml(any.tex, !!any.display) }} />;
+        case 'citation':
+          return (
+            <CitationChip
+              key={k}
+              index={any.index}
+              evidence={evidenceRegistry[any.index]}
+              onOpen={onCitationClick}
+              onPinArticle={onPinArticle}
+            />
+          );
+        case 'wikiLink':
+          return (
+            <button
+              key={k}
+              type="button"
+              className="wikilink"
+              onClick={() => (onWikiLinkClick ? onWikiLinkClick(any.title) : onPinArticle?.(any.title))}
+            >
+              {any.title}
+            </button>
+          );
+        case 'html':
+          return <React.Fragment key={k}>{any.text}</React.Fragment>;
+        default:
+          return <React.Fragment key={k}>{any.raw}</React.Fragment>;
       }
-
-      // 2. Inline Math: $...$
-      if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
-        const tex = part.slice(1, -1).trim();
-        return (
-          <span
-            key={key}
-            className="inline-math px-0.5 text-amber-100/90 font-serif"
-            dangerouslySetInnerHTML={{ __html: renderKatexHtml(tex, false) }}
-          />
-        );
-      }
-
-      // 3. Inline Code: `...`
-      if (part.startsWith('`') && part.endsWith('`') && part.length > 1) {
-        return (
-          <code
-            key={key}
-            className="rounded px-1.5 py-0.5 text-[11px] font-mono font-medium bg-amber-500/10 text-amber-300 border border-amber-500/25 mx-0.5 select-text"
-          >
-            {part.slice(1, -1)}
-          </code>
-        );
-      }
-
-      // 4. WikiLink: [[Article Title]]
-      const wikiMatch = part.match(/^\[\[(.*?)\]\]$/);
-      if (wikiMatch) {
-        const articleTitle = wikiMatch[1];
-        return (
-          <button
-            key={key}
-            onClick={() => onPinArticle && onPinArticle(articleTitle)}
-            title={`Pin or view [[${articleTitle}]]`}
-            className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30 transition-all font-mono cursor-pointer"
-          >
-            <BookOpen className="h-3 w-3 text-emerald-400" />
-            [[{articleTitle}]]
-          </button>
-        );
-      }
-
-      // 5. Citation Badge: [1], [2]
-      const citeMatch = part.match(/^\[(\d+)\]$/);
-      if (citeMatch) {
-        const num = parseInt(citeMatch[1], 10);
-        const evidence = evidenceRegistry[num];
-        return (
-          <button
-            key={key}
-            onClick={() => evidence && onCitationClick && onCitationClick(evidence)}
-            title={evidence ? `${evidence.articleTitle} § ${evidence.sectionPath}` : `Source [${num}]`}
-            className="inline-flex items-center mx-1 px-1.5 py-0.2 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 hover:bg-amber-500/35 border border-amber-500/40 transition-all cursor-pointer shadow-xs hover:scale-105"
-          >
-            [{num}]
-          </button>
-        );
-      }
-
-      // 6. Normal text
-      return <span key={key}>{part}</span>;
     });
-  };
 
-  return (
-    <div
-      onDoubleClick={onDoubleClick}
-      title={title}
-      className={`select-text leading-relaxed ${className}`}
-    >
-      {blocks.map((block, bIdx) => {
-        switch (block.type) {
-          case 'h1':
-            return (
-              <h1 key={bIdx} className="text-2xl font-bold text-white mb-2 mt-4 tracking-tight">
-                {renderInlineElements(block.content, bIdx)}
-              </h1>
-            );
-          case 'h2':
-            return (
-              <h2 key={bIdx} className="text-xl font-semibold text-slate-100 mb-2 mt-4 tracking-tight">
-                {renderInlineElements(block.content, bIdx)}
-              </h2>
-            );
-          case 'h3':
-            return (
-              <h3 key={bIdx} className="text-lg font-medium text-slate-200 mb-1.5 mt-3">
-                {renderInlineElements(block.content, bIdx)}
-              </h3>
-            );
-          case 'math-block':
-            return (
-              <div
-                key={bIdx}
-                className="math-block-container my-3 text-center"
-                dangerouslySetInnerHTML={{ __html: renderKatexHtml(block.content, true) }}
-              />
-            );
-          case 'code-block':
-            return (
-              <CodeBlockCard
-                key={bIdx}
-                code={block.content}
-                lang={block.lang}
-              />
-            );
-          case 'blockquote':
-            return (
-              <blockquote
-                key={bIdx}
-                className="border-l-3 border-amber-500 bg-amber-500/5 px-4 py-2 rounded-r text-gray-300 italic my-2"
-              >
-                {renderInlineElements(block.content, bIdx)}
-              </blockquote>
-            );
-          case 'list-item':
-            return (
-              <li key={bIdx} className="ml-5 list-disc text-gray-300 leading-relaxed my-0.5">
-                {renderInlineElements(block.content, bIdx)}
-              </li>
-            );
-          case 'blank':
-            return <div key={bIdx} className="h-2" />;
-          case 'paragraph':
-          default:
-            return (
-              <p key={bIdx} className="mb-2.5 leading-relaxed text-gray-300">
-                {renderInlineElements(block.content, bIdx)}
-              </p>
-            );
+  const block = (toks: Token[], key: string): React.ReactNode[] =>
+    toks.map((t, i) => {
+      const k = `${key}/${i}`;
+      const any = t as any;
+      switch (t.type) {
+        case 'space':
+          return null;
+        case 'heading': {
+          const H = `h${Math.min(any.depth, 4)}` as 'h1';
+          return <H key={k}>{inline(any.tokens, k)}</H>;
         }
-      })}
-    </div>
-  );
+        case 'paragraph':
+          return <p key={k}>{inline(any.tokens, k)}</p>;
+        case 'blockquote':
+          return <blockquote key={k}>{block(any.tokens, k)}</blockquote>;
+        case 'list': {
+          const L = (any.ordered ? 'ol' : 'ul') as 'ol';
+          return (
+            <L key={k} start={any.ordered && any.start !== 1 ? any.start : undefined}>
+              {(any as Tokens.List).items.map((item, j) => (
+                <li key={`${k}-${j}`}>{item.loose ? block(item.tokens, `${k}-${j}`) : listItemInline(item.tokens, `${k}-${j}`)}</li>
+              ))}
+            </L>
+          );
+        }
+        case 'code':
+          return <CodeBlock key={k} code={any.text} lang={any.lang} />;
+        case 'mathBlock':
+          return <div key={k} className="math-block-container" dangerouslySetInnerHTML={{ __html: katexHtml(any.tex, true) }} />;
+        case 'hr':
+          return <hr key={k} />;
+        case 'table': {
+          const tb = any as Tokens.Table;
+          return (
+            <div key={k} className="overflow-x-auto">
+              <table>
+                <thead>
+                  <tr>{tb.header.map((c, j) => <th key={j}>{inline(c.tokens, `${k}h${j}`)}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {tb.rows.map((row, r) => (
+                    <tr key={r}>{row.map((c, j) => <td key={j}>{inline(c.tokens, `${k}r${r}c${j}`)}</td>)}</tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        case 'html':
+          return <p key={k}>{any.text}</p>;
+        default:
+          return any.tokens ? <p key={k}>{inline(any.tokens, k)}</p> : <p key={k}>{any.raw}</p>;
+      }
+    });
+
+  // Tight list items contain bare `text` tokens plus possibly nested lists.
+  const listItemInline = (toks: Token[], key: string): React.ReactNode[] =>
+    toks.map((t, i) => {
+      const k = `${key}:${i}`;
+      if (t.type === 'text') return <React.Fragment key={k}>{inline((t as any).tokens ?? [t], k)}</React.Fragment>;
+      return <React.Fragment key={k}>{block([t], k)}</React.Fragment>;
+    });
+
+  return <div className={`doc ${compact ? 'doc-compact' : ''} ${className}`}>{block(tokens, 'b')}</div>;
 };
+
+function decodeEntities(s: string): string {
+  if (!s || !s.includes('&')) return s;
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}

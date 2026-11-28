@@ -1,398 +1,597 @@
-import React, { useState } from 'react';
-import { 
-  BookMarked, 
-  Globe2, 
-  FileText, 
-  Plus, 
-  Trash2, 
-  Search, 
-  Upload,
-  BookOpenCheck,
-  BookOpen,
-  Loader2,
-  Sparkles,
-  Folder,
-  FolderPlus,
-  GripVertical
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen, BookText, ChevronRight, FilePlus2, FileText, Folder, FolderPlus, Library,
+  MessageSquarePlus, Pin, Plus, Search, Trash2, Upload, X,
 } from 'lucide-react';
-import { PinnedSource, ProjectNote } from '../../types';
+import { PinnedSource, ProjectNote, SourceScope } from '../../types';
 import { api } from '../../services/tauri';
+import { IconButton, Tip } from '../common/Tooltip';
+import { activeDrag, DragPayload, endDrag, hasFiles, readDrop, startDrag } from '../../lib/dnd';
 
-interface SourcesDrawerProps {
-  globalWikiEnabled: boolean;
-  onToggleGlobalWiki: (enabled: boolean) => void;
-  pinnedArticles: PinnedSource[];
-  onRemovePinned: (id: string) => void;
-  onAddPinned: (title: string) => void;
-  onSynthesizePinned: () => void;
-  projectNotes: ProjectNote[];
-  activeNoteId: string;
-  onSelectNote: (id: string) => void;
-  onAddNote: (folder?: string) => void;
+type DocRef = { kind: 'notebook' | 'note'; id: string };
+
+interface SidebarProps {
+  notebookId: string;
+  notebookTitle: string;
+  notes: ProjectNote[];
+  activeDoc: DocRef | null;
+  onOpenDoc: (doc: DocRef) => void;
+  onNewNote: (folder?: string) => void;
+  onRenameNote: (id: string, title: string) => void;
+  onMoveNote: (id: string, folder: string | undefined) => void;
   onDeleteNote: (id: string) => void;
-  onSelectEvidence: (evidence: any) => void;
-  onSelectArticle?: (title: string) => void;
+  onReorderNotes: (ids: string[]) => void;
+  onImportFiles: (files: File[]) => void;
+  pins: PinnedSource[];
+  activeSourceTitle?: string;
+  onOpenArticle: (title: string) => void;
+  onPin: (title: string) => void;
+  onUnpin: (id: string) => void;
+  onReorderPins: (ids: string[]) => void;
+  onAttach: (payload: DragPayload) => void;
+  scope: SourceScope;
+  onScopeChange: (s: SourceScope) => void;
+  corpusPassages: number;
 }
 
-export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
-  globalWikiEnabled,
-  onToggleGlobalWiki,
-  pinnedArticles,
-  onRemovePinned,
-  onAddPinned,
-  onSynthesizePinned,
-  projectNotes,
-  activeNoteId,
-  onSelectNote,
-  onAddNote,
-  onDeleteNote,
-  onSelectEvidence,
-  onSelectArticle,
-}) => {
-  const [newPinInput, setNewPinInput] = useState('');
-  const [isSearching, setIsSearching] = useState(false);
-  const [loadingPinId, setLoadingPinId] = useState<string | null>(null);
-  const [selectedFolder, setSelectedFolder] = useState<string>('all');
-  const [isAddingFolder, setIsAddingFolder] = useState(false);
-  const [newFolderName, setNewFolderName] = useState('');
+type DropMark = { id: string; pos: 'before' | 'after' } | null;
 
-  const handleAddPin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPinInput.trim()) return;
-    onAddPinned(newPinInput.trim());
-    setNewPinInput('');
-    setIsSearching(false);
-  };
-
-  const handlePinClick = async (pin: PinnedSource) => {
-    if (onSelectArticle) {
-      onSelectArticle(pin.title);
+/** Two-step delete: first click arms, second click (within 3s) deletes. */
+function useConfirm() {
+  const [armed, setArmed] = useState<string | null>(null);
+  const timer = useRef<number | null>(null);
+  const ask = (id: string, onConfirm: () => void) => {
+    if (armed === id) {
+      setArmed(null);
+      onConfirm();
       return;
     }
-    setLoadingPinId(pin.id);
-    try {
-      const candidates = await api.searchCorpus(pin.title, 1, [pin.title]);
-      if (candidates.length > 0) {
-        onSelectEvidence(candidates[0]);
-      } else {
-        onSelectEvidence({
-          index: 1,
-          chunkId: `pin_${pin.id}`,
-          articleId: 0,
-          articleTitle: pin.title,
-          sectionPath: 'Overview',
-          text: `Pinned reference: [[${pin.title}]]. Actively prioritized in dual-path hybrid search with +0.05 RRF bias boost.`,
-          score: 1.0,
-          stratum: 0,
-        });
+    setArmed(id);
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setArmed(null), 3000);
+  };
+  return { armed, ask };
+}
+
+function reorder(ids: string[], moved: string, target: string, pos: 'before' | 'after'): string[] {
+  if (moved === target) return ids;
+  const without = ids.filter((id) => id !== moved);
+  const idx = without.indexOf(target);
+  if (idx === -1) return ids;
+  without.splice(pos === 'after' ? idx + 1 : idx, 0, moved);
+  return without;
+}
+
+export const Sidebar: React.FC<SidebarProps> = (props) => {
+  const {
+    notebookId, notebookTitle, notes, activeDoc, onOpenDoc, onNewNote, onRenameNote, onMoveNote, onDeleteNote,
+    onReorderNotes, onImportFiles, pins, activeSourceTitle, onOpenArticle, onPin, onUnpin, onReorderPins,
+    onAttach, scope, onScopeChange, corpusPassages,
+  } = props;
+
+  const [fileOver, setFileOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const fileDepth = useRef(0);
+
+  return (
+    <aside
+      className="relative flex h-full w-64 shrink-0 flex-col border-r border-studio-border bg-studio-panel"
+      onDragEnter={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        fileDepth.current += 1;
+        setFileOver(true);
+      }}
+      onDragOver={(e) => {
+        if (hasFiles(e)) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!hasFiles(e)) return;
+        fileDepth.current = Math.max(0, fileDepth.current - 1);
+        if (fileDepth.current === 0) setFileOver(false);
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        fileDepth.current = 0;
+        setFileOver(false);
+        onImportFiles(Array.from(e.dataTransfer.files));
+      }}
+    >
+      <div className="flex-1 overflow-y-auto px-2 pb-3 pt-2">
+        <SourcesSection
+          key={`src-${notebookId}`}
+          pins={pins}
+          activeSourceTitle={activeSourceTitle}
+          onOpenArticle={onOpenArticle}
+          onPin={onPin}
+          onUnpin={onUnpin}
+          onReorderPins={onReorderPins}
+          onAttach={onAttach}
+          scope={scope}
+          onScopeChange={onScopeChange}
+          corpusPassages={corpusPassages}
+        />
+        <NotesSection
+          notebookId={notebookId}
+          notebookTitle={notebookTitle}
+          notes={notes}
+          activeDoc={activeDoc}
+          onOpenDoc={onOpenDoc}
+          onNewNote={onNewNote}
+          onRenameNote={onRenameNote}
+          onMoveNote={onMoveNote}
+          onDeleteNote={onDeleteNote}
+          onReorderNotes={onReorderNotes}
+          onAttach={onAttach}
+          onImportClick={() => fileInput.current?.click()}
+        />
+      </div>
+
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".md,.markdown,.txt,text/plain,text/markdown"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = '';
+          if (files.length) onImportFiles(files);
+        }}
+      />
+
+      {fileOver && (
+        <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-studio-accent/60 bg-studio-panel/95 text-center">
+          <Upload className="h-6 w-6 text-studio-accent-fg" />
+          <span className="text-xs font-medium text-studio-strong">Drop to import as notes</span>
+          <span className="text-2xs text-studio-muted">.md or .txt</span>
+        </div>
+      )}
+    </aside>
+  );
+};
+
+// ---------------------------------------------------------------------------------------------
+// Sources
+// ---------------------------------------------------------------------------------------------
+
+const SourcesSection: React.FC<Pick<SidebarProps,
+  'pins' | 'activeSourceTitle' | 'onOpenArticle' | 'onPin' | 'onUnpin' | 'onReorderPins' | 'onAttach' | 'scope' | 'onScopeChange' | 'corpusPassages'
+>> = ({ pins, activeSourceTitle, onOpenArticle, onPin, onUnpin, onReorderPins, onAttach, scope, onScopeChange, corpusPassages }) => {
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<string[]>([]);
+  const [highlight, setHighlight] = useState(0);
+  const [mark, setMark] = useState<DropMark>(null);
+
+  useEffect(() => {
+    if (!adding) return;
+    let live = true;
+    const t = window.setTimeout(async () => {
+      const r = await api.searchTitles(query, query ? 8 : 50);
+      if (live) {
+        setResults(r);
+        setHighlight(0);
       }
-    } catch (err) {
-      console.error('Failed to load pinned evidence:', err);
-    } finally {
-      setLoadingPinId(null);
-    }
+    }, 120);
+    return () => { live = false; window.clearTimeout(t); };
+  }, [query, adding]);
+
+  const pinnedLower = new Set(pins.map((p) => p.title.toLowerCase()));
+
+  const choose = (title: string) => {
+    onPin(title);
+    setQuery('');
   };
 
   return (
-    <aside className="flex h-full w-72 flex-col border-r border-studio-border bg-studio-panel p-4 select-none">
-      <div className="mb-4">
-        <h2 className="text-xs font-bold uppercase tracking-wider text-studio-muted">
-          Sources & Scope
-        </h2>
-      </div>
+    <section className="mb-4">
+      <SectionHeader icon={<Library className="h-3.5 w-3.5" />} title="Sources" count={pins.length}>
+        <Tip label={scope === 'pinned' ? 'Answers use pinned sources only' : 'Answers search the whole library'}>
+          <button
+            onClick={() => onScopeChange(scope === 'pinned' ? 'all' : 'pinned')}
+            disabled={pins.length === 0 && scope === 'all'}
+            className={`flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs font-medium transition-colors disabled:opacity-40 ${
+              scope === 'pinned' ? 'bg-studio-accent/15 text-studio-accent-fg' : 'text-studio-muted hover:bg-studio-card hover:text-studio-text'
+            }`}
+          >
+            <Pin className="h-3 w-3" />
+            {scope === 'pinned' ? 'Pinned only' : 'All'}
+          </button>
+        </Tip>
+        <IconButton label="Add source" onClick={() => setAdding((a) => !a)} active={adding}>
+          <Plus className="h-3.5 w-3.5" />
+        </IconButton>
+      </SectionHeader>
 
-      {/* Knowledge Grounding / RAG Toggle */}
-      <div className={`mb-4 rounded-xl border p-3 transition-all ${
-        globalWikiEnabled 
-          ? 'border-amber-500/40 bg-amber-950/20' 
-          : 'border-studio-border bg-studio-card/40'
-      }`}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Globe2 className={`h-4 w-4 ${globalWikiEnabled ? 'text-amber-400' : 'text-studio-muted'}`} />
-            <div>
-              <span className="text-xs font-bold text-white block">Knowledge RAG</span>
-              <span className={`text-[10px] font-medium ${globalWikiEnabled ? 'text-amber-300' : 'text-studio-muted'}`}>
-                {globalWikiEnabled ? 'Active (Vector & Lexical)' : 'Disabled (Direct Mode)'}
-              </span>
-            </div>
-          </div>
-          <label className="relative inline-flex cursor-pointer items-center">
+      {adding && (
+        <div className="mb-2 rounded-lg border border-studio-border bg-studio-bg">
+          <div className="flex items-center gap-1.5 px-2 py-1.5">
+            <Search className="h-3.5 w-3.5 shrink-0 text-studio-muted" />
             <input
-              type="checkbox"
-              checked={globalWikiEnabled}
-              onChange={(e) => onToggleGlobalWiki(e.target.checked)}
-              className="peer sr-only"
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') { e.preventDefault(); setHighlight((h) => Math.min(h + 1, results.length - 1)); }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setHighlight((h) => Math.max(h - 1, 0)); }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const pick = results[highlight];
+                  if (pick) choose(pick);
+                }
+                if (e.key === 'Escape') { setAdding(false); setQuery(''); }
+              }}
+              placeholder="Search library titles"
+              className="w-full bg-transparent text-xs text-studio-strong outline-none placeholder:text-studio-muted"
             />
-            <div className="peer h-5 w-9 rounded-full bg-studio-border after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-amber-600 peer-checked:after:translate-x-full shadow-inner" />
-          </label>
-        </div>
-        <p className="mt-1.5 text-[11px] text-studio-muted leading-tight">
-          {globalWikiEnabled 
-            ? 'Queries 9.45M local Wikipedia chunks & generates verified citations.' 
-            : 'Bypasses vector database. Pure parametric model reasoning.'}
-        </p>
-      </div>
-
-      {/* Pinned Wikipedia Articles */}
-      <div className="mb-4 flex-1 overflow-y-auto">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-muted">
-            <BookMarked className="h-3.5 w-3.5 text-amber-400" />
-            <span>Pinned Sources ({pinnedArticles.length})</span>
+            <IconButton label="Close" className="!h-5 !w-5" onClick={() => { setAdding(false); setQuery(''); }}>
+              <X className="h-3 w-3" />
+            </IconButton>
           </div>
-          <button
-            onClick={() => setIsSearching(!isSearching)}
-            className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all cursor-pointer"
-            title="Pin an article to bias hybrid search (+0.05)"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {isSearching && (
-          <form onSubmit={handleAddPin} className="mb-2">
-            <div className="flex items-center gap-1 rounded border border-blue-500/50 bg-studio-bg px-2 py-1">
-              <Search className="h-3 w-3 text-studio-muted" />
-              <input
-                type="text"
-                value={newPinInput}
-                onChange={(e) => setNewPinInput(e.target.value)}
-                placeholder="[[Article Title]]"
-                className="w-full bg-transparent text-xs text-studio-text outline-none"
-                autoFocus
-              />
-            </div>
-          </form>
-        )}
-
-        <div className="space-y-1">
-          {pinnedArticles.length === 0 ? (
-            <p className="py-2 text-xs italic text-studio-muted">No pinned articles yet.</p>
-          ) : (
-            pinnedArticles.map((pin) => (
-              <div
-                key={pin.id}
-                draggable={true}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('text/plain', `alexandria-article:${pin.title}`);
-                  e.dataTransfer.setData('text/alexandria-article-title', pin.title);
-                  e.dataTransfer.setData('text/alexandria-source-type', 'article');
-                  e.dataTransfer.effectAllowed = 'copy';
-                }}
-                onClick={() => handlePinClick(pin)}
-                className="group flex items-center justify-between rounded-md border border-studio-border/30 bg-studio-card/30 px-2 py-1.5 text-xs hover:border-amber-500/40 hover:bg-studio-card cursor-grab active:cursor-grabbing select-none transition-all"
-                title={`Click to inspect evidence or drag to Research Chat: [[${pin.title}]]`}
-              >
-                <div className="flex items-center gap-1.5 truncate flex-1 min-w-0">
-                  <GripVertical className="h-3 w-3 text-studio-muted/40 group-hover:text-amber-400/70 shrink-0" />
-                  {loadingPinId === pin.id ? (
-                    <Loader2 className="h-3.5 w-3.5 text-amber-400 animate-spin shrink-0" />
-                  ) : (
-                    <BookOpen className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                  )}
-                  <span className="truncate text-studio-text font-mono text-[11px] group-hover:text-amber-300">
-                    [[{pin.title}]]
-                  </span>
-                </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRemovePinned(pin.id);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-1 rounded hover:bg-studio-border cursor-pointer"
-                  title="Unpin article"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Synthesize Pinned Sources Action Button (Understated & Selectable) */}
-        {pinnedArticles.length > 0 && (
-          <button
-            onClick={onSynthesizePinned}
-            className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-studio-border bg-studio-card/70 py-1.5 px-3 text-xs font-medium text-studio-text hover:bg-studio-border hover:border-studio-border/90 hover:text-white transition-all shadow-sm cursor-pointer group"
-            title="Synthesize state of knowledge across all pinned Wikipedia articles into chat & active note"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-amber-400 group-hover:scale-110 transition-transform" />
-            <span>Synthesize Pinned ({pinnedArticles.length})</span>
-          </button>
-        )}
-
-        {/* Project Notes Section with Folders */}
-        <div className="mt-6 border-t border-studio-border/60 pt-4">
-          <div className="mb-2 flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-muted">
-              <FileText className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Project Notes</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => setIsAddingFolder(!isAddingFolder)}
-                className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all cursor-pointer"
-                title="Create a new folder for notes"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => onAddNote(selectedFolder === 'all' ? undefined : selectedFolder)}
-                className="rounded p-1 text-studio-muted hover:bg-studio-border hover:text-studio-text transition-all cursor-pointer"
-                title="Create new project note in current folder"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* New Folder Inline Form */}
-          {isAddingFolder && (
-            <div className="mb-2 flex items-center gap-1 rounded border border-emerald-500/50 bg-studio-bg px-2 py-1">
-              <Folder className="h-3 w-3 text-emerald-400 shrink-0" />
-              <input
-                type="text"
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="Folder name (press Enter)..."
-                className="w-full bg-transparent text-xs text-white outline-none"
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && newFolderName.trim()) {
-                    e.preventDefault();
-                    setSelectedFolder(newFolderName.trim());
-                    setIsAddingFolder(false);
-                    onAddNote(newFolderName.trim());
-                    setNewFolderName('');
-                  } else if (e.key === 'Escape') {
-                    setIsAddingFolder(false);
-                  }
-                }}
-              />
-            </div>
-          )}
-
-          {/* Folder Pills Bar */}
-          <div className="flex items-center gap-1 overflow-x-auto pb-1.5 mb-2 text-[10px]">
-            {['all', ...Array.from(new Set(projectNotes.map((n) => n.folder || 'General')))].map((f) => (
-              <button
-                key={f}
-                onClick={() => setSelectedFolder(f)}
-                className={`rounded px-2 py-0.5 font-medium transition-colors cursor-pointer shrink-0 ${
-                  selectedFolder === f 
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' 
-                    : 'bg-studio-card/80 text-studio-muted hover:text-white border border-studio-border/50'
-                }`}
-              >
-                {f === 'all' ? 'All Notes' : f}
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-1">
-            {/* Primary Synthesis Notebook */}
-            {(selectedFolder === 'all' || selectedFolder === 'General') && (
-              <div
-                role="button"
-                tabIndex={0}
-                draggable={true}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('text/plain', 'alexandria-note:default_notebook');
-                  e.dataTransfer.setData('text/alexandria-note-id', 'default_notebook');
-                  e.dataTransfer.setData('text/alexandria-note-title', 'Comparative Electrolyte');
-                  e.dataTransfer.setData('text/alexandria-source-type', 'note');
-                  e.dataTransfer.effectAllowed = 'copy';
-                }}
-                onClick={() => onSelectNote('default_notebook')}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectNote('default_notebook');
-                  }
-                }}
-                className={`group flex w-full items-center justify-between rounded px-2 py-1.5 text-xs text-left transition-all cursor-grab active:cursor-grabbing select-none ${
-                  activeNoteId === 'default_notebook'
-                    ? 'bg-amber-600/20 text-amber-300 font-semibold border border-amber-500/40'
-                    : 'text-studio-text hover:bg-studio-card border border-transparent'
-                }`}
-                title="Click to open or drag to Research Chat to reference"
-              >
-                <div className="flex items-center gap-1.5 truncate">
-                  <GripVertical className="h-3 w-3 text-studio-muted/40 group-hover:text-amber-400/70 shrink-0" />
-                  <BookOpenCheck className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                  <span className="truncate">Comparative Electrolyte</span>
-                </div>
-              </div>
-            )}
-
-            {/* Individual Project Notes */}
-            {projectNotes
-              .filter((note) => selectedFolder === 'all' || (note.folder || 'General') === selectedFolder)
-              .map((note) => (
-                <div
-                  key={note.id}
-                  role="button"
-                  tabIndex={0}
-                  draggable={true}
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('text/plain', `alexandria-note:${note.id}`);
-                    e.dataTransfer.setData('text/alexandria-note-id', note.id);
-                    e.dataTransfer.setData('text/alexandria-note-title', note.filename || note.title);
-                    e.dataTransfer.setData('text/alexandria-source-type', 'note');
-                    e.dataTransfer.effectAllowed = 'copy';
-                  }}
-                  className={`group flex items-center justify-between rounded px-2 py-1.5 text-xs transition-all cursor-grab active:cursor-grabbing select-none ${
-                    activeNoteId === note.id
-                      ? 'bg-amber-500/15 text-amber-200 font-semibold border border-amber-500/40'
-                      : 'text-studio-text hover:bg-studio-card border border-transparent'
-                  }`}
-                  onClick={() => onSelectNote(note.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectNote(note.id);
-                    }
-                  }}
-                  title="Click to open or drag to Research Chat to reference"
-                >
-                  <div className="flex items-center gap-1.5 truncate flex-1 min-w-0">
-                    <GripVertical className="h-3 w-3 text-studio-muted/40 group-hover:text-amber-400/70 shrink-0" />
-                    <FileText className={`h-3.5 w-3.5 shrink-0 ${activeNoteId === note.id ? 'text-amber-400' : 'text-studio-muted'}`} />
-                    <span className="truncate">{note.filename}</span>
-                    <span className="text-[9px] text-studio-muted bg-studio-bg px-1 rounded border border-studio-border/40 shrink-0">
-                      {note.folder || 'General'}
-                    </span>
-                  </div>
+          <div className="max-h-56 overflow-y-auto border-t border-studio-border-subtle py-1">
+            {results.length === 0 ? (
+              <p className="px-2.5 py-2 text-2xs text-studio-muted">{query ? 'No matching articles' : 'Library is empty'}</p>
+            ) : (
+              results.map((t, i) => {
+                const already = pinnedLower.has(t.toLowerCase());
+                return (
                   <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteNote(note.id);
-                    }}
-                    className="opacity-40 group-hover:opacity-100 text-studio-muted hover:text-red-400 transition-all p-0.5 ml-1 cursor-pointer"
-                    title="Delete note"
+                    key={t}
+                    onMouseEnter={() => setHighlight(i)}
+                    onClick={() => (already ? onOpenArticle(t) : choose(t))}
+                    className={`flex w-full items-center gap-2 px-2.5 py-1 text-left text-xs ${
+                      i === highlight ? 'bg-studio-card text-studio-strong' : 'text-studio-text'
+                    }`}
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <BookOpen className="h-3 w-3 shrink-0 text-studio-muted" />
+                    <span className="flex-1 truncate">{t}</span>
+                    {already && <Pin className="h-3 w-3 shrink-0 text-studio-accent-fg" />}
                   </button>
-                </div>
-              ))}
+                );
+              })
+            )}
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Drag & Drop Import Target */}
-      <div 
-        onClick={() => onAddNote()}
-        className="rounded-lg border border-dashed border-studio-border p-3 text-center hover:border-amber-500/50 hover:bg-studio-card/30 transition-all cursor-pointer select-none"
-      >
-        <Upload className="mx-auto h-5 w-5 text-studio-muted" />
-        <span className="mt-1 block text-xs font-medium text-studio-text">
-          + New Note / Drop Doc
+      {pins.length === 0 && !adding ? (
+        <button
+          onClick={() => setAdding(true)}
+          className="flex w-full items-center gap-2 rounded-lg border border-dashed border-studio-border px-2.5 py-2 text-left text-xs text-studio-muted hover:border-studio-accent/40 hover:text-studio-text"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          Pin articles to focus answers
+        </button>
+      ) : (
+        <ul className="space-y-px">
+          {pins.map((pin) => (
+            <li key={pin.id}>
+              <DropLine show={mark?.id === pin.id && mark.pos === 'before'} />
+              <Row
+                active={activeSourceTitle?.toLowerCase() === pin.title.toLowerCase()}
+                icon={<BookOpen className="h-3.5 w-3.5" />}
+                label={pin.title}
+                onClick={() => onOpenArticle(pin.title)}
+                draggable
+                onDragStart={(e) => startDrag(e, { kind: 'article', id: `article:${pin.title}`, title: pin.title, list: 'pins' })}
+                onDragEnd={() => { endDrag(); setMark(null); }}
+                onDragOver={(e) => {
+                  if (activeDrag()?.list !== 'pins') return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setMark({ id: pin.id, pos: e.clientY - r.top < r.height / 2 ? 'before' : 'after' });
+                }}
+                onDragLeave={() => setMark((m) => (m?.id === pin.id ? null : m))}
+                onDrop={(e) => {
+                  const p = readDrop(e);
+                  if (p?.list !== 'pins' || !mark) return;
+                  e.preventDefault();
+                  const moved = pins.find((x) => `article:${x.title}` === p.id);
+                  if (moved) onReorderPins(reorder(pins.map((x) => x.id), moved.id, pin.id, mark.pos));
+                  setMark(null);
+                }}
+                actions={
+                  <>
+                    <IconButton label="Use in chat" className="!h-6 !w-6" onClick={() => onAttach({ kind: 'article', id: `article:${pin.title}`, title: pin.title })}>
+                      <MessageSquarePlus className="h-3.5 w-3.5" />
+                    </IconButton>
+                    <IconButton label="Unpin" className="!h-6 !w-6" onClick={() => onUnpin(pin.id)}>
+                      <X className="h-3.5 w-3.5" />
+                    </IconButton>
+                  </>
+                }
+              />
+              <DropLine show={mark?.id === pin.id && mark.pos === 'after'} />
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {corpusPassages > 0 && (
+        <p className="mt-2 px-2 text-2xs text-studio-muted">
+          Library: {corpusPassages.toLocaleString()} passages
+        </p>
+      )}
+    </section>
+  );
+};
+
+// ---------------------------------------------------------------------------------------------
+// Notes
+// ---------------------------------------------------------------------------------------------
+
+const NotesSection: React.FC<Pick<SidebarProps,
+  'notebookId' | 'notebookTitle' | 'notes' | 'activeDoc' | 'onOpenDoc' | 'onNewNote' | 'onRenameNote' | 'onMoveNote' | 'onDeleteNote' | 'onReorderNotes' | 'onAttach'
+> & { onImportClick: () => void }> = ({
+  notebookId, notebookTitle, notes, activeDoc, onOpenDoc, onNewNote, onRenameNote, onMoveNote, onDeleteNote, onReorderNotes, onAttach, onImportClick,
+}) => {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [newFolder, setNewFolder] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [mark, setMark] = useState<DropMark>(null);
+  const [folderOver, setFolderOver] = useState<string | null>(null);
+  const { armed, ask } = useConfirm();
+
+  const groups = useMemo(() => {
+    const map = new Map<string, ProjectNote[]>();
+    for (const n of notes) {
+      const f = n.folder && n.folder !== 'General' ? n.folder : '';
+      if (!map.has(f)) map.set(f, []);
+      map.get(f)!.push(n);
+    }
+    const folders = [...map.keys()].filter((k) => k).sort((a, b) => a.localeCompare(b));
+    return { loose: map.get('') ?? [], folders: folders.map((f) => ({ name: f, notes: map.get(f)! })) };
+  }, [notes]);
+
+  const noteRow = (note: ProjectNote) => (
+    <li key={note.id}>
+      <DropLine show={mark?.id === note.id && mark.pos === 'before'} />
+      {renaming === note.id ? (
+        <InlineInput
+          initial={note.title}
+          onDone={(v) => { setRenaming(null); if (v) onRenameNote(note.id, v); }}
+        />
+      ) : (
+        <Row
+          active={activeDoc?.kind === 'note' && activeDoc.id === note.id}
+          icon={<FileText className="h-3.5 w-3.5" />}
+          label={note.title}
+          onClick={() => onOpenDoc({ kind: 'note', id: note.id })}
+          onDoubleClick={() => setRenaming(note.id)}
+          tooltip="Double-click to rename"
+          draggable
+          onDragStart={(e) => startDrag(e, { kind: 'note', id: note.id, title: note.title, list: 'notes' })}
+          onDragEnd={() => { endDrag(); setMark(null); setFolderOver(null); }}
+          onDragOver={(e) => {
+            if (activeDrag()?.list !== 'notes') return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'move';
+            const r = e.currentTarget.getBoundingClientRect();
+            setMark({ id: note.id, pos: e.clientY - r.top < r.height / 2 ? 'before' : 'after' });
+          }}
+          onDragLeave={() => setMark((m) => (m?.id === note.id ? null : m))}
+          onDrop={(e) => {
+            const p = readDrop(e);
+            if (p?.list !== 'notes' || !mark) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const target = notes.find((n) => n.id === note.id);
+            const moved = notes.find((n) => n.id === p.id);
+            if (moved && target && (moved.folder || '') !== (target.folder || '')) onMoveNote(moved.id, target.folder);
+            onReorderNotes(reorder(notes.map((n) => n.id), p.id, note.id, mark.pos));
+            setMark(null);
+          }}
+          actions={
+            <>
+              <IconButton label="Use in chat" className="!h-6 !w-6" onClick={() => onAttach({ kind: 'note', id: note.id, title: note.title })}>
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+              </IconButton>
+              <IconButton
+                label={armed === note.id ? 'Click again to delete' : 'Delete'}
+                tone="danger"
+                className={`!h-6 !w-6 ${armed === note.id ? '!bg-red-500/15 !text-red-400' : ''}`}
+                onClick={() => ask(note.id, () => onDeleteNote(note.id))}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </IconButton>
+            </>
+          }
+          armed={armed === note.id}
+        />
+      )}
+      <DropLine show={mark?.id === note.id && mark.pos === 'after'} />
+    </li>
+  );
+
+  return (
+    <section>
+      <SectionHeader icon={<BookText className="h-3.5 w-3.5" />} title="Notes" count={notes.length}>
+        <IconButton label="Import .md / .txt" onClick={onImportClick}>
+          <Upload className="h-3.5 w-3.5" />
+        </IconButton>
+        <IconButton label="New folder" onClick={() => setNewFolder('')}>
+          <FolderPlus className="h-3.5 w-3.5" />
+        </IconButton>
+        <IconButton label="New note" onClick={() => onNewNote()}>
+          <FilePlus2 className="h-3.5 w-3.5" />
+        </IconButton>
+      </SectionHeader>
+
+      <ul className="space-y-px">
+        {/* The notebook's own page */}
+        <li>
+          <Row
+            active={activeDoc?.kind === 'notebook'}
+            icon={<BookText className="h-3.5 w-3.5" />}
+            label={notebookTitle}
+            strong
+            tooltip="Notebook page"
+            onClick={() => onOpenDoc({ kind: 'notebook', id: notebookId })}
+            draggable
+            onDragStart={(e) => startDrag(e, { kind: 'note', id: notebookId, title: notebookTitle })}
+            onDragEnd={endDrag}
+            actions={
+              <IconButton label="Use in chat" className="!h-6 !w-6" onClick={() => onAttach({ kind: 'note', id: notebookId, title: notebookTitle })}>
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+              </IconButton>
+            }
+          />
+        </li>
+
+        {newFolder !== null && (
+          <li>
+            <InlineInput
+              initial=""
+              placeholder="Folder name"
+              icon={<Folder className="h-3.5 w-3.5" />}
+              onDone={(v) => { setNewFolder(null); if (v) onNewNote(v); }}
+            />
+          </li>
+        )}
+
+        {groups.folders.map((g) => {
+          const isCollapsed = collapsed[g.name];
+          return (
+            <li key={`f:${g.name}`}>
+              <div
+                onDragOver={(e) => {
+                  if (activeDrag()?.list !== 'notes') return;
+                  e.preventDefault();
+                  setFolderOver(g.name);
+                }}
+                onDragLeave={() => setFolderOver((f) => (f === g.name ? null : f))}
+                onDrop={(e) => {
+                  const p = readDrop(e);
+                  setFolderOver(null);
+                  if (p?.list !== 'notes') return;
+                  e.preventDefault();
+                  onMoveNote(p.id, g.name);
+                }}
+                className={`group flex h-7 items-center gap-1 rounded-md px-1.5 text-xs text-studio-muted ${
+                  folderOver === g.name ? 'bg-studio-accent/10 ring-1 ring-studio-accent/40' : 'hover:bg-studio-card'
+                }`}
+              >
+                <button className="flex min-w-0 flex-1 items-center gap-1" onClick={() => setCollapsed((c) => ({ ...c, [g.name]: !c[g.name] }))}>
+                  <ChevronRight className={`h-3 w-3 shrink-0 transition-transform ${isCollapsed ? '' : 'rotate-90'}`} />
+                  <Folder className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate font-medium">{g.name}</span>
+                  <span className="ml-1 text-2xs opacity-70">{g.notes.length}</span>
+                </button>
+                <IconButton label={`New note in ${g.name}`} className="!h-6 !w-6 opacity-0 group-hover:opacity-100" onClick={() => onNewNote(g.name)}>
+                  <Plus className="h-3.5 w-3.5" />
+                </IconButton>
+              </div>
+              {!isCollapsed && <ul className="ml-3 space-y-px border-l border-studio-border-subtle pl-1">{g.notes.map(noteRow)}</ul>}
+            </li>
+          );
+        })}
+
+        {/* Dropping on the loose area moves a note out of its folder */}
+        <li
+          onDragOver={(e) => {
+            if (activeDrag()?.list === 'notes') e.preventDefault();
+          }}
+          onDrop={(e) => {
+            const p = readDrop(e);
+            if (p?.list !== 'notes') return;
+            const n = notes.find((x) => x.id === p.id);
+            if (n?.folder) onMoveNote(n.id, undefined);
+          }}
+        >
+          <ul className="space-y-px">{groups.loose.map(noteRow)}</ul>
+        </li>
+      </ul>
+    </section>
+  );
+};
+
+// ---------------------------------------------------------------------------------------------
+// Shared bits
+// ---------------------------------------------------------------------------------------------
+
+const SectionHeader: React.FC<{ icon: React.ReactNode; title: string; count?: number; children?: React.ReactNode }> = ({ icon, title, count, children }) => (
+  <div className="mb-1 flex h-7 items-center justify-between px-1.5">
+    <div className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide text-studio-muted">
+      {icon}
+      <span>{title}</span>
+      {!!count && <span className="font-normal normal-case tracking-normal opacity-70">{count}</span>}
+    </div>
+    <div className="flex items-center gap-0.5">{children}</div>
+  </div>
+);
+
+const DropLine: React.FC<{ show: boolean }> = ({ show }) =>
+  show ? <div className="mx-2 h-0.5 rounded-full bg-studio-accent" /> : null;
+
+interface RowProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick'> {
+  active?: boolean;
+  icon: React.ReactNode;
+  label: string;
+  strong?: boolean;
+  tooltip?: string;
+  actions?: React.ReactNode;
+  armed?: boolean;
+  onClick: () => void;
+  draggable?: boolean;
+}
+
+const Row: React.FC<RowProps> = ({ active, icon, label, strong, tooltip, actions, armed, onClick, className = '', ...rest }) => {
+  const body = (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => { if (e.key === 'Enter') onClick(); }}
+      {...rest}
+      className={`group flex h-7 cursor-default items-center gap-2 rounded-md px-2 text-xs transition-colors ${
+        active ? 'bg-studio-card text-studio-strong' : 'text-studio-text hover:bg-studio-card/70'
+      } ${armed ? 'ring-1 ring-red-500/40' : ''} ${className}`}
+    >
+      <span className={`shrink-0 ${active ? 'text-studio-accent-fg' : 'text-studio-muted'}`}>{icon}</span>
+      <span className={`min-w-0 flex-1 truncate ${strong ? 'font-medium' : ''}`}>{label}</span>
+      {actions && (
+        <span className={`flex shrink-0 items-center ${armed ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}>
+          {actions}
         </span>
-        <span className="text-[10px] text-studio-muted">
-          Persisted to app_state.sqlite
-        </span>
-      </div>
-    </aside>
+      )}
+    </div>
+  );
+  return tooltip ? <Tip label={tooltip} side="right" delay={700}>{body}</Tip> : body;
+};
+
+const InlineInput: React.FC<{ initial: string; placeholder?: string; icon?: React.ReactNode; onDone: (value: string | null) => void }> = ({
+  initial, placeholder, icon, onDone,
+}) => {
+  const [v, setV] = useState(initial);
+  const done = useRef(false);
+  const finish = (value: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(value?.trim() || null);
+  };
+  return (
+    <div className="flex h-7 items-center gap-2 rounded-md bg-studio-bg px-2 ring-1 ring-studio-accent/50">
+      <span className="text-studio-muted">{icon ?? <FileText className="h-3.5 w-3.5" />}</span>
+      <input
+        autoFocus
+        value={v}
+        placeholder={placeholder}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setV(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') finish(v);
+          if (e.key === 'Escape') finish(null);
+        }}
+        onBlur={() => finish(v)}
+        className="w-full bg-transparent text-xs text-studio-strong outline-none placeholder:text-studio-muted"
+      />
+    </div>
   );
 };

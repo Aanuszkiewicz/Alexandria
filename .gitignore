@@ -42,3 +42,7 @@ Thumbs.db
 knowledge_base/.obsidian/workspace.json
 knowledge_base/.obsidian/workspace-mobile.json
 knowledge_base/.obsidian/cache
+
+# Runtime logs
+*.log
+*.pid
