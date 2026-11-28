@@ -14,7 +14,7 @@ A private research notebook. You ask questions and get answers written from a bu
 
 ## Installing
 
-1. Open `Alexandria_0.1.0_aarch64.dmg` and drag **Alexandria** into **Applications**.
+1. Open `Alexandria_0.1.0_alpha_aarch64.dmg` and drag **Alexandria** into **Applications**.
 2. Open Alexandria. macOS will refuse the first time, because this alpha isn't signed with an Apple developer certificate yet.
 3. Open **System Settings → Privacy & Security**, scroll down to the message about Alexandria, and click **Open Anyway**. You only need to do this once.
 

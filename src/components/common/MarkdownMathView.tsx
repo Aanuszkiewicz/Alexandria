@@ -33,7 +33,8 @@ function katexHtml(tex: string, displayMode: boolean): string {
   try {
     return katex.renderToString(cleanTexForKatex(tex), { displayMode, throwOnError: false });
   } catch {
-    return cleanTexForKatex(tex);
+    // This string goes into innerHTML, so the raw TeX (model output or note text) must be escaped.
+    return cleanTexForKatex(tex).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   }
 }
 

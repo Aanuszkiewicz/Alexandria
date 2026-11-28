@@ -1,9 +1,53 @@
-# Alexandria
+<p align="center">
+  <img src="public/alexandria-icon.png" width="112" alt="Alexandria app icon">
+</p>
 
-> **Own your intelligence.**  
-> *Zero-network, privacy-first desktop research studio engineered for local knowledge synthesis, evidence-grounded question answering, and exploratory note-taking.*
+<h1 align="center">Alexandria</h1>
 
-**Alexandria** brings a NotebookLM-style synthesis workflow to local consumer hardware without sending telemetry, queries, or documents to remote cloud servers. The library (currently Wikipedia's ~10,000 Vital Articles in full; the complete English Wikipedia is planned) and local quantized inference live directly on your machine.
+<p align="center">
+  <b>Own your intelligence.</b><br>
+  A private research notebook that answers from a library on your Mac,<br>
+  and shows you the exact passage behind every claim.
+</p>
+
+<p align="center">
+  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-d97706">
+  <img alt="macOS on Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-111827?logo=apple&logoColor=white">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-backend-B7410E?logo=rust&logoColor=white">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white">
+  <img alt="llama.cpp" src="https://img.shields.io/badge/llama.cpp-local%20models-4B5563">
+</p>
+
+<p align="center">
+  <img src="docs/media/alexandria-demo.gif" width="900" alt="Alexandria demo: hovering a citation in a note shows its source passage, then a question about Michelangelo is answered from six pinned Wikipedia articles with numbered citations">
+</p>
+<p align="center"><sub>A real session: reading a cited trip guide, then asking a new question of six pinned articles. Answer streaming is shown at 2× speed.</sub></p>
+
+---
+
+## Why Alexandria
+
+- **Every answer shows its work.** Answers cite numbered passages from your library. Hover a `[n]` to read the source text, or open the full article.
+- **It stays on your Mac.** The library, the search index and the language model all run locally. After a one-time setup download there is no account and no telemetry, and your questions, notes and documents never leave the machine.
+- **A real library.** It ships with Wikipedia's 10,011 Vital Articles in full: 293,101 passages, each credited to the exact revision it came from.
+- **Notes that keep their sources.** Send an answer to a note, select your own sentence and press **Cite** to find the passage that supports it, then export the note as Markdown with a Sources list.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/alexandria-notebook.png" width="900" alt="A notebook called Rome: Read Before You Go. The note is a cited trip guide; hovering citation 14 shows the Gladiator article passage it comes from. The chat on the right lists Michelangelo works to see in Rome, with citations.">
+</p>
+<p align="center"><sub>A trip-prep notebook: six pinned sources on the left, a cited guide in the middle, and the source passage behind citation 14.</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/alexandria-cited-answer.png" width="900" alt="The chat answers why the Pantheon's unreinforced concrete dome still stands. Hovering citation 3 shows the passage from the Pantheon article on the dome's weight, thickness and lighter aggregate.">
+</p>
+<p align="center"><sub>Asking why the Pantheon's dome still stands. Citation 3 opens the passage the answer is drawn from.</sub></p>
+
+## Try the alpha
+
+Alexandria is in a private alpha for friends and testers. It needs a Mac with Apple Silicon (M1 or later) on macOS 13.3+, 16 GB of memory recommended, and about 10 GB of free disk space. Install notes and known limitations are in [TESTERS.md](TESTERS.md). To build it yourself, see [Quickstart & Setup](#quickstart--setup).
 
 ---
 
@@ -72,12 +116,8 @@
 │   │   └── lib.rs               # Typed Tauri IPC command registration
 │   └── examples/
 │       ├── ingest_corpus.rs     # Corpus builder (CPU or --gpu embedding)
-│       └── time_query.rs, explain_query.rs, ann_recall.rs  # Package the built library for distribution (one .tar + SHA-256, with attribution.tsv,
-# LICENSE and a dataset card), then upload it (see "Publishing a library" below)
-cargo run --release --manifest-path src-tauri/Cargo.toml --example package_library -- \
-    --raw data/ingest/vital_articles.raw.jsonl --out data/dist --data-dir data
-
-# Search diagnostics
+│       ├── package_library.rs   # Packages a built library (.tar + SHA-256) for distribution
+│       └── time_query.rs, explain_query.rs, ann_recall.rs  # Search diagnostics
 ├── tools/
 │   ├── ingest/
 │   │   ├── fetch_vital_articles.py  # First library: Vital Articles via the MediaWiki API
@@ -149,6 +189,11 @@ python3 tools/ingest/wikipedia_parser.py enwiki-latest-pages-articles.xml.bz2 ch
 cargo run --release --manifest-path src-tauri/Cargo.toml --example ingest_corpus -- \
     --gpu --install-encoders --fresh --input chunks.jsonl --data-dir /path/to/output
 
+# Package the built library for distribution (one .tar + SHA-256, with attribution.tsv,
+# LICENSE and a dataset card), then upload it (see "Publishing a library" below)
+cargo run --release --manifest-path src-tauri/Cargo.toml --example package_library -- \
+    --raw data/ingest/vital_articles.raw.jsonl --out data/dist --data-dir data
+
 # Search diagnostics
 cargo run --release --manifest-path src-tauri/Cargo.toml --example time_query -- "your question"     # latency
 cargo run --release --manifest-path src-tauri/Cargo.toml --example explain_query -- "your question"  # BM25 / dense / final
@@ -173,7 +218,7 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 
 | Constraint | Specification | Verification Status |
 | :--- | :--- | :--- |
-| **Network Boundary** | Zero outbound network calls; 100% airgapped | Verified |
+| **Network Boundary** | No telemetry or accounts; the only connections are one-time model downloads from Hugging Face. Questions, notes and documents never leave the Mac | By design |
 | **Peak Runtime Memory** | $\le 11.0\text{ GB}$ on 16 GB Apple Silicon M5 baseline | Verified (Zero swap delta) |
 | **Disk Footprint** | $\le 16.0\text{ GB}$ total corpus storage (LanceDB SQ8 + Tantivy) | Verified |
 | **Lexical Index RSS** | $< 350\text{ MB}$ Tantivy resident memory | Verified (47.83 MB peak RSS) |
@@ -189,7 +234,7 @@ All design specifications, empirical test results, and mathematical models are d
 
 ## Publishing a library
 
-The installed app downloads its library on first run (**Set up Alexandria**). Downloads resume after interruption, are checked against a SHA-256, and are swapped in only once complete. Libraries are hosted as a public Hugging Face dataset:
+Alpha builds (`npm run build:alpha`) ship the library inside the app. Otherwise the app downloads it on first run (**Set up Alexandria**). Downloads resume after interruption, are checked against a SHA-256, and are swapped in only once complete. Libraries are hosted as a public Hugging Face dataset:
 
 ```bash
 pip install -U huggingface_hub && hf auth login

@@ -22,6 +22,10 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({ isOpen, onClose,
   const [renameValue, setRenameValue] = useState('');
   const [armed, setArmed] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  // The parent passes a fresh `onClose` on every render (and re-renders on a timer), so keep it
+  // in a ref: the reset below must run only when the modal opens, or it wipes what's being typed.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -29,10 +33,10 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({ isOpen, onClose,
     setCreating(false);
     setRenaming(null);
     window.setTimeout(() => searchRef.current?.focus(), 0);
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCloseRef.current(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

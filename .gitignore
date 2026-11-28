@@ -70,3 +70,9 @@ __pycache__/
 
 # Alpha builds
 dist-alpha/
+
+# Installed library metadata (unpacked from the library archive)
+data/library.json
+data/attribution.tsv
+data/LICENSE
+data/README.md

@@ -122,10 +122,14 @@ impl ThinkFilter {
                 self.in_think = !self.in_think;
                 continue;
             }
-            // Hold back a possible partial tag at the end of the buffer.
+            // Hold back a possible partial tag at the end of the buffer. Check the char boundary
+            // before slicing: the buffer can end inside a multi-byte character (e.g. '–', 'ä').
             let keep = (1..tag.len())
                 .rev()
-                .find(|&n| self.pending.len() >= n && tag.starts_with(&self.pending[self.pending.len() - n..]) && self.pending.is_char_boundary(self.pending.len() - n))
+                .find(|&n| {
+                    let len = self.pending.len();
+                    len >= n && self.pending.is_char_boundary(len - n) && tag.starts_with(&self.pending[len - n..])
+                })
                 .unwrap_or(0);
             let flush_to = self.pending.len() - keep;
             let text: String = self.pending[..flush_to].to_string();
@@ -369,6 +373,17 @@ mod tests {
         let (tok, reas) = run(&["<thi", "nk>plan", " it</th", "ink>Answer [1]."]);
         assert_eq!(reas, "plan it");
         assert_eq!(tok, "Answer [1].");
+    }
+
+    #[test]
+    fn think_filter_survives_chunks_ending_in_multibyte_chars() {
+        // Regression: a chunk ending in '–' (3 bytes) or 'ä' (2 bytes) used to panic while
+        // checking for a partial tag, killing the stream mid-answer.
+        let (tok, _) = run(&["1500", "–", "1504 Gä", "rten 😀", " done"]);
+        assert_eq!(tok, "1500–1504 Gärten 😀 done");
+        let (tok, reas) = run(&["x–<th", "ink>ä–</think>ö"]);
+        assert_eq!(reas, "ä–");
+        assert_eq!(tok, "x–\u{f6}");
     }
 
     #[test]

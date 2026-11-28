@@ -464,8 +464,14 @@ async fn stream_chat(request: ChatRequest, on_event: tauri::ipc::Channel<String>
         .unwrap_or((models::ReasoningMode::None, String::new()));
     let opts = generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family);
 
-    if let Err(e) = engine.client().stream_chat(&messages, &opts, gen_id, &on_event).await {
-        on_event.emit(StreamEvent::Error(e));
+    // A panic while streaming would otherwise drop this command silently and leave the UI
+    // waiting forever; report it in-band so the message ends with an error instead.
+    use futures::FutureExt;
+    let client = engine.client();
+    match std::panic::AssertUnwindSafe(client.stream_chat(&messages, &opts, gen_id, &on_event)).catch_unwind().await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => on_event.emit(StreamEvent::Error(e)),
+        Err(_) => on_event.emit(StreamEvent::Error("Something went wrong while writing this answer. Please try again.".into())),
     }
     Ok(())
 }
@@ -596,13 +602,135 @@ async fn list_available_models() -> Result<Vec<ModelOption>, String> {
         .collect())
 }
 
-async fn fail_download(downloads: &tokio::sync::RwLock<HashMap<String, DownloadStatus>>, id: &str, err: String, part: &std::path::Path) {
-    let _ = tokio::fs::remove_file(part).await;
+async fn fail_download(downloads: &tokio::sync::RwLock<HashMap<String, DownloadStatus>>, id: &str, err: String, part: Option<&std::path::Path>) {
+    if let Some(part) = part {
+        let _ = tokio::fs::remove_file(part).await;
+    }
     let mut guard = downloads.write().await;
     if let Some(st) = guard.get_mut(id) {
         st.is_downloading = false;
         st.error = Some(err);
     }
+}
+
+/// How one attempt at fetching a model ended.
+enum ModelFetch {
+    Done,
+    Cancelled,
+    /// Network trouble: the partial file is kept and the next attempt resumes from it.
+    Retry(String),
+    /// Not worth retrying (HTTP error, disk error, bad size).
+    Fatal(String),
+}
+
+/// One attempt at downloading `url` into `part`, resuming from whatever `part` already holds.
+async fn fetch_model_attempt(
+    client: &reqwest::Client,
+    url: &str,
+    part: &std::path::Path,
+    fallback_total: u64,
+    downloads: &tokio::sync::RwLock<HashMap<String, DownloadStatus>>,
+    id: &str,
+    cancel_rx: &tokio::sync::watch::Receiver<bool>,
+) -> ModelFetch {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+    let mut req = client.get(url);
+    if have > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={}-", have));
+    }
+    let res = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return ModelFetch::Retry(format!("Download failed: {}", e)),
+    };
+    let status = res.status();
+    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        // The partial file is no use (bigger than the model, or the file changed): start over.
+        let _ = tokio::fs::remove_file(part).await;
+        return ModelFetch::Retry("Restarting download".into());
+    }
+    if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return ModelFetch::Retry(format!("Download failed (HTTP {})", status));
+    }
+    if !status.is_success() {
+        return ModelFetch::Fatal(format!("Download failed (HTTP {})", status));
+    }
+    let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
+    if !resumed {
+        have = 0; // The server ignored the range: start from the beginning.
+    }
+    let total = res.content_length().map(|n| have + n).unwrap_or(fallback_total);
+
+    let mut file = match tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(resumed)
+        .truncate(!resumed)
+        .open(part)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => return ModelFetch::Fatal(e.to_string()),
+    };
+
+    let mut stream = res.bytes_stream();
+    let start_have = have;
+    let start_time = std::time::Instant::now();
+    let mut last_update = std::time::Instant::now() - std::time::Duration::from_secs(1);
+
+    loop {
+        if *cancel_rx.borrow() {
+            return ModelFetch::Cancelled;
+        }
+        // Stalled connections would otherwise hang forever.
+        let next = match tokio::time::timeout(std::time::Duration::from_secs(60), stream.next()).await {
+            Ok(n) => n,
+            Err(_) => {
+                let _ = file.flush().await;
+                return ModelFetch::Retry("Download stalled (no data for 60 s)".into());
+            }
+        };
+        let Some(chunk_res) = next else { break };
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = file.flush().await;
+                return ModelFetch::Retry(format!("Connection lost ({})", e));
+            }
+        };
+        if let Err(e) = file.write_all(&chunk).await {
+            return ModelFetch::Fatal(e.to_string());
+        }
+        have += chunk.len() as u64;
+
+        if last_update.elapsed() >= std::time::Duration::from_millis(400) {
+            last_update = std::time::Instant::now();
+            let elapsed_sec = start_time.elapsed().as_secs_f32().max(0.001);
+            let mut guard = downloads.write().await;
+            if let Some(st) = guard.get_mut(id) {
+                st.bytes_downloaded = have;
+                st.total_bytes = total;
+                st.progress_pct = if total > 0 { (have as f32 / total as f32 * 100.0).min(100.0) } else { 0.0 };
+                st.speed_mb_s = ((have - start_have) as f32 / 1_000_000.0) / elapsed_sec;
+                st.error = None;
+            }
+        }
+    }
+
+    if let Err(e) = file.flush().await {
+        return ModelFetch::Fatal(e.to_string());
+    }
+    drop(file);
+    if total > 0 && have < total {
+        return ModelFetch::Retry("Download ended early".into());
+    }
+    if total > 0 && have > total {
+        let _ = tokio::fs::remove_file(part).await;
+        return ModelFetch::Retry("Downloaded file was the wrong size; restarting".into());
+    }
+    ModelFetch::Done
 }
 
 #[tauri::command]
@@ -620,6 +748,7 @@ async fn download_model(model_id: String) -> Result<(), String> {
 
     let downloads = get_active_downloads();
     let default_bytes = (model.size_gb * 1_000_000_000.0) as u64;
+    let already = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     {
         let mut guard = downloads.write().await;
         if guard.get(&model_id).map(|st| st.is_downloading).unwrap_or(false) {
@@ -627,9 +756,9 @@ async fn download_model(model_id: String) -> Result<(), String> {
         }
         guard.insert(model_id.clone(), DownloadStatus {
             model_id: model_id.clone(),
-            bytes_downloaded: 0,
+            bytes_downloaded: already,
             total_bytes: default_bytes,
-            progress_pct: 0.0,
+            progress_pct: if default_bytes > 0 { (already as f32 / default_bytes as f32 * 100.0).min(100.0) } else { 0.0 },
             speed_mb_s: 0.0,
             is_downloading: true,
             is_complete: false,
@@ -645,82 +774,46 @@ async fn download_model(model_id: String) -> Result<(), String> {
     let downloads_clone = downloads.clone();
 
     tokio::spawn(async move {
-        use futures::StreamExt;
-        use tokio::io::AsyncWriteExt;
-
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .unwrap_or_default();
 
-        let res = match client.get(&url).send().await {
-            Ok(r) if r.status().is_success() => r,
-            Ok(r) => return fail_download(&downloads_clone, &mid, format!("Download failed (HTTP {})", r.status()), &part_path).await,
-            Err(e) => return fail_download(&downloads_clone, &mid, format!("Download failed: {}", e), &part_path).await,
-        };
-
-        let total_bytes = res.content_length().unwrap_or(default_bytes);
-        let mut file = match tokio::fs::File::create(&part_path).await {
-            Ok(f) => f,
-            Err(e) => return fail_download(&downloads_clone, &mid, e.to_string(), &part_path).await,
-        };
-
-        let mut stream = res.bytes_stream();
-        let mut downloaded: u64 = 0;
-        let start_time = std::time::Instant::now();
-        let mut last_update = std::time::Instant::now();
-
+        // Multi-GB downloads over home Wi-Fi drop now and then: resume automatically a few
+        // times before giving up, and keep the partial file so "Get" picks up where it stopped.
+        const MAX_ATTEMPTS: u32 = 8;
+        let mut attempt = 0;
         loop {
-            // Stalled connections would otherwise hang forever.
-            let next = match tokio::time::timeout(std::time::Duration::from_secs(60), stream.next()).await {
-                Ok(n) => n,
-                Err(_) => return fail_download(&downloads_clone, &mid, "Download stalled (no data for 60s)".into(), &part_path).await,
-            };
-            let Some(chunk_res) = next else { break };
-
-            if *cancel_rx.borrow() {
-                drop(file);
-                let _ = tokio::fs::remove_file(&part_path).await;
-                downloads_clone.write().await.remove(&mid);
-                return;
-            }
-
-            let chunk = match chunk_res {
-                Ok(c) => c,
-                Err(e) => return fail_download(&downloads_clone, &mid, format!("Download interrupted: {}", e), &part_path).await,
-            };
-            if let Err(e) = file.write_all(&chunk).await {
-                return fail_download(&downloads_clone, &mid, e.to_string(), &part_path).await;
-            }
-            downloaded += chunk.len() as u64;
-
-            if last_update.elapsed() >= std::time::Duration::from_millis(400) {
-                last_update = std::time::Instant::now();
-                let elapsed_sec = start_time.elapsed().as_secs_f32().max(0.001);
-                let mut guard = downloads_clone.write().await;
-                if let Some(st) = guard.get_mut(&mid) {
-                    st.bytes_downloaded = downloaded;
-                    st.total_bytes = total_bytes;
-                    st.progress_pct = if total_bytes > 0 { (downloaded as f32 / total_bytes as f32 * 100.0).min(100.0) } else { 0.0 };
-                    st.speed_mb_s = (downloaded as f32 / 1_000_000.0) / elapsed_sec;
+            attempt += 1;
+            match fetch_model_attempt(&client, &url, &part_path, default_bytes, &downloads_clone, &mid, &cancel_rx).await {
+                ModelFetch::Done => break,
+                ModelFetch::Cancelled => {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    downloads_clone.write().await.remove(&mid);
+                    return;
+                }
+                ModelFetch::Fatal(e) => return fail_download(&downloads_clone, &mid, e, Some(&part_path)).await,
+                ModelFetch::Retry(e) => {
+                    if attempt >= MAX_ATTEMPTS {
+                        let msg = format!("{}. Click Get to resume where it left off.", e);
+                        return fail_download(&downloads_clone, &mid, msg, None).await;
+                    }
+                    log::warn!("[Models] {} (attempt {}/{}), retrying", e, attempt, MAX_ATTEMPTS);
+                    let wait = std::time::Duration::from_secs((2u64 << attempt.min(4)).min(30));
+                    let mut rx = cancel_rx.clone();
+                    let _ = tokio::time::timeout(wait, rx.wait_for(|c| *c)).await;
                 }
             }
         }
 
-        let _ = file.flush().await;
-        drop(file);
-
-        if total_bytes > 0 && downloaded < total_bytes {
-            return fail_download(&downloads_clone, &mid, "Download ended early; try again".into(), &part_path).await;
-        }
         if let Err(e) = tokio::fs::rename(&part_path, &target_path).await {
-            return fail_download(&downloads_clone, &mid, e.to_string(), &part_path).await;
+            return fail_download(&downloads_clone, &mid, e.to_string(), Some(&part_path)).await;
         }
 
         {
             let mut guard = downloads_clone.write().await;
             if let Some(st) = guard.get_mut(&mid) {
-                st.bytes_downloaded = total_bytes;
+                st.bytes_downloaded = st.total_bytes;
                 st.progress_pct = 100.0;
                 st.is_downloading = false;
                 st.is_complete = true;
@@ -728,12 +821,17 @@ async fn download_model(model_id: String) -> Result<(), String> {
             }
         }
 
-        // If nothing usable is loaded (e.g. this is the first model), start using it now.
-        let state = sidecar::engine_status().state;
-        if state != "ready" && state != "loading" {
-            if !models::persisted_model_installed() {
-                let _ = models::persist_active_model(&mid);
-            }
+        // If no installed model was chosen yet (e.g. this is the first one), choose this one.
+        if !models::persisted_model_installed() {
+            let _ = models::persist_active_model(&mid);
+        }
+        // The engine may be running a fallback while the chosen model was still downloading.
+        // Now that it's on disk the UI shows it as in use, so make the engine match: reload
+        // whenever the model it should run differs from the one it runs (or nothing runs).
+        let status = sidecar::engine_status();
+        let wanted = models::resolve_active_model().map(|m| m.id);
+        let running = status.model_id.filter(|_| status.state == "ready" || status.state == "loading");
+        if wanted.is_some() && wanted != running {
             sidecar::restart_engine().await;
         }
     });

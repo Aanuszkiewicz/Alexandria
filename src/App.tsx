@@ -67,9 +67,13 @@ function saveOrder(items: { id: string }[], key: string) {
 function retrievalQuery(query: string, history: ChatMessage[]): string {
   const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content;
   if (!prevUser) return query;
-  const words = query.trim().split(/\s+/).length;
+  const tokens = query.trim().split(/\s+/);
+  // A follow-up that names its own subject ("Next stop is the Colosseum. What happened there?")
+  // stands alone: prepending the previous question would drown that subject out of the search.
+  const namesSubject = tokens.slice(1).some((w) => /^[A-Z][a-z]/.test(w.replace(/^[^A-Za-z]+/, '')));
+  if (namesSubject) return query;
   const anaphoric = /\b(it|its|they|them|their|this|that|these|those|he|she|his|her|there|then)\b/i.test(query);
-  return words <= 8 || anaphoric ? `${prevUser} ${query}` : query;
+  return tokens.length <= 8 || anaphoric ? `${prevUser} ${query}` : query;
 }
 
 export const App: React.FC = () => {

@@ -80,6 +80,8 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
   const onChangeRef = useRef(onChange);
   const wikiRef = useRef(onWikiLinkClick);
   const lastEmitted = useRef<string>(content);
+  /** The markdown the rich editor currently holds (it lags behind while the Markdown view edits). */
+  const editorHas = useRef<string>(content);
   const viewModeRef = useRef(viewMode);
   useEffect(() => { viewModeRef.current = viewMode; }, [viewMode]);
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
@@ -100,6 +102,7 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
     onUpdate: ({ editor }) => {
       const md = htmlToMarkdown(editor.getHTML());
       lastEmitted.current = md;
+      editorHas.current = md;
       onChangeRef.current(md);
     },
   });
@@ -108,10 +111,21 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
   useEffect(() => {
     if (!editor || content === lastEmitted.current) return;
     lastEmitted.current = content;
+    editorHas.current = content;
     queueMicrotask(() => {
       if (!editor.isDestroyed) editor.commands.setContent(markdownToHtml(content), false);
     });
   }, [content, editor]);
+
+  // Edits made in the Markdown view bypass the rich editor. Bring it up to date when leaving that
+  // view, or its stale copy would be saved over them on the next keystroke.
+  useEffect(() => {
+    if (!editor || viewMode === 'markdown' || editorHas.current === content) return;
+    editorHas.current = content;
+    queueMicrotask(() => {
+      if (!editor.isDestroyed) editor.commands.setContent(markdownToHtml(content), false);
+    });
+  }, [viewMode, content, editor]);
 
   const flash = (msg: string) => {
     setNote(msg);
