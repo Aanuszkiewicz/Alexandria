@@ -170,6 +170,8 @@ npm run tauri dev
 
 ### 5. Running Ingestion & Tests
 
+There is no hosted library yet, so a source build's first-run setup has nothing to download. Build a library with the commands below: the Vital Articles library is the full experience, and the 65-passage sample corpus is enough to try the app.
+
 ```bash
 # First library: Wikipedia's ~10,000 Vital Articles (levels 1-4), indexed in full
 python3 tools/ingest/fetch_vital_articles.py data/ingest/vital_articles.raw.jsonl     # ~20 min, resumable
@@ -186,7 +188,7 @@ cargo run --release --manifest-path src-tauri/Cargo.toml --example ingest_corpus
     --gpu --install-encoders --fresh --input chunks.jsonl --data-dir /path/to/output
 
 # Package the built library for distribution (one .tar + SHA-256, with attribution.tsv,
-# LICENSE and a dataset card), then upload it (see "Publishing a library" below)
+# LICENSE and a dataset card), then upload it (see docs/publishing-a-library.md)
 cargo run --release --manifest-path src-tauri/Cargo.toml --example package_library -- \
     --raw data/ingest/vital_articles.raw.jsonl --out data/dist --data-dir data
 
@@ -224,22 +226,9 @@ The benchmarks behind these numbers are in `tools/benchmark/` and `src-tauri/exa
 
 ---
 
-## Publishing a library
+## The library
 
-Alpha builds (`npm run build:alpha`) ship the library inside the app. Otherwise the app downloads it on first run (**Set up Alexandria**). Downloads resume after interruption, are checked against a SHA-256, and are swapped in only once complete. Libraries are hosted as a public Hugging Face dataset:
-
-```bash
-pip install -U huggingface_hub && hf auth login
-hf repo create <user>/alexandria-library --repo-type dataset
-hf upload <user>/alexandria-library data/dist/vital-en-v1 . --repo-type dataset \
-    --include README.md LICENSE attribution.tsv
-hf upload <user>/alexandria-library data/dist/vital-en-v1.tar vital-en-v1.tar --repo-type dataset
-```
-
-Then set `DEFAULT_LIBRARY.url` in `src-tauri/src/library.rs` to the commit-pinned URL
-(`https://huggingface.co/datasets/<user>/alexandria-library/resolve/<commit>/vital-en-v1.tar`).
-`size` and `sha256` come from the packager's output. To test against another server, set
-`ALEXANDRIA_LIBRARY_URL`; `examples/library_install_check.rs` exercises pause, resume and install.
+Alpha builds (`npm run build:alpha`) ship the library inside the app. Other builds download it on first run, from the URL set in `src-tauri/src/library.rs`; no library is hosted yet, so for now build one yourself (see [Running Ingestion & Tests](#5-running-ingestion--tests)). To host one, see [docs/publishing-a-library.md](docs/publishing-a-library.md).
 
 **Licence:** the library is adapted from English Wikipedia and is released, vectors and index included, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). `attribution.tsv` credits each article: the revision used, and its history page, which lists the authors. The app's article view shows the same credit. The library is not affiliated with or endorsed by the Wikimedia Foundation.
 
@@ -247,4 +236,4 @@ Then set `DEFAULT_LIBRARY.url` in `src-tauri/src/library.rs` to the commit-pinne
 
 ## License
 
-The code is released under the [MIT License](LICENSE). The Wikipedia library the app downloads is a separate work under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (see "Publishing a library" above).
+The code is released under the [MIT License](LICENSE). The Wikipedia library the app downloads is a separate work under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (see [The library](#the-library) above).
