@@ -20,9 +20,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/alexandria-demo.gif" width="900" alt="Alexandria demo: hovering a citation in a note shows its source passage, then a question about Michelangelo is answered from six pinned Wikipedia articles with numbered citations">
+  <img src="docs/media/alexandria-demo.gif" width="900" alt="Alexandria demo: a question about gladiators is answered from six pinned Wikipedia articles with numbered citations; hovering a citation shows its source passage and opens the Gladiator article at that passage. Then a quick question to the model, dark mode, the model settings and the notebook switcher.">
 </p>
-<p align="center"><sub>A real session: reading a cited trip guide, then asking a new question of six pinned articles. Answer streaming is shown at 2× speed.</sub></p>
+<p align="center"><sub>A real session, sped up: waits for the model are shortened and typing and streaming run faster than real time.</sub></p>
 
 ---
 
@@ -32,18 +32,6 @@
 - **It stays on your Mac.** The library, the search index and the language model all run locally. After a one-time setup download there is no account and no telemetry, and your questions, notes and documents never leave the machine.
 - **A real library.** It ships with Wikipedia's 10,011 Vital Articles in full: 293,101 passages, each credited to the exact revision it came from.
 - **Notes that keep their sources.** Send an answer to a note, select your own sentence and press **Cite** to find the passage that supports it, then export the note as Markdown with a Sources list.
-
-## Screenshots
-
-<p align="center">
-  <img src="docs/screenshots/alexandria-notebook.png" width="900" alt="A notebook called Rome: Read Before You Go. The note is a cited trip guide; hovering citation 14 shows the Gladiator article passage it comes from. The chat on the right lists Michelangelo works to see in Rome, with citations.">
-</p>
-<p align="center"><sub>A trip-prep notebook: six pinned sources on the left, a cited guide in the middle, and the source passage behind citation 14.</sub></p>
-
-<p align="center">
-  <img src="docs/screenshots/alexandria-cited-answer.png" width="900" alt="The chat answers why the Pantheon's unreinforced concrete dome still stands. Hovering citation 3 shows the passage from the Pantheon article on the dome's weight, thickness and lighter aggregate.">
-</p>
-<p align="center"><sub>Asking why the Pantheon's dome still stands. Citation 3 opens the passage the answer is drawn from.</sub></p>
 
 ## Try the alpha
 
