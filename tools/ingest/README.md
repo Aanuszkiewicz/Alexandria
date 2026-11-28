@@ -6,4 +6,3 @@ This directory contains ingestion utilities for downloading and parsing Wikipedi
 - `corpus.lance`: 256-dimensional MRL SQ8 vector table.
 - `tantivy_index/`: Inverted BM25 index with boosted title/section fields.
 
-See [[stratified-corpus-storage]] for complete pipeline specifications.

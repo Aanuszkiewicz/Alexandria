@@ -47,7 +47,7 @@ Alexandria is in a private alpha for friends and testers. It needs a Mac with Ap
   - **Chat:** streamed answers with `[n]` citations (hover to read the passage), a collapsible reasoning view for thinking models, **Stop** / **Regenerate**, and *Add to note*. Drag notes or sources into the chat to use them as context.
 - **Light and dark mode**, with a tooltip-first, low-text interface.
 - **Hybrid retrieval:** Tantivy BM25 + LanceDB vectors (nomic-embed-text-v1.5, 256-dim, IVF-SQ index), fused with Reciprocal Rank Fusion and reranked by an ms-marco MiniLM-L6 cross-encoder. Both encoders run on-device through ONNX Runtime; they're a one-time ~640 MB download from **Models → Search by meaning**. Without them, search is keyword-only.
-- **Local models (llama.cpp):** pick from a current catalog. Qwen3.5 9B is the default on 16 GB Macs; Qwen3.5 4B and Qwen3.8 27B cover smaller and larger machines, alongside Gemma 4, DeepSeek R1 0528 (Qwen3 8B), Granite 4.1 and gpt-oss 20B. The picker shows which models fit your RAM; switching reloads the engine. Details: `knowledge_base/hardware/model-catalog.md`.
+- **Local models (llama.cpp):** pick from a current catalog. Qwen3.5 9B is the default on 16 GB Macs; Qwen3.5 4B and Qwen3.8 27B cover smaller and larger machines, alongside Gemma 4, DeepSeek R1 0528 (Qwen3 8B), Granite 4.1 and gpt-oss 20B. The picker shows which models fit your RAM; switching reloads the engine. The catalog lives in `src-tauri/src/models.rs`.
 - **Local SQLite state** (`app_state.sqlite`) with debounced auto-save.
 - **Data location:** the installed app keeps everything in `~/Library/Application Support/com.alexandria.app`. Debug builds use the repo's `data/`. Override either with `ALEXANDRIA_DATA_DIR`.
 
@@ -62,7 +62,7 @@ Alexandria is in a private alpha for friends and testers. It needs a Mac with Ap
 │           Frontend (UI)           │        Native Rust Backend         │
 │  React 19 + TipTap + Tailwind     │  Tauri Commands & Tokio Async      │
 │                                   │                                    │
-│  • Sources Drawer (Panel 1)       │  • Hardware Profiler (sysctl/DXGI) │
+│  • Sources Drawer (Panel 1)       │  • Hardware Profiler (sysctl)      │
 │  • Grounded TipTap Canvas (P2)    │  • Tantivy BM25 Lexical Index      │
 │  • Research Chat (Panel 3)        │  • LanceDB SQ8 Vector Table        │
 │  • Interactive Evidence Cards     │  • RRF Fusion + Cross-Enc. Rerank  │
@@ -73,7 +73,7 @@ Alexandria is in a private alpha for friends and testers. It needs a Mac with Ap
        Local Loopback HTTP / IPC             Managed Child Process
 ┌───────────────────────────────────┐   ┌────────────────────────────────┐
 │   Streaming Inference Client      │──▶│  `llama-server` (Sidecar)      │
-│   (Server-Sent Events / SSE)      │   │  Dynamic loopback port (127.0.0.1)│
+│   (Server-Sent Events / SSE)      │   │  Dynamic port on 127.0.0.1     │
 └───────────────────────────────────┘   └────────────────────────────────┘
 ```
 
@@ -82,43 +82,48 @@ Alexandria is in a private alpha for friends and testers. It needs a Mac with Ap
 ## Repository Structure
 
 ```
-├── src/                          # React 19 Frontend
+├── src/                          # React 19 frontend
 │   ├── components/
-│   │   ├── editor/              # TipTap Canvas & Citation Chips
-│   │   ├── chat/                # Research Chat & Inspector
-│   │   ├── sources/             # Sources Drawer & Scope Selector
-│   │   └── evidence/            # Evidence Card modal
-│   ├── services/
-│   │   └── tauri.ts             # Typed Tauri IPC communication bridge
-│   └── types/                   # TypeScript interfaces & domain models
-├── src-tauri/                    # Native Rust Backend Core
+│   │   ├── editor/              # TipTap note editor, citation chips, math
+│   │   ├── chat/                # Research chat
+│   │   ├── sources/             # Sources drawer, notes list, import
+│   │   ├── evidence/            # Source passage and full-article view
+│   │   ├── notebooks/           # Notebook switcher
+│   │   ├── profile/             # Models, search encoders and system settings
+│   │   ├── setup/               # First-run setup (library, model, encoders)
+│   │   └── common/              # Citation hover cards, Markdown/math rendering, tooltips
+│   ├── lib/                     # Citations, Markdown, drag-and-drop, theme helpers
+│   ├── services/tauri.ts        # Typed Tauri IPC bridge (with a browser mock)
+│   └── types/                   # TypeScript domain types
+├── src-tauri/                    # Rust backend
 │   ├── src/
-│   │   ├── profiler/            # Hardware profiler & 3-tier memory matrix
+│   │   ├── lib.rs               # Tauri IPC commands, model downloads
+│   │   ├── library.rs           # Installable libraries: download, verify, unpack
+│   │   ├── models.rs            # Local model catalog and active-model choice
+│   │   ├── sidecar.rs           # llama-server supervisor (port, health, watchdog)
+│   │   ├── profiler/            # RAM / chip detection for model recommendations
 │   │   ├── storage/
-│   │   │   ├── tantivy.rs       # BM25 full-text inverted index
-│   │   │   ├── lance.rs         # Embedded LanceDB SQ8 vector storage
-│   │   │   └── state.rs         # SQLite (app_state.sqlite) store
+│   │   │   ├── tantivy.rs       # BM25 full-text index
+│   │   │   ├── lance.rs         # LanceDB vector table
+│   │   │   └── state.rs         # SQLite app state (app_state.sqlite)
 │   │   ├── retrieval/           # Hybrid search, RRF, ONNX encoders, reranker
-│   │   ├── sidecar.rs           # LlamaServerSupervisor process watchdog
-│   │   ├── generation/          # Grounded prompt builder & HTTP client
-│   │   └── lib.rs               # Typed Tauri IPC command registration
-│   └── examples/
-│       ├── ingest_corpus.rs     # Corpus builder (CPU or --gpu embedding)
-│       ├── package_library.rs   # Packages a built library (.tar + SHA-256) for distribution
-│       └── time_query.rs, explain_query.rs, ann_recall.rs  # Search diagnostics
+│   │   └── generation/          # Grounded prompt builder and streaming client
+│   ├── examples/
+│   │   ├── ingest_corpus.rs     # Corpus builder (CPU or --gpu embedding)
+│   │   ├── package_library.rs   # Packages a built library (.tar + SHA-256) for distribution
+│   │   ├── library_install_check.rs  # Exercises library pause, resume and install
+│   │   ├── verify_q1_tantivy_rss.rs  # Benchmark Q1: Tantivy memory footprint
+│   │   └── time_query.rs, explain_query.rs, ann_recall.rs  # Search diagnostics
+│   └── binaries/                # llama-server + dylibs for bundling (not committed)
 ├── tools/
 │   ├── ingest/
 │   │   ├── fetch_vital_articles.py  # First library: Vital Articles via the MediaWiki API
-│   │   └── wikipedia_parser.py  # Stratum A/B Wikipedia parser (dump, JSON, JSONL)
-│   └── benchmark/               # Empirical verification benchmarks (Q1-Q4)
-└── knowledge_base/               # Authoritative Obsidian Knowledge Base
-    ├── index.md                 # Master Map of Content (MOC)
-    ├── architecture/            # Decoupled system blueprints
-    ├── storage/                 # LanceDB, Tantivy, and SQLite schemas
-    ├── retrieval/               # RRF and cross-encoder reranking
-    ├── generation/              # Citation rules & prompt specifications
-    ├── hardware/                # Apple Silicon & PC memory budgets
-    └── research/                # Empirical verification records
+│   │   ├── wikipedia_parser.py  # Wikipedia parser (dump, JSON, JSONL)
+│   │   └── seed_*.py            # Small development corpora
+│   └── benchmark/               # Empirical verification benchmarks (Q2-Q4)
+├── scripts/build-alpha.sh        # Builds the alpha .dmg with the library bundled
+├── docs/media/                   # README demo
+└── TESTERS.md                    # Install notes for alpha testers
 ```
 
 ---
@@ -130,6 +135,9 @@ Alexandria is in a private alpha for friends and testers. It needs a Mac with Ap
 - **Node.js:** v20.x or higher
 - **Rust:** 1.80+ (`rustup toolchain install stable`)
 - **Protocol Buffers (`protoc`):** Required by `lance-encoding` (`~/.cargo/bin/protoc`)
+- **`llama-server`:** the binary is not committed. Download a macOS arm64 build from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases), then:
+  - for `npm run tauri dev`, put `llama-server` and its `.dylib` files in `data/bin/`;
+  - for `npm run tauri build`, copy them into `src-tauri/binaries/`, naming the server `llama-server-aarch64-apple-darwin` (the dylibs it bundles are listed in `src-tauri/tauri.conf.json`).
 
 ### 2. Install Dependencies
 
@@ -206,17 +214,13 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 
 | Constraint | Specification | Verification Status |
 | :--- | :--- | :--- |
-| **Network Boundary** | No telemetry or accounts; the only connections are one-time model downloads from Hugging Face. Questions, notes and documents never leave the Mac | By design |
+| **Network Boundary** | No telemetry or accounts. The app only connects to Hugging Face to download the library, search encoders and models you choose; source links open in your browser. Questions, notes and documents never leave the Mac | By design |
 | **Peak Runtime Memory** | $\le 11.0\text{ GB}$ on 16 GB Apple Silicon M5 baseline | Verified (Zero swap delta) |
 | **Disk Footprint** | $\le 16.0\text{ GB}$ total corpus storage (LanceDB SQ8 + Tantivy) | Verified |
 | **Lexical Index RSS** | $< 350\text{ MB}$ Tantivy resident memory | Verified (47.83 MB peak RSS) |
 | **Vector Recall** | $\ge 94\%$ MRR@10 retention at 256 dimensions | Verified (98.06% retention) |
 
----
-
-## Obsidian Knowledge Base
-
-All design specifications, empirical test results, and mathematical models are documented in `knowledge_base/`. Open the directory directly as a vault in [Obsidian](https://obsidian.md) starting at `knowledge_base/index.md`.
+The benchmarks behind these numbers are in `tools/benchmark/` and `src-tauri/examples/verify_q1_tantivy_rss.rs`.
 
 ---
 
@@ -239,6 +243,7 @@ Then set `DEFAULT_LIBRARY.url` in `src-tauri/src/library.rs` to the commit-pinne
 
 **Licence:** the library is adapted from English Wikipedia and is released, vectors and index included, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). `attribution.tsv` credits each article: the revision used, and its history page, which lists the authors. The app's article view shows the same credit. The library is not affiliated with or endorsed by the Wikimedia Foundation.
 
+---
 
 ## License
 

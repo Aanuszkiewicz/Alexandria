@@ -1,6 +1,6 @@
 # Empirical Verification & Benchmarking Suite
 
-This suite evaluates the four empirical open questions defined in the system specification ([[open-empirical-verification-items]]):
+This suite evaluates the four empirical open questions from the system specification:
 
 1. **Tantivy RSS Memory Footprint (`src-tauri/examples/verify_q1_tantivy_rss.rs`):**
    - Measures resident memory (RSS) during a 1,000-query synthetic stress test with multi-field BM25 boosting (Title: 3.0x, Section: 1.5x, Text: 1.0x).
@@ -21,4 +21,3 @@ This suite evaluates the four empirical open questions defined in the system spe
    - Probes `vm_stat` and `sysctl vm.swapusage` under sustained 8,192-token context streaming alongside LanceDB queries to ensure zero swap usage.
    - **Status:** **VERIFIED (PASS)** — 1,192.1 MB allocated, Swap Delta: 0.00 MB (Zero disk paging).
 
-See [[open-empirical-verification-items]] for complete protocols.
