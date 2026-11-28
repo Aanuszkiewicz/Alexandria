@@ -289,7 +289,7 @@ impl Drop for LlamaServerSupervisor {
 /// Release: the copy bundled next to the app executable (`Contents/MacOS/llama-server`, with its
 /// dylibs beside it), then `<data dir>/bin`. Debug: `<data dir>/bin` first, because the copy Tauri
 /// places in `target/` during `tauri dev` has no dylibs next to it.
-pub fn resolve_server_binary() -> Option<PathBuf> {
+fn server_binary_candidates() -> Vec<PathBuf> {
     let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
     let bundled = std::env::current_exe()
         .ok()
@@ -301,8 +301,12 @@ pub fn resolve_server_binary() -> Option<PathBuf> {
     } else {
         [bundled, Some(data_bin)].into_iter().flatten().collect()
     };
-
     candidates
+}
+
+/// Locate the `llama-server` binary: the first of [`server_binary_candidates`] that exists.
+pub fn resolve_server_binary() -> Option<PathBuf> {
+    server_binary_candidates()
         .into_iter()
         .find(|p| p.exists())
         .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
@@ -367,19 +371,40 @@ fn pid_file() -> PathBuf {
 
 /// Kill a llama-server we started in a previous run that wasn't shut down (crash, force-quit,
 /// or `tauri dev` restarting the app). Only kills the PID if it is still a llama-server.
+/// Stop `llama-server` processes left behind by earlier runs: those started from one of our
+/// binaries whose parent has died (re-parented to launchd, PPID 1). Force-quits, crashes and
+/// `tauri dev` restarts skip the exit hook, so without this every one leaks an engine holding
+/// several GB. Engines with a live parent belong to another running instance (a second app
+/// window, `cargo test`) and are left alone.
 fn reap_orphaned_server() {
-    let Ok(raw) = std::fs::read_to_string(pid_file()) else { return };
-    let _ = std::fs::remove_file(pid_file());
-    let Ok(pid) = raw.trim().parse::<u32>() else { return };
-    let is_llama = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("llama-server"))
-        .unwrap_or(false);
-    if is_llama {
-        log::info!("[Sidecar] stopping orphaned llama-server (pid {})", pid);
+    let ours: Vec<String> = server_binary_candidates()
+        .into_iter()
+        .filter_map(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let Ok(out) = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,command="]).output() else {
+        return;
+    };
+    for (pid, cmd) in orphaned_servers(&String::from_utf8_lossy(&out.stdout), &ours) {
+        log::info!("[Sidecar] stopping orphaned llama-server (pid {}): {}", pid, cmd);
         let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
     }
+    let _ = std::fs::remove_file(pid_file());
+}
+
+/// From `ps -o pid=,ppid=,command=` output: (pid, command) of orphans running one of `binaries`.
+fn orphaned_servers(ps_output: &str, binaries: &[String]) -> Vec<(u32, String)> {
+    ps_output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid: u32 = parts.next()?.parse().ok()?;
+            let ppid: u32 = parts.next()?.parse().ok()?;
+            let cmd = parts.collect::<Vec<_>>().join(" ");
+            let exe = cmd.split_whitespace().next()?;
+            (ppid == 1 && binaries.iter().any(|b| b == exe)).then_some((pid, cmd))
+        })
+        .collect()
 }
 
 const EXTERNAL_RUNNERS: [(&str, u16); 3] = [("Ollama", 11434), ("LM Studio", 1234), ("llama-server", DEFAULT_LLAMA_PORT)];
@@ -494,6 +519,18 @@ pub async fn shutdown_engine() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_orphans_of_our_binary_are_reaped() {
+        let ours = vec!["/app/bin/llama-server".to_string()];
+        let ps = "  101     1 /app/bin/llama-server --port 1\n\
+                    102  5000 /app/bin/llama-server --port 2\n\
+                    103     1 /opt/homebrew/bin/llama-server --port 3\n\
+                    104     1 /usr/sbin/cron\n";
+        let reaped: Vec<u32> = orphaned_servers(ps, &ours).into_iter().map(|(p, _)| p).collect();
+        // 102 has a live parent (another instance); 103 is someone else's llama-server.
+        assert_eq!(reaped, vec![101]);
+    }
 
     #[test]
     fn test_ephemeral_port_discovery() {
