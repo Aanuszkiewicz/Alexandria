@@ -16,6 +16,9 @@ models/
 corpus.lance/
 tantivy_index/
 data/bin/
+data/ingest/
+encoders/
+corpus_manifest.json
 src-tauri/binaries/*
 !src-tauri/binaries/.gitkeep
 app_state.sqlite*
@@ -59,3 +62,6 @@ AGENTS.md
 # Runtime logs
 *.log
 *.pid
+
+# Python
+__pycache__/

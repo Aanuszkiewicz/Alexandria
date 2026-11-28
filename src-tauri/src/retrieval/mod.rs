@@ -1,3 +1,4 @@
+pub mod encoders;
 pub mod rrf;
 pub mod rerank;
 
@@ -5,7 +6,6 @@ use std::collections::HashMap;
 use crate::GroundedChunkResult;
 use crate::storage::lance::LanceStorage;
 use crate::storage::tantivy::{TantivyHit, TantivySearcher};
-use rerank::FlashRankReranker;
 
 /// Hybrid BM25 + vector search, fused with RRF and reranked.
 ///
@@ -45,12 +45,27 @@ pub async fn execute_hybrid_search(
         .map(|hit| (hit.chunk_id, hit))
         .collect();
 
-    // 2. Dense vector search via LanceDB (Top 30 candidates)
-    // Generates 256-dim Matryoshka query vector
-    let query_vector = rerank::generate_query_embedding(query);
-    let dense_hits = if lance_path.exists() {
-        let storage = LanceStorage::new(lance_path.clone());
-        storage.search_knn(&query_vector, 30).await.unwrap_or_default()
+    // 2. Dense vector search via LanceDB (Top 30 candidates), only when the corpus vectors were
+    // produced by the embedder we have installed. Otherwise search is lexical-only.
+    let dense_hits = if lance_path.exists()
+        && encoders::is_installed(&encoders::EMBEDDER)
+        && encoders::corpus_vectors_match(&data_dir)
+    {
+        let q = query.to_string();
+        match tokio::task::spawn_blocking(move || encoders::embed_query(&q)).await {
+            Ok(Ok(query_vector)) => {
+                let storage = LanceStorage::new(lance_path.clone());
+                storage.search_knn(&query_vector, 30).await.unwrap_or_default()
+            }
+            Ok(Err(e)) => {
+                log::warn!("[Retrieval] query embedding failed, lexical-only: {}", e);
+                Vec::new()
+            }
+            Err(e) => {
+                log::warn!("[Retrieval] embedding task failed, lexical-only: {}", e);
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };
@@ -151,11 +166,16 @@ pub async fn execute_hybrid_search(
         }
     }
 
-    // 4. FlashRank Cross-Encoder reranking down to top_k (typically Top 5)
-    let reranker = FlashRankReranker::default_cpu();
-    let reranked = reranker.rerank(query, candidates, top_k);
-
-    Ok(reranked.into_iter().take(top_k.max(1)).collect())
+    // 4. Cross-encoder reranking down to top_k (typically Top 5)
+    let q = query.to_string();
+    let pinned: Vec<String> = pinned_articles.to_vec();
+    tokio::task::spawn_blocking(move || {
+        rerank::rerank(&q, candidates, top_k, |c| {
+            pinned.iter().any(|p| p.eq_ignore_ascii_case(&c.article_title))
+        })
+    })
+    .await
+    .map_err(|e| format!("Reranking task failed: {}", e))
 }
 
 #[cfg(test)]
@@ -169,5 +189,36 @@ mod tests {
         let hits = results.unwrap();
         assert!(!hits.is_empty());
         assert!(hits.iter().any(|h| h.article_title.to_lowercase().contains("battery") || h.text.to_lowercase().contains("battery")));
+    }
+
+    /// Needs the encoders installed and the Vital Articles library built into `data/`
+    /// (README → "First library").
+    #[tokio::test]
+    #[ignore]
+    async fn semantic_search_ranks_paraphrased_questions() {
+        let data_dir = crate::storage::resolve_data_dir();
+        assert!(encoders::corpus_vectors_match(&data_dir), "library not built with the embedder");
+        // Each question avoids the article's title words.
+        // (question, topic). Relevance is per passage: the best answer can sit in a neighbouring
+        // article ("Natural disaster > Tsunami", or "Light" saying "Sunlight provides the energy
+        // that green plants use to create sugars"), so the top passage's title or section must
+        // name the topic, and its text must mention it.
+        let cases = [
+            ("how do green plants turn sunlight into sugar", "photosynth"),
+            ("the mould-derived drug that first cured bacterial infections", "penicillin"),
+            ("giant sea waves caused by undersea earthquakes", "tsunami"),
+            ("region of spacetime where gravity is so strong nothing escapes", "black hole"),
+            ("Gutenberg's movable type invention that spread books across Europe", "print"),
+            ("what caused the fall of the Western Roman Empire", "roman"),
+        ];
+        for (q, topic) in cases {
+            let t = std::time::Instant::now();
+            let hits = execute_hybrid_search(q, 3, &[], false).await.unwrap();
+            let top = &hits[0];
+            println!("{:?}  {:<70} -> {} :: {}", t.elapsed(), q, top.article_title, top.section_path);
+            let located = format!("{} {}", top.article_title, top.section_path).to_lowercase();
+            let text = top.text.to_lowercase();
+            assert!(located.contains(topic) || text.contains(topic), "query: {} -> {:?}", q, top.article_title);
+        }
     }
 }

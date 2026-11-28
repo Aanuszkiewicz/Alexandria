@@ -146,16 +146,103 @@ fn get_corpus_stats() -> CorpusStats {
     CorpusStats { passages: open_tantivy().map(|s| s.num_docs()).unwrap_or(0) }
 }
 
+/// Whether on-device semantic search (embedder + reranker) is set up, as shown in Models.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SearchModelsStatus {
+    pub embedder_installed: bool,
+    pub reranker_installed: bool,
+    /// The library's vectors were built by the installed embedder, so meaning-based search is on.
+    pub semantic_search_active: bool,
+    pub total_bytes: u64,
+    pub is_installing: bool,
+    pub progress_pct: f32,
+    pub error: Option<String>,
+}
+
+static SEARCH_MODELS_INSTALL: std::sync::Mutex<Option<(bool, f32, Option<String>)>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+fn get_search_models_status() -> SearchModelsStatus {
+    use retrieval::encoders::{self, EMBEDDER, RERANKER};
+    let embedder_installed = encoders::is_installed(&EMBEDDER);
+    let (is_installing, progress_pct, error) = SEARCH_MODELS_INSTALL
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or((false, 0.0, None));
+    SearchModelsStatus {
+        embedder_installed,
+        reranker_installed: encoders::is_installed(&RERANKER),
+        semantic_search_active: embedder_installed && encoders::corpus_vectors_match(&storage::resolve_data_dir()),
+        total_bytes: encoders::total_bytes(&EMBEDDER) + encoders::total_bytes(&RERANKER),
+        is_installing,
+        progress_pct,
+        error,
+    }
+}
+
+/// Download the embedder and reranker in the background. Poll `get_search_models_status`.
+#[tauri::command]
+fn install_search_models() {
+    use retrieval::encoders::{self, EMBEDDER, RERANKER};
+    let set = |v: (bool, f32, Option<String>)| {
+        if let Ok(mut g) = SEARCH_MODELS_INSTALL.lock() {
+            *g = Some(v);
+        }
+    };
+    if SEARCH_MODELS_INSTALL.lock().map(|g| matches!(*g, Some((true, _, _)))).unwrap_or(false) {
+        return;
+    }
+    set((true, 0.0, None));
+    tauri::async_runtime::spawn(async move {
+        let grand_total = (encoders::total_bytes(&EMBEDDER) + encoders::total_bytes(&RERANKER)).max(1);
+        let mut offset = 0u64;
+        for spec in [&EMBEDDER, &RERANKER] {
+            let base = offset;
+            let res = encoders::install(spec, |done, _| {
+                set((true, ((base + done) as f32 / grand_total as f32 * 100.0).min(100.0), None));
+            })
+            .await;
+            if let Err(e) = res {
+                set((false, 0.0, Some(e)));
+                return;
+            }
+            offset += encoders::total_bytes(spec);
+        }
+        set((false, 100.0, None));
+    });
+}
+
+/// Join two consecutive windows of one section, dropping the words they share (the parser
+/// overlaps windows by 50 words). Falls back to a paragraph break when they don't overlap.
+fn merge_overlapping(prev: &str, next: &str) -> String {
+    let a: Vec<&str> = prev.split_whitespace().collect();
+    let b: Vec<&str> = next.split_whitespace().collect();
+    let max = a.len().min(b.len()).min(200);
+    for k in (1..=max).rev() {
+        if a[a.len() - k..] == b[..k] {
+            return format!("{} {}", prev.trim_end(), b[k..].join(" ")).trim_end().to_string();
+        }
+    }
+    format!("{}\n\n{}", prev.trim_end(), next.trim_start())
+}
+
 #[tauri::command]
 fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
     let hits = open_tantivy()
         .and_then(|s| s.get_article_chunks_by_title(&title).ok())
         .unwrap_or_default();
 
-    let sections: Vec<FullArticleSection> = hits
-        .iter()
-        .map(|h| FullArticleSection { section_path: h.section_path.clone(), text: h.text.clone() })
-        .collect();
+    // Long sections are stored as overlapping windows; stitch consecutive windows back together.
+    let mut sections: Vec<FullArticleSection> = Vec::new();
+    for h in &hits {
+        match sections.last_mut() {
+            Some(last) if last.section_path == h.section_path => {
+                last.text = merge_overlapping(&last.text, &h.text);
+            }
+            _ => sections.push(FullArticleSection { section_path: h.section_path.clone(), text: h.text.clone() }),
+        }
+    }
     let full_text = sections
         .iter()
         .map(|s| format!("## {}\n\n{}", if s.section_path.is_empty() { "Introduction" } else { &s.section_path }, s.text))
@@ -571,7 +658,21 @@ async fn check_inference_runners() -> Result<Vec<RunnerInfo>, String> {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .setup(|_app| {
+        .setup(|app| {
+            // Release builds keep everything in the per-user app data directory; debug builds
+            // use the repo's `data/` (see `storage::resolve_data_dir`).
+            if !cfg!(debug_assertions) {
+                use tauri::Manager;
+                match app.path().app_data_dir() {
+                    Ok(dir) => {
+                        let dir = storage::init_data_dir(dir);
+                        log::info!("[Storage] data directory: {}", dir.display());
+                    }
+                    Err(e) => log::warn!("[Storage] no app data directory ({}); using fallback", e),
+                }
+            }
+            // Load the search encoders (if installed) so the first search doesn't pay for it.
+            tauri::async_runtime::spawn_blocking(retrieval::encoders::warm_up);
             // Load the selected model in the background so the first question is fast.
             tauri::async_runtime::spawn(async {
                 if let Err(e) = sidecar::ensure_engine().await {
@@ -585,6 +686,8 @@ pub fn run() {
             search_corpus,
             search_titles,
             get_corpus_stats,
+            get_search_models_status,
+            install_search_models,
             get_full_article,
             stream_chat,
             cancel_generation,
@@ -622,4 +725,16 @@ pub fn run() {
             tauri::async_runtime::block_on(sidecar::shutdown_engine());
         }
     });
+}
+
+#[cfg(test)]
+mod article_tests {
+    use super::merge_overlapping;
+
+    #[test]
+    fn overlapping_windows_merge_without_repeats() {
+        assert_eq!(merge_overlapping("a b c d e", "d e f g"), "a b c d e f g");
+        assert_eq!(merge_overlapping("one two", "three four"), "one two\n\nthree four");
+        assert_eq!(merge_overlapping("x y", "x y"), "x y");
+    }
 }

@@ -47,7 +47,7 @@ pub fn probe_system_profile() -> Result<HardwareProfile, String> {
         quantization,
         context_window,
         gpu_layers,
-        reranker_engine: "FlashRank MiniLM-L-2-v2 CPU".to_string(),
+        reranker_engine: "MS MARCO MiniLM-L6 cross-encoder (ONNX, CPU)".to_string(),
     })
 }
 

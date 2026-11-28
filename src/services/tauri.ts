@@ -10,6 +10,7 @@ import {
   NotebookSummary,
   ChatThread,
   FullArticleRecord,
+  SearchModelsStatus,
 } from '../types';
 
 /**
@@ -201,6 +202,28 @@ export const api = {
       return mock.articles.map((a) => a.title).filter((t) => t.toLowerCase().includes(q)).slice(0, limit);
     }
     return safe(() => invoke<string[]>('search_titles', { query, limit }), [], 'search_titles');
+  },
+
+  async getSearchModelsStatus(): Promise<SearchModelsStatus> {
+    const none: SearchModelsStatus = { embedderInstalled: false, rerankerInstalled: false, semanticSearchActive: false, totalBytes: 0, isInstalling: false, progressPct: 0 };
+    if (!isTauri()) return none;
+    return safe(async (): Promise<SearchModelsStatus> => {
+      const r = await invoke<any>('get_search_models_status');
+      return {
+        embedderInstalled: r.embedder_installed,
+        rerankerInstalled: r.reranker_installed,
+        semanticSearchActive: r.semantic_search_active,
+        totalBytes: r.total_bytes,
+        isInstalling: r.is_installing,
+        progressPct: r.progress_pct,
+        error: r.error ?? undefined,
+      };
+    }, none, 'get_search_models_status');
+  },
+
+  async installSearchModels(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('install_search_models');
   },
 
   async getCorpusStats(): Promise<{ passages: number }> {
@@ -456,7 +479,7 @@ const mock = {
     quantization: 'Q4_K_M',
     contextWindow: 32768,
     gpuLayers: 999,
-    rerankerEngine: 'FlashRank',
+    rerankerEngine: 'MiniLM-L6 cross-encoder',
   } as HardwareProfile,
   articles: mockArticles,
   notebooks: new Map<string, NotebookRecord>([

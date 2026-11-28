@@ -8,6 +8,7 @@ Partitions Wikipedia articles into:
 Conforms to schema in [[stratified-corpus-storage]] and [[lancedb-and-arrow-schema]].
 """
 
+import html
 import re
 import bz2
 import xml.etree.ElementTree as ET
@@ -19,43 +20,188 @@ import sys
 # Default chunking parameters per [[stratified-corpus-storage]]
 STRATUM_A_TARGET_TOKENS = 350
 STRATUM_A_OVERLAP_TOKENS = 50
+# chunk_id = article_id * CHUNK_ID_STRIDE + position; no article comes near 10,000 chunks.
+CHUNK_ID_STRIDE = 10_000
 
 # Regex patterns for stripping MediaWiki markup
 WIKI_SECTION_RE = re.compile(r"^(={2,6})\s*(.*?)\s*\1\s*$", re.MULTILINE)
-WIKI_REF_RE = re.compile(r"<ref[^>]*>.*?</ref>|<ref[^/>]*/>", re.DOTALL | re.IGNORECASE)
+WIKI_REF_SELF_RE = re.compile(r"<ref\b[^>]*/>", re.IGNORECASE)
+WIKI_REF_RE = re.compile(r"<ref\b[^>]*>.*?</ref\s*>", re.DOTALL | re.IGNORECASE)
+WIKI_DROP_BLOCK_RE = re.compile(
+    r"<(gallery|timeline|imagemap|score|graph|mapframe|templatedata|syntaxhighlight|source|poem)\b[^>]*>.*?</\1\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+WIKI_MATH_RE = re.compile(r"<math\b[^>]*>(.*?)</math\s*>", re.DOTALL | re.IGNORECASE)
 WIKI_HTML_RE = re.compile(r"<[^>]+>")
-WIKI_TEMPLATE_RE = re.compile(r"\{\{[^{}]*\}\}")
-WIKI_FILE_RE = re.compile(r"\[\[(File|Image|Category):[^\]]+\]\]", re.IGNORECASE)
-WIKI_LINK_PIPE_RE = re.compile(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]")
+# Display text may itself contain single brackets: [[One small step|... for [a] man ...]]
+WIKI_LINK_PIPE_RE = re.compile(r"\[\[(?:[^|\]]*\|)?((?:[^\]]|\](?!\]))+)\]\]")
 WIKI_EXTERNAL_LINK_RE = re.compile(r"\[https?://[^\s\]]+(?:\s+([^\]]+))?\]")
 WIKI_FORMAT_RE = re.compile(r"'{2,5}")
+WIKI_MAGIC_RE = re.compile(r"__[A-Z]+__")
+WIKI_LIST_PREFIX_RE = re.compile(r"^[*#:;]+\s*", re.MULTILINE)
+
+# Sections that hold citations and navigation rather than prose.
+SKIP_SECTIONS = {
+    "references", "external links", "see also", "further reading", "notes", "bibliography",
+    "sources", "citations", "footnotes", "notes and references", "references and notes",
+    "works cited", "explanatory notes", "general and cited sources", "general references",
+    "cited sources", "selected bibliography", "gallery",
+}
+
+# Inline templates whose text belongs in the sentence; every other template is dropped.
+KEEP_FIRST_ARG = {"nowrap", "math", "mvar", "small", "em", "sic", "smallcaps", "lang-en", "var", "abbr"}
+KEEP_LAST_ARG = {"lang", "transl", "transliteration", "nastaliq"}
+# Zero-argument templates that stand for punctuation or spacing.
+SYMBOL_TEMPLATES = {
+    "mdash": "—", "ndash": "–", "snd": " – ", "spaced ndash": " – ", "dash": "—",
+    "nbsp": " ", "tsp": " ", "thinsp": " ", "sp": " ", "-": "", "prime": "′", "pprime": "″",
+    "middot": "·", "dot": "·", "bull": "•", "times": "×", "minus": "−",
+}
+WIKI_SIMPLE_TEMPLATE_RE = re.compile(r"\{\{[^{}]*\}\}")
+# Whole table-row lines, including tables opened by templates such as {{s-start}}.
+WIKI_TABLE_LINE_RE = re.compile(r"^[ \t]*(\{\||\|\}|\|-|!|\|).*$", re.MULTILINE)
+
+
+def _split_top_level(inner: str) -> List[str]:
+    """Split template arguments on `|`, ignoring pipes inside [[links]] and nested {{templates}}."""
+    parts, depth, cur, i = [], 0, [], 0
+    while i < len(inner):
+        two = inner[i:i + 2]
+        if two in ("[[", "{{"):
+            depth += 1
+            cur.append(two)
+            i += 2
+        elif two in ("]]", "}}") and depth:
+            depth -= 1
+            cur.append(two)
+            i += 2
+        elif inner[i] == "|" and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+            i += 1
+        else:
+            cur.append(inner[i])
+            i += 1
+    parts.append("".join(cur))
+    return parts
+
+
+def _template_text(inner: str) -> str:
+    """Readable text for a few inline templates (`{{convert|10|km}}` -> `10 km`), else ''."""
+    parts = [p.strip() for p in _split_top_level(inner)]
+    name = parts[0].lower().strip()
+    args = [p for p in parts[1:] if "=" not in p]
+    if name in SYMBOL_TEMPLATES:
+        return SYMBOL_TEMPLATES[name]
+    if not args:
+        return ""
+    if name in ("convert", "cvt"):
+        return " ".join(args[:2])
+    if name in KEEP_FIRST_ARG:
+        return args[0]
+    if name in KEEP_LAST_ARG:
+        return args[-1]
+    return ""
+
+
+def _strip_nested(text: str, open_tok: str, close_tok: str, replace=None) -> str:
+    """Remove balanced `open_tok ... close_tok` spans (nesting-aware). `replace(inner)` may
+    return text to keep in place of a top-level span."""
+    out = []
+    depth = 0
+    start = 0
+    i = 0
+    n = len(text)
+    lo, lc = len(open_tok), len(close_tok)
+    while i < n:
+        if text.startswith(open_tok, i):
+            if depth == 0:
+                out.append(text[start:i])
+                span_start = i
+            depth += 1
+            i += lo
+        elif depth and text.startswith(close_tok, i):
+            depth -= 1
+            i += lc
+            if depth == 0:
+                if replace:
+                    out.append(replace(text[span_start + lo:i - lc]))
+                start = i
+        else:
+            i += 1
+    if depth == 0:
+        out.append(text[start:])
+    return "".join(out)
+
+
+def _strip_file_links(text: str) -> str:
+    """Drop [[File:...]] / [[Image:...]] / [[Category:...]], whose captions may contain links."""
+    out = []
+    i = 0
+    pattern = re.compile(r"\[\[\s*(File|Image|Category)\s*:", re.IGNORECASE)
+    while True:
+        m = pattern.search(text, i)
+        if not m:
+            out.append(text[i:])
+            break
+        out.append(text[i:m.start()])
+        depth = 0
+        j = m.start()
+        while j < len(text):
+            if text.startswith("[[", j):
+                depth += 1
+                j += 2
+            elif text.startswith("]]", j):
+                depth -= 1
+                j += 2
+                if depth == 0:
+                    break
+            else:
+                j += 1
+        i = j
+    return "".join(out)
 
 
 def clean_wikitext(text: str) -> str:
-    """Strip basic wikitext markup while preserving readable sentences and section boundaries."""
+    """Convert wikitext to plain readable prose (math kept as $...$ for the app's KaTeX)."""
     if not text:
         return ""
-    # Strip comments
     text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-    # Strip refs
+    text = WIKI_REF_SELF_RE.sub("", text)
     text = WIKI_REF_RE.sub("", text)
-    # Recursively remove nested templates up to 3 levels
+    text = WIKI_DROP_BLOCK_RE.sub("", text)
+    # LaTeX is full of braces, so park it while templates and tables are removed.
+    maths: List[str] = []
+
+    def park(m):
+        maths.append("$" + " ".join(m.group(1).split()) + "$")
+        return f"\x00MATH{len(maths) - 1}\x00"
+
+    text = WIKI_MATH_RE.sub(park, text)
+    text = _strip_nested(text, "{|", "|}")                       # tables
+    text = _strip_nested(text, "{{", "}}", _template_text)        # templates (infoboxes, navboxes, ...)
+    # Safety net for unbalanced source markup: leftover simple templates and table rows.
     for _ in range(3):
-        text = WIKI_TEMPLATE_RE.sub("", text)
-    # Strip file and image links
-    text = WIKI_FILE_RE.sub("", text)
-    # Convert [[Target|Display]] -> Display, [[Target]] -> Target
+        text = WIKI_SIMPLE_TEMPLATE_RE.sub(lambda m: _template_text(m.group(0)[2:-2]), text)
+    text = WIKI_TABLE_LINE_RE.sub("", text)
+    text = text.replace("{{", "").replace("}}", "")
+    text = re.sub(r"\x00MATH(\d+)\x00", lambda m: maths[int(m.group(1))], text)
+    text = _strip_file_links(text)
     text = WIKI_LINK_PIPE_RE.sub(r"\1", text)
-    # Convert [http://example.com Display] -> Display
-    text = WIKI_EXTERNAL_LINK_RE.sub(r"\1", text)
-    # Strip bold / italics markers
+    text = WIKI_EXTERNAL_LINK_RE.sub(lambda m: m.group(1) or "", text)
     text = WIKI_FORMAT_RE.sub("", text)
-    # Strip html tags
+    text = WIKI_MAGIC_RE.sub("", text)
     text = WIKI_HTML_RE.sub("", text)
-    # Normalize whitespaces
+    text = html.unescape(text).replace(" ", " ")
+    text = WIKI_LIST_PREFIX_RE.sub("", text)
+    # Leftover empty brackets from removed content, and spaces before punctuation.
+    # e.g. "A tsunami (; from, ) is" once pronunciation/etymology templates are gone.
+    # Dots are excluded so a quoted "(...)" ellipsis survives.
+    text = re.sub(r"\s?\((?:\s|[;,:]|\b(?:from|or|also|and|lit)\b)*\)", "", text)
+    text = re.sub(r"[ \t]+([,.;:])", r"\1", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
     lines = [line.strip() for line in text.splitlines()]
-    text = "\n".join(line for line in lines if line)
-    return text.strip()
+    return "\n".join(line for line in lines if line).strip()
 
 
 def extract_lead_section(raw_text: str) -> str:
@@ -139,7 +285,7 @@ class WikipediaDumpParser:
 
     def __init__(self, vital_or_top_page_ids: Optional[Set[int]] = None):
         self.vital_page_ids = vital_or_top_page_ids or set()
-        self.next_chunk_id = 1_000_000
+        self.force_stratum: Optional[int] = None
 
     def parse_article(
         self,
@@ -153,6 +299,8 @@ class WikipediaDumpParser:
         Stratum 0 = Stratum A (Deep, sliding window)
         Stratum 1 = Stratum B (Lead-only)
         """
+        if raw_text.lstrip()[:9].upper() == "#REDIRECT":
+            return []
         # Exclude internal Wikipedia namespaces (Talk, User, Special, File, etc.)
         if ":" in title and not title.startswith("Category:"):
             return []
@@ -167,10 +315,16 @@ class WikipediaDumpParser:
 
         chunks = []
 
+        def chunk_id() -> int:
+            # Stable across rebuilds: the article's page id plus the chunk's position in it.
+            return article_id * CHUNK_ID_STRIDE + len(chunks)
+
         if stratum == 0:
             # Stratum A: Deep indexing
             sections = split_into_sections(raw_text)
             for sec_path, sec_text in sections:
+                if any(part.strip().lower() in SKIP_SECTIONS for part in sec_path.split(" > ")):
+                    continue
                 cleaned_sec = clean_wikitext(sec_text)
                 if not cleaned_sec or len(cleaned_sec) < 40:
                     continue
@@ -178,28 +332,28 @@ class WikipediaDumpParser:
                 for chunk_text in windowed:
                     if len(chunk_text.strip()) < 30:
                         continue
+                    if len(chunks) >= CHUNK_ID_STRIDE:
+                        break
                     chunks.append({
-                        "chunk_id": self.next_chunk_id,
+                        "chunk_id": chunk_id(),
                         "article_id": article_id,
                         "article_title": title,
                         "section_path": sec_path,
                         "stratum": 0,
                         "text": chunk_text,
                     })
-                    self.next_chunk_id += 1
         else:
             # Stratum B: Lead-only
             lead_text = extract_lead_section(raw_text)
             if lead_text and len(lead_text.strip()) >= 30:
                 chunks.append({
-                    "chunk_id": self.next_chunk_id,
+                    "chunk_id": chunk_id(),
                     "article_id": article_id,
                     "article_title": title,
                     "section_path": "Lead Section",
                     "stratum": 1,
                     "text": lead_text,
                 })
-                self.next_chunk_id += 1
 
         return chunks
 
@@ -238,7 +392,7 @@ class WikipediaDumpParser:
                         current_text = elem.text or ""
                     elif tag == "page":
                         if current_id and current_title and current_text:
-                            chunks = self.parse_article(current_id, current_title, current_text)
+                            chunks = self.parse_article(current_id, current_title, current_text, self.force_stratum)
                             for c in chunks:
                                 yield c
                         elem.clear()
@@ -246,36 +400,67 @@ class WikipediaDumpParser:
                         in_revision = False
 
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: wikipedia_parser.py <input.xml[.bz2]|sample.json> [output_chunks.json]")
-        sys.exit(1)
-
-    input_path = sys.argv[1]
-    output_path = sys.argv[2] if len(sys.argv) > 2 else "output_chunks.json"
-
-    parser = WikipediaDumpParser()
-    out_chunks = []
-
+def iter_chunks(parser: "WikipediaDumpParser", input_path: str, deep: bool = False):
+    """Articles from a sample JSON array, raw article JSONL (fetch_vital_articles.py), or an
+    XML dump. `deep` indexes every article fully (Stratum A)."""
+    force = 0 if deep else None
     if input_path.endswith(".json"):
         with open(input_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         for item in data:
-            chunks = parser.parse_article(
+            yield from parser.parse_article(
                 article_id=item.get("article_id", 1),
                 title=item.get("article_title", "Untitled"),
                 raw_text=item.get("text", ""),
-                force_stratum=item.get("stratum", None)
+                force_stratum=force if deep else item.get("stratum", None),
             )
-            out_chunks.extend(chunks)
+    elif input_path.endswith(".jsonl"):
+        with open(input_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                yield from parser.parse_article(
+                    article_id=item["article_id"],
+                    title=item["article_title"],
+                    raw_text=item.get("text", ""),
+                    force_stratum=force,
+                )
     else:
-        for chunk in parser.process_xml_stream(input_path):
-            out_chunks.append(chunk)
+        if deep:
+            parser.force_stratum = 0
+        yield from parser.process_xml_stream(input_path)
 
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(out_chunks, f, indent=2)
 
-    print(f"Parsed {len(out_chunks)} chunks -> {output_path}")
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="Parse Wikipedia articles into retrieval chunks.")
+    ap.add_argument("input", help="sample .json, raw article .jsonl, or .xml[.bz2] dump")
+    ap.add_argument("output", nargs="?", default="output_chunks.jsonl",
+                    help=".jsonl is streamed and required for large inputs; .json writes an array")
+    ap.add_argument("--deep", action="store_true", help="index every article fully (Stratum A)")
+    opts = ap.parse_args()
+
+    parser = WikipediaDumpParser()
+    count = 0
+    articles = set()
+    if opts.output.endswith(".jsonl"):
+        with open(opts.output, "w", encoding="utf-8") as f:
+            for chunk in iter_chunks(parser, opts.input, opts.deep):
+                f.write(json.dumps(chunk, ensure_ascii=False))
+                f.write("\n")
+                count += 1
+                articles.add(chunk["article_id"])
+                if count % 100_000 == 0:
+                    print(f"  {count:,} chunks", file=sys.stderr)
+    else:
+        out_chunks = list(iter_chunks(parser, opts.input, opts.deep))
+        count = len(out_chunks)
+        articles = {c["article_id"] for c in out_chunks}
+        with open(opts.output, "w", encoding="utf-8") as f:
+            json.dump(out_chunks, f, indent=2)
+
+    print(f"Parsed {count:,} chunks from {len(articles):,} articles -> {opts.output}")
 
 
 if __name__ == "__main__":

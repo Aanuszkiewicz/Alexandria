@@ -18,6 +18,9 @@ pub struct TantivyHit {
 
 use super::WikiChunkRecord;
 
+/// Matches the parser's chunk-id stride (`article_id * 10_000 + position`).
+pub const MAX_CHUNKS_PER_ARTICLE: usize = 10_000;
+
 pub struct TantivySearcher {
     index_path: PathBuf,
     index: Index,
@@ -107,6 +110,28 @@ impl TantivySearcher {
         })
     }
 
+    /// A writer for bulk ingestion: call [`Self::add_chunks`] repeatedly, then commit once.
+    pub fn bulk_writer(&self, memory_budget_bytes: usize) -> Result<tantivy::IndexWriter, String> {
+        self.index
+            .writer(memory_budget_bytes)
+            .map_err(|e| format!("Failed acquiring index writer: {}", e))
+    }
+
+    /// Add chunks to `writer` without committing.
+    pub fn add_chunks(&self, writer: &tantivy::IndexWriter, chunks: &[WikiChunkRecord]) -> Result<(), String> {
+        for chunk in chunks {
+            let mut doc = TantivyDocument::default();
+            doc.add_u64(self.chunk_id_field, chunk.chunk_id);
+            doc.add_u64(self.article_id_field, chunk.article_id as u64);
+            doc.add_text(self.article_title_field, &chunk.article_title);
+            doc.add_text(self.section_path_field, &chunk.section_path);
+            doc.add_text(self.chunk_text_field, &chunk.text);
+            doc.add_u64(self.stratum_field, chunk.stratum as u64);
+            writer.add_document(doc).map_err(|e| format!("Error adding document: {}", e))?;
+        }
+        Ok(())
+    }
+
     /// Index a batch of WikiChunkRecords and commit.
     pub fn index_chunks(&self, chunks: &[WikiChunkRecord]) -> Result<usize, String> {
         if chunks.is_empty() {
@@ -119,17 +144,7 @@ impl TantivySearcher {
             .writer(50_000_000)
             .map_err(|e| format!("Failed acquiring index writer: {}", e))?;
 
-        for chunk in chunks {
-            let mut doc = TantivyDocument::default();
-            doc.add_u64(self.chunk_id_field, chunk.chunk_id);
-            doc.add_u64(self.article_id_field, chunk.article_id as u64);
-            doc.add_text(self.article_title_field, &chunk.article_title);
-            doc.add_text(self.section_path_field, &chunk.section_path);
-            doc.add_text(self.chunk_text_field, &chunk.text);
-            doc.add_u64(self.stratum_field, chunk.stratum as u64);
-
-            writer.add_document(doc).map_err(|e| format!("Error adding document: {}", e))?;
-        }
+        self.add_chunks(&writer, chunks)?;
 
         writer.commit().map_err(|e| format!("Failed committing tantivy writer: {}", e))?;
         self.reader.reload().map_err(|e| format!("Failed reloading reader: {}", e))?;
@@ -336,8 +351,27 @@ impl TantivySearcher {
             .or_else(|_| query_parser.parse_query(&safe_title))
             .map_err(|e| format!("Failed parsing title query: {}", e))?;
 
+        // The phrase also matches longer titles ("Rome" -> "Ancient Rome"), so find the exact
+        // title among the best matches, then fetch every chunk of that article by id.
+        let candidates = searcher
+            .search(&parsed_query, &TopDocs::with_limit(500))
+            .map_err(|e| format!("Error querying tantivy for article chunks: {}", e))?;
+        let mut article_id: Option<u64> = None;
+        for (_score, addr) in &candidates {
+            let doc: TantivyDocument = searcher.doc(*addr).map_err(|e| format!("Error retrieving doc: {}", e))?;
+            let t = doc.get_first(self.article_title_field).and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None });
+            if t.map(|t| t.eq_ignore_ascii_case(title)).unwrap_or(false) {
+                article_id = doc.get_first(self.article_id_field).and_then(|v| match v { OwnedValue::U64(n) => Some(*n), _ => None });
+                break;
+            }
+        }
+        let Some(article_id) = article_id else { return Ok(Vec::new()) };
+        let by_id = tantivy::query::TermQuery::new(
+            tantivy::Term::from_field_u64(self.article_id_field, article_id),
+            IndexRecordOption::Basic,
+        );
         let top_docs = searcher
-            .search(&parsed_query, &TopDocs::with_limit(100))
+            .search(&by_id, &TopDocs::with_limit(MAX_CHUNKS_PER_ARTICLE))
             .map_err(|e| format!("Error querying tantivy for article chunks: {}", e))?;
 
         let mut hits = Vec::new();

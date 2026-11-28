@@ -32,6 +32,7 @@ arrow-array = "58.4"
 arrow-schema = "58.4"
 futures = "0.3"
 rusqlite = { version = "0.32", features = ["bundled"] }
+fastembed = { version = "7.8", default-features = false, features = ["ort-download-binaries-rustls-tls", "onig"] }
 
 # Platform detection
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -49,3 +50,16 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
 tempfile = "3.10"
+
+# Tokenisation and tensor post-processing are ~40x slower unoptimised, which made every search
+# take ~20 s under `tauri dev` / `cargo test`. Optimise just these dependencies in dev builds.
+[profile.dev.package.tokenizers]
+opt-level = 3
+[profile.dev.package.fastembed]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+[profile.dev.package.onig_sys]
+opt-level = 3
+[profile.dev.package.ort]
+opt-level = 3

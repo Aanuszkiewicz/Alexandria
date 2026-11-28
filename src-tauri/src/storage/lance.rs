@@ -15,6 +15,28 @@ use lancedb::connect;
 
 pub const EMBEDDING_DIM: usize = 256;
 pub const TABLE_NAME: &str = "chunks";
+/// Below this many rows, exact (flat) vector search is used instead of an ANN index.
+pub const MIN_ROWS_FOR_ANN: usize = 10_000;
+
+/// How [`LanceStorage::search_knn_with`] searches. Without an index (small tables) every mode
+/// is exact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KnnMode {
+    /// Scan every vector.
+    Exact,
+    /// IVF index: probe `nprobes` partitions; re-score `refine_factor × k` hits with full vectors
+    /// (0 = off).
+    Ann { nprobes: usize, refine_factor: u32 },
+}
+
+impl Default for KnnMode {
+    /// Measured on the 293k-passage Vital library (`examples/ann_recall.rs`): recall@30 vs exact
+    /// search is 98.3% at LanceDB's default (20 probes, no refine) and 100% here, both ~9 ms/query
+    /// (exact: 44 ms).
+    fn default() -> Self {
+        KnnMode::Ann { nprobes: 50, refine_factor: 4 }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WikiChunkRecord {
@@ -24,7 +46,9 @@ pub struct WikiChunkRecord {
     pub section_path: String,
     pub stratum: u8, // 0 = Stratum A (Deep), 1 = Stratum B (Lead)
     pub text: String,
-    pub vector: Vec<f32>, // 256-dimensional MRL embedding
+    /// 256-dim embedding. Absent in raw parser output; filled in by the ingest pipeline.
+    #[serde(default)]
+    pub vector: Vec<f32>,
 }
 
 pub struct LanceStorage {
@@ -155,9 +179,44 @@ impl LanceStorage {
         Ok(chunks.len())
     }
 
-    /// Perform Approximate Nearest Neighbor (ANN) vector search via 256-dim query embedding.
-    /// Returns a list of (chunk_id, similarity_score) sorted descending by similarity.
+    /// After bulk ingestion: compact the many small append fragments, then build an IVF-SQ (8-bit
+    /// scalar quantised) ANN index over `vector`. Small tables (< `MIN_ROWS_FOR_ANN`) stay on exact
+    /// search, which is faster at that size and cannot train IVF centroids anyway.
+    /// Returns the row count.
+    pub async fn finalize(&self) -> Result<usize, String> {
+        use lancedb::index::{vector::IvfSqIndexBuilder, Index};
+        use lancedb::table::OptimizeAction;
+
+        let db = self.connect().await?;
+        let table = db
+            .open_table(TABLE_NAME)
+            .execute()
+            .await
+            .map_err(|e| format!("Failed opening {} table: {}", TABLE_NAME, e))?;
+        table
+            .optimize(OptimizeAction::All)
+            .await
+            .map_err(|e| format!("Failed compacting table: {}", e))?;
+        let rows = table.count_rows(None).await.map_err(|e| format!("Failed counting rows: {}", e))?;
+        if rows >= MIN_ROWS_FOR_ANN {
+            table
+                .create_index(&["vector"], Index::IvfSq(IvfSqIndexBuilder::default()))
+                .replace(true)
+                .execute()
+                .await
+                .map_err(|e| format!("Failed building vector index: {}", e))?;
+        }
+        Ok(rows)
+    }
+
+    /// Nearest-neighbour search with the app's default settings ([`KnnMode::default`]).
+    /// Returns (chunk_id, similarity) sorted descending by similarity.
     pub async fn search_knn(&self, query_vector: &[f32], top_k: usize) -> Result<Vec<(u64, f32)>, String> {
+        self.search_knn_with(query_vector, top_k, KnnMode::default()).await
+    }
+
+    /// Nearest-neighbour search with explicit index settings (exact, or ANN with given probes).
+    pub async fn search_knn_with(&self, query_vector: &[f32], top_k: usize, mode: KnnMode) -> Result<Vec<(u64, f32)>, String> {
         if query_vector.is_empty() {
             return Ok(Vec::new());
         }
@@ -186,11 +245,19 @@ impl LanceStorage {
             q_vec.truncate(EMBEDDING_DIM);
         }
 
-        let batches: Vec<RecordBatch> = table
+        let mut query = table
             .query()
             .limit(top_k.max(1))
             .nearest_to(q_vec)
-            .map_err(|e| format!("Vector query setup error: {}", e))?
+            .map_err(|e| format!("Vector query setup error: {}", e))?;
+        query = match mode {
+            KnnMode::Exact => query.bypass_vector_index(),
+            KnnMode::Ann { nprobes, refine_factor } => {
+                let q = query.nprobes(nprobes).map_err(|e| format!("Vector query setup error: {}", e))?;
+                if refine_factor > 0 { q.refine_factor(refine_factor) } else { q }
+            }
+        };
+        let batches: Vec<RecordBatch> = query
             .execute()
             .await
             .map_err(|e| format!("Vector search error: {}", e))?
@@ -381,5 +448,46 @@ mod tests {
         assert_eq!(hydrated.len(), 2);
         assert!(hydrated.iter().any(|c| c.article_title == "Quantum computing"));
         assert!(hydrated.iter().any(|c| c.article_title == "General relativity"));
+    }
+
+    #[tokio::test]
+    async fn finalize_builds_ann_index_that_finds_exact_match() {
+        let dir = tempdir().unwrap();
+        let storage = LanceStorage::new(dir.path().join("corpus.lance"));
+        // Deterministic pseudo-random unit vectors.
+        let mut seed: u64 = 42;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f32 / (1u64 << 31) as f32) - 0.5
+        };
+        let rows = MIN_ROWS_FOR_ANN + 2_000;
+        let chunks: Vec<WikiChunkRecord> = (0..rows as u64)
+            .map(|i| {
+                let mut v: Vec<f32> = (0..EMBEDDING_DIM).map(|_| next()).collect();
+                let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                v.iter_mut().for_each(|x| *x /= n);
+                WikiChunkRecord {
+                    chunk_id: i,
+                    article_id: i as u32,
+                    article_title: format!("A{}", i),
+                    section_path: String::new(),
+                    stratum: 1,
+                    text: String::new(),
+                    vector: v,
+                }
+            })
+            .collect();
+        for part in chunks.chunks(4096) {
+            storage.insert_chunks(part).await.unwrap();
+        }
+        assert_eq!(storage.finalize().await.unwrap(), rows);
+
+        let db = storage.connect().await.unwrap();
+        let table = db.open_table(TABLE_NAME).execute().await.unwrap();
+        assert!(!table.list_indices().await.unwrap().is_empty(), "vector index was not built");
+
+        let target = &chunks[1234];
+        let hits = storage.search_knn(&target.vector, 5).await.unwrap();
+        assert_eq!(hits.first().map(|h| h.0), Some(1234));
     }
 }

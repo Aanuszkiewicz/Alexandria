@@ -284,17 +284,23 @@ impl Drop for LlamaServerSupervisor {
     }
 }
 
-/// Locate the `llama-server` binary. `data/bin` comes first because it ships with its dylibs;
-/// the copy Tauri places next to the executable is the last resort.
+/// Locate the `llama-server` binary.
+///
+/// Release: the copy bundled next to the app executable (`Contents/MacOS/llama-server`, with its
+/// dylibs beside it), then `<data dir>/bin`. Debug: `<data dir>/bin` first, because the copy Tauri
+/// places in `target/` during `tauri dev` has no dylibs next to it.
 pub fn resolve_server_binary() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = vec![crate::storage::resolve_data_dir().join("bin").join("llama-server")];
-    let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-    candidates.push(project_root.join("data").join("bin").join("llama-server"));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("llama-server"));
-        }
-    }
+    let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)));
+    let data_bin = crate::storage::resolve_data_dir().join("bin").join(name);
+
+    let candidates: Vec<PathBuf> = if cfg!(debug_assertions) {
+        [Some(data_bin), bundled].into_iter().flatten().collect()
+    } else {
+        [bundled, Some(data_bin)].into_iter().flatten().collect()
+    };
 
     candidates
         .into_iter()
@@ -462,7 +468,7 @@ pub async fn ensure_engine() -> Result<EngineHandle, String> {
     let msg = if active.is_none() {
         "No model installed yet. Open Models to download one."
     } else {
-        "The llama-server binary is missing (expected in data/bin/llama-server)."
+        "The built-in model engine is missing from this installation. Reinstall Alexandria to restore it."
     };
     set_status(EngineStatus { state: "no_model".into(), error: Some(msg.into()), ..Default::default() });
     Err(msg.into())

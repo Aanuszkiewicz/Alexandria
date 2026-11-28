@@ -46,6 +46,9 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           {evidence && mode === 'passage' && (
             <p className="mt-1 text-xs text-studio-muted">{formatSectionPath(evidence.sectionPath)}</p>
           )}
+          {!notFound && (
+            <p className="mt-1 text-2xs text-studio-muted">From Wikipedia, the free encyclopedia · Text available under CC BY-SA 4.0</p>
+          )}
           {!isPinned && !notFound && (
             <button
               onClick={onPin}
@@ -93,7 +96,8 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
               </nav>
             )}
             {sections.map((s, i) => {
-              const isCited = !!evidence && s.text === evidence.text;
+              // Sections are rebuilt from overlapping windows, so the cited passage sits inside one.
+              const isCited = !!evidence && s.text.includes(evidence.text);
               return (
                 <section
                   key={i}

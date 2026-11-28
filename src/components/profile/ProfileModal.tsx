@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Brain, Check, Circle, Cpu, Download, HardDrive, Library, Loader2, MemoryStick, RefreshCw, Server, Star, Trash2, X } from 'lucide-react';
-import { EngineStatus, HardwareProfile, ModelOption, RunnerInfo } from '../../types';
+import { Brain, Check, Circle, Cpu, Download, HardDrive, Library, Loader2, MemoryStick, RefreshCw, Search, Server, Star, Trash2, X } from 'lucide-react';
+import { EngineStatus, HardwareProfile, ModelOption, RunnerInfo, SearchModelsStatus } from '../../types';
 import { api } from '../../services/tauri';
 import { IconButton, Tip } from '../common/Tooltip';
 
@@ -29,11 +29,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, pro
   const [loading, setLoading] = useState(true);
   const [armed, setArmed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState<SearchModelsStatus | null>(null);
 
   const refresh = useCallback(async () => {
-    const [m, st] = await Promise.all([api.listModels(), api.getEngineStatus()]);
+    const [m, st, sm] = await Promise.all([api.listModels(), api.getEngineStatus(), api.getSearchModelsStatus()]);
     setModels(m);
     onEngineChange(st);
+    setSearch(sm);
   }, [onEngineChange]);
 
   useEffect(() => {
@@ -44,7 +46,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, pro
   }, [isOpen, refresh]);
 
   // Live progress while downloading or loading a model.
-  const busy = models.some((m) => m.isDownloading) || engine.state === 'loading';
+  const busy = models.some((m) => m.isDownloading) || engine.state === 'loading' || !!search?.isInstalling;
   useEffect(() => {
     if (!isOpen || !busy) return;
     const t = window.setInterval(refresh, 900);
@@ -129,6 +131,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, pro
           ) : tab === 'models' ? (
             <>
               <ActiveEngine engine={engine} />
+              {search && <SearchModelsCard status={search} onInstall={() => act(() => api.installSearchModels())} />}
               {error && <p className="mb-3 rounded-lg border border-red-500/25 bg-red-500/5 px-3 py-2 text-xs text-studio-text">{error}</p>}
               {groups.map((g) => (
                 <div key={g.title} className="mb-5">
@@ -158,6 +161,49 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, pro
           )}
         </div>
       </div>
+    </div>
+  );
+};
+
+const SearchModelsCard: React.FC<{ status: SearchModelsStatus; onInstall: () => void }> = ({ status: s, onInstall }) => {
+  const installed = s.embedderInstalled && s.rerankerInstalled;
+  const sizeMb = Math.round(s.totalBytes / 1_000_000);
+  const detail = s.isInstalling
+    ? 'Downloading…'
+    : s.error
+      ? s.error
+      : !installed
+        ? `Finds passages that match what you mean, not just the words you type. One-time ${sizeMb} MB download.`
+        : s.semanticSearchActive
+          ? 'On. Answers draw on passages that match your meaning.'
+          : 'Installed. This library was built without it, so search matches keywords only.';
+  return (
+    <div className="mb-5 flex items-center gap-3 rounded-xl border border-studio-border px-3.5 py-3">
+      <Search className="h-4 w-4 shrink-0 text-studio-muted" />
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium text-studio-strong">Search by meaning</div>
+        <div className={`text-2xs ${s.error && !s.isInstalling ? 'text-red-400' : 'text-studio-muted'}`}>{detail}</div>
+        {s.isInstalling && (
+          <div className="mt-1.5 flex items-center gap-2">
+            <div className="h-1 flex-1 overflow-hidden rounded-full bg-studio-card">
+              <div className="h-full rounded-full bg-studio-accent transition-all" style={{ width: `${s.progressPct}%` }} />
+            </div>
+            <span className="w-8 text-right text-2xs tabular-nums text-studio-muted">{Math.round(s.progressPct)}%</span>
+          </div>
+        )}
+      </div>
+      {s.isInstalling ? (
+        <Loader2 className="h-4 w-4 animate-spin text-studio-muted" />
+      ) : installed ? (
+        <Check className="h-4 w-4 text-emerald-400" />
+      ) : (
+        <button
+          onClick={onInstall}
+          className="flex items-center gap-1 rounded-md border border-studio-border px-2 py-1 text-xs text-studio-text hover:border-studio-accent/50 hover:text-studio-strong"
+        >
+          <Download className="h-3.5 w-3.5" /> Get
+        </button>
+      )}
     </div>
   );
 };

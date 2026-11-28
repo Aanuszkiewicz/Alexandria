@@ -41,6 +41,17 @@ export interface ModelOption {
   downloadError?: string;
 }
 
+export interface SearchModelsStatus {
+  embedderInstalled: boolean;
+  rerankerInstalled: boolean;
+  /** The library was built with the installed embedder, so search by meaning is on. */
+  semanticSearchActive: boolean;
+  totalBytes: number;
+  isInstalling: boolean;
+  progressPct: number;
+  error?: string;
+}
+
 export type EngineState = 'idle' | 'loading' | 'ready' | 'external' | 'no_model' | 'error';
 
 export interface EngineStatus {
