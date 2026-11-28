@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, FileInput, Pin } from 'lucide-react';
-import { CitationEvidence, FullArticleRecord } from '../../types';
+import { ArticleAttribution, CitationEvidence, FullArticleRecord } from '../../types';
+import { api } from '../../services/tauri';
 import { MarkdownMathView } from '../common/MarkdownMathView';
 import { Tip } from '../common/Tooltip';
 
@@ -46,9 +47,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           {evidence && mode === 'passage' && (
             <p className="mt-1 text-xs text-studio-muted">{formatSectionPath(evidence.sectionPath)}</p>
           )}
-          {!notFound && (
-            <p className="mt-1 text-2xs text-studio-muted">From Wikipedia, the free encyclopedia · Text available under CC BY-SA 4.0</p>
-          )}
+          {!notFound && <Attribution title={title} attribution={article?.attribution} />}
           {!isPinned && !notFound && (
             <button
               onClick={onPin}
@@ -148,3 +147,24 @@ const Passage: React.FC<{ text: string; onInsert: () => void; highlighted?: bool
     </div>
   );
 };
+
+const LICENSE_URL = 'https://creativecommons.org/licenses/by-sa/4.0/';
+
+/** CC BY-SA credit for an adapted Wikipedia article: the source revision, its authors (history),
+ *  the licence, and a note that the text was changed. */
+const Attribution: React.FC<{ title: string; attribution?: ArticleAttribution }> = ({ title, attribution }) => {
+  const link = (label: string, url: string) => (
+    <button onClick={() => api.openExternal(url)} className="underline decoration-dotted underline-offset-2 hover:text-studio-strong">
+      {label}
+    </button>
+  );
+  return (
+    <p className="mt-1 text-2xs leading-relaxed text-studio-muted">
+      Adapted from the Wikipedia article{' '}
+      {attribution ? link(`“${title}”`, attribution.sourceUrl) : `“${title}”`}
+      {attribution && <> (revision {attribution.revisionId}) by {link('its contributors', attribution.historyUrl)}</>}
+      , shared under {link('CC BY-SA 4.0', LICENSE_URL)}. Formatting removed and text split into passages.
+    </p>
+  );
+};
+

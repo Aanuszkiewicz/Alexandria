@@ -17,6 +17,7 @@ corpus.lance/
 tantivy_index/
 data/bin/
 data/ingest/
+data/dist/
 encoders/
 corpus_manifest.json
 src-tauri/binaries/*

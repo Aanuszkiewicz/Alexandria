@@ -52,6 +52,39 @@ export interface SearchModelsStatus {
   error?: string;
 }
 
+export interface LibraryInfo {
+  id: string;
+  title: string;
+  description: string;
+  articleCount: number;
+  passageCount: number;
+  source: string;
+  sourceRetrieved: string;
+  license: string;
+}
+
+export interface LibraryStatus {
+  installed: boolean;
+  info?: LibraryInfo;
+  passages: number;
+  availableTitle: string;
+  availableBytes: number;
+  /** False until a download location is configured for the library. */
+  availableDownloadable: boolean;
+  freeDiskBytes?: number;
+  /** idle | downloading | verifying | unpacking | done | error */
+  stage: string;
+  bytesDone: number;
+  bytesTotal: number;
+  error?: string;
+}
+
+export interface ArticleAttribution {
+  revisionId: number;
+  sourceUrl: string;
+  historyUrl: string;
+}
+
 export type EngineState = 'idle' | 'loading' | 'ready' | 'external' | 'no_model' | 'error';
 
 export interface EngineStatus {
@@ -156,6 +189,7 @@ export interface FullArticleRecord {
   sections: FullArticleSection[];
   fullText: string;
   found: boolean;
+  attribution?: ArticleAttribution;
 }
 
 export type SourceScope = 'all' | 'pinned';

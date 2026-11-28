@@ -33,6 +33,8 @@ arrow-schema = "58.4"
 futures = "0.3"
 rusqlite = { version = "0.32", features = ["bundled"] }
 fastembed = { version = "7.8", default-features = false, features = ["ort-download-binaries-rustls-tls", "onig"] }
+sha2 = "0.10"
+tar = "0.4"
 
 # Platform detection
 [target.'cfg(target_os = "macos")'.dependencies]

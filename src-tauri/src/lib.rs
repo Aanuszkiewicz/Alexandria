@@ -4,6 +4,7 @@ pub mod retrieval;
 pub mod sidecar;
 pub mod generation;
 pub mod models;
+pub mod library;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -26,6 +27,8 @@ pub struct FullArticleRecord {
     pub full_text: String,
     /// False when the title isn't in the local index.
     pub found: bool,
+    /// Revision and links required to credit the source article (CC BY-SA).
+    pub attribution: Option<library::ArticleAttribution>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -227,6 +230,70 @@ fn merge_overlapping(prev: &str, next: &str) -> String {
     format!("{}\n\n{}", prev.trim_end(), next.trim_start())
 }
 
+/// What the first-run setup screen needs to know about the library.
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryStatus {
+    pub installed: bool,
+    /// `library.json` of the installed library; `None` for a locally built one.
+    pub info: Option<library::LibraryInfo>,
+    pub passages: u64,
+    /// The library offered for download.
+    pub available_id: String,
+    pub available_title: String,
+    pub available_bytes: u64,
+    /// False until a download location is configured.
+    pub available_downloadable: bool,
+    pub free_disk_bytes: Option<u64>,
+    pub progress: library::InstallProgress,
+}
+
+#[tauri::command]
+fn get_library_status() -> LibraryStatus {
+    let dir = storage::resolve_data_dir();
+    let lib = &library::DEFAULT_LIBRARY;
+    LibraryStatus {
+        installed: library::is_installed(&dir),
+        info: library::installed_info(&dir),
+        passages: open_tantivy().map(|s| s.num_docs()).unwrap_or(0),
+        available_id: lib.id.into(),
+        available_title: lib.title.into(),
+        available_bytes: lib.size,
+        available_downloadable: !lib.url.is_empty() || std::env::var("ALEXANDRIA_LIBRARY_URL").map(|u| !u.is_empty()).unwrap_or(false),
+        free_disk_bytes: library::free_disk_bytes(&dir),
+        progress: library::progress(),
+    }
+}
+
+/// Download and install the default library in the background. Poll `get_library_status`.
+#[tauri::command]
+fn install_library() {
+    if library::is_busy() {
+        return;
+    }
+    tauri::async_runtime::spawn(async {
+        if let Err(e) = library::install(&library::DEFAULT_LIBRARY).await {
+            log::warn!("[Library] install failed: {}", e);
+        }
+    });
+}
+
+#[tauri::command]
+fn cancel_library_install() {
+    library::cancel();
+}
+
+/// Open a source or licence page in the user's browser. Only these sites, so the webview can't
+/// be used to open arbitrary URLs.
+#[tauri::command]
+fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    const ALLOWED: [&str; 2] = ["https://en.wikipedia.org/", "https://creativecommons.org/"];
+    if !ALLOWED.iter().any(|p| url.starts_with(p)) {
+        return Err("That link can't be opened.".into());
+    }
+    #[allow(deprecated)]
+    tauri_plugin_shell::ShellExt::shell(&app).open(url, None).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
     let hits = open_tantivy()
@@ -250,7 +317,8 @@ fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
         .join("\n\n");
     let title = hits.first().map(|h| h.article_title.clone()).unwrap_or(title);
 
-    Ok(FullArticleRecord { found: !sections.is_empty(), title, sections, full_text })
+    let attribution = library::attribution_for(&title);
+    Ok(FullArticleRecord { found: !sections.is_empty(), title, sections, full_text, attribution })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -688,6 +756,10 @@ pub fn run() {
             get_corpus_stats,
             get_search_models_status,
             install_search_models,
+            get_library_status,
+            install_library,
+            cancel_library_install,
+            open_external,
             get_full_article,
             stream_chat,
             cancel_generation,

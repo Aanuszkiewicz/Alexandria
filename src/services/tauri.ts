@@ -11,6 +11,7 @@ import {
   ChatThread,
   FullArticleRecord,
   SearchModelsStatus,
+  LibraryStatus,
 } from '../types';
 
 /**
@@ -224,6 +225,44 @@ export const api = {
   async installSearchModels(): Promise<void> {
     if (!isTauri()) return;
     await invoke('install_search_models');
+  },
+
+  async getLibraryStatus(): Promise<LibraryStatus> {
+    const none: LibraryStatus = { installed: !isTauri(), passages: 0, availableTitle: '', availableBytes: 0, availableDownloadable: false, stage: 'idle', bytesDone: 0, bytesTotal: 0 };
+    if (!isTauri()) return none;
+    return safe(async (): Promise<LibraryStatus> => {
+      const r = await invoke<any>('get_library_status');
+      const i = r.info;
+      return {
+        installed: r.installed,
+        info: i ? { id: i.id, title: i.title, description: i.description, articleCount: i.article_count, passageCount: i.passage_count, source: i.source, sourceRetrieved: i.source_retrieved, license: i.license } : undefined,
+        passages: r.passages,
+        availableTitle: r.available_title,
+        availableBytes: r.available_bytes,
+        availableDownloadable: r.available_downloadable,
+        freeDiskBytes: r.free_disk_bytes ?? undefined,
+        stage: r.progress.stage,
+        bytesDone: r.progress.bytes_done,
+        bytesTotal: r.progress.bytes_total,
+        error: r.progress.error ?? undefined,
+      };
+    }, none, 'get_library_status');
+  },
+
+  async installLibrary(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('install_library');
+  },
+
+  async cancelLibraryInstall(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('cancel_library_install');
+  },
+
+  /** Opens Wikipedia / Creative Commons pages in the browser (others are refused). */
+  async openExternal(url: string): Promise<void> {
+    if (!isTauri()) { window.open(url, '_blank', 'noopener'); return; }
+    await invoke('open_external', { url });
   },
 
   async getCorpusStats(): Promise<{ passages: number }> {

@@ -72,7 +72,12 @@
 │   │   └── lib.rs               # Typed Tauri IPC command registration
 │   └── examples/
 │       ├── ingest_corpus.rs     # Corpus builder (CPU or --gpu embedding)
-│       └── time_query.rs, explain_query.rs, ann_recall.rs  # Search diagnostics
+│       └── time_query.rs, explain_query.rs, ann_recall.rs  # Package the built library for distribution (one .tar + SHA-256, with attribution.tsv,
+# LICENSE and a dataset card), then upload it (see "Publishing a library" below)
+cargo run --release --manifest-path src-tauri/Cargo.toml --example package_library -- \
+    --raw data/ingest/vital_articles.raw.jsonl --out data/dist --data-dir data
+
+# Search diagnostics
 ├── tools/
 │   ├── ingest/
 │   │   ├── fetch_vital_articles.py  # First library: Vital Articles via the MediaWiki API
@@ -179,3 +184,25 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 ## Obsidian Knowledge Base
 
 All design specifications, empirical test results, and mathematical models are documented in `knowledge_base/`. Open the directory directly as a vault in [Obsidian](https://obsidian.md) starting at `knowledge_base/index.md`.
+
+---
+
+## Publishing a library
+
+The installed app downloads its library on first run (**Set up Alexandria**). Downloads resume after interruption, are checked against a SHA-256, and are swapped in only once complete. Libraries are hosted as a public Hugging Face dataset:
+
+```bash
+pip install -U huggingface_hub && hf auth login
+hf repo create <user>/alexandria-library --repo-type dataset
+hf upload <user>/alexandria-library data/dist/vital-en-v1 . --repo-type dataset \
+    --include README.md LICENSE attribution.tsv
+hf upload <user>/alexandria-library data/dist/vital-en-v1.tar vital-en-v1.tar --repo-type dataset
+```
+
+Then set `DEFAULT_LIBRARY.url` in `src-tauri/src/library.rs` to the commit-pinned URL
+(`https://huggingface.co/datasets/<user>/alexandria-library/resolve/<commit>/vital-en-v1.tar`).
+`size` and `sha256` come from the packager's output. To test against another server, set
+`ALEXANDRIA_LIBRARY_URL`; `examples/library_install_check.rs` exercises pause, resume and install.
+
+**Licence:** the library is adapted from English Wikipedia and is released, vectors and index included, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). `attribution.tsv` credits each article: the revision used, and its history page, which lists the authors. The app's article view shows the same credit. The library is not affiliated with or endorsed by the Wikimedia Foundation.
+

@@ -9,6 +9,7 @@ import { ResearchChat } from './components/chat/ResearchChat';
 import { SourceNoteCanvas } from './components/evidence/SourceNoteCanvas';
 import { NotebooksModal } from './components/notebooks/NotebooksModal';
 import { ProfileModal } from './components/profile/ProfileModal';
+import { SetupScreen, loadSetupState, needsSetup } from './components/setup/SetupScreen';
 import { IconButton, Tip } from './components/common/Tooltip';
 import {
   ChatAttachment, ChatMessage, ChatThread, CitationEvidence, EngineStatus, FullArticleRecord,
@@ -102,6 +103,7 @@ export const App: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(LS.sidebarCollapsed) === 'true');
   const [notebooksOpen, setNotebooksOpen] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
 
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [engine, setEngine] = useState<EngineStatus>({ state: 'idle' });
@@ -234,6 +236,11 @@ export const App: React.FC = () => {
       const [prof, stats] = await Promise.all([api.getHardwareProfile(), api.getCorpusStats()]);
       setProfile(prof);
       setCorpusPassages(stats.passages);
+      // First run (or something was removed): offer the one-time downloads. "Not now" lasts
+      // for this session only.
+      loadSetupState().then((st) => {
+        if (needsSetup(st) && !sessionStorage.getItem('setupDismissed')) setSetupOpen(true);
+      });
 
       let list = await api.listNotebooks();
       if (list.length === 0) {
@@ -854,6 +861,15 @@ export const App: React.FC = () => {
         onRename={renameNotebook}
         onDelete={deleteNotebook}
       />
+
+      {setupOpen && (
+        <SetupScreen
+          profile={profile}
+          onClose={() => { sessionStorage.setItem('setupDismissed', '1'); setSetupOpen(false); }}
+          onChooseModel={() => setModelsOpen(true)}
+          onReady={async () => setCorpusPassages((await api.getCorpusStats()).passages)}
+        />
+      )}
 
       <ProfileModal
         isOpen={modelsOpen}
