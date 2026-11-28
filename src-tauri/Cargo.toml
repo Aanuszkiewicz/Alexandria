@@ -2,7 +2,8 @@
 name = "alexandria"
 version = "0.1.0"
 description = "Alexandria — Own your intelligence"
-authors = ["Alex"]
+authors = ["Alex Anuszkiewicz"]
+license = "MIT"
 edition = "2021"
 
 [[bin]]

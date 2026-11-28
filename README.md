@@ -251,3 +251,7 @@ Then set `DEFAULT_LIBRARY.url` in `src-tauri/src/library.rs` to the commit-pinne
 
 **Licence:** the library is adapted from English Wikipedia and is released, vectors and index included, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). `attribution.tsv` credits each article: the revision used, and its history page, which lists the authors. The app's article view shows the same credit. The library is not affiliated with or endorsed by the Wikimedia Foundation.
 
+
+## License
+
+The code is released under the [MIT License](LICENSE). The Wikipedia library the app downloads is a separate work under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (see "Publishing a library" above).
