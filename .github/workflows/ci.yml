@@ -60,4 +60,8 @@ jobs:
         run: bash scripts/fetch-engine.sh
       - name: Stand-in for the built frontend
         run: mkdir -p dist && cp index.html dist/
+      - name: Build the sample library, which the search tests use
+        run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example ingest_corpus -- --install-encoders --fresh
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Search model tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --ignored real_models_rank cross_encoder_puts
