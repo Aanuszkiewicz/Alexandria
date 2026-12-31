@@ -33,6 +33,30 @@ pub struct TantivySearcher {
     stratum_field: Field,
 }
 
+/// Some Wikipedia headings carry leftover markup (`<span class="anchor">`, `{{IAST|x}}`,
+/// `[[a|b]]`, comments). Show only their text.
+fn clean_heading(raw: &str) -> String {
+    if !raw.contains(['<', '{', '[', '&']) {
+        return raw.to_string();
+    }
+    let mut s = raw.to_string();
+    for (open, close) in [("<!--", "-->"), ("<", ">"), ("{{", "}}"), ("[[", "]]")] {
+        while let Some(start) = s.find(open) {
+            let Some(len) = s[start..].find(close) else { break };
+            // Templates and links keep their last part, which is the text they display.
+            let shown = if open.starts_with('<') { "" } else { s[start + 2..start + len].rsplit('|').next().unwrap_or("") }.to_string();
+            let shown = match shown.as_str() {
+                "nbnd" | "snd" | "spnd" | "ndash" | "nbndash" | "en dash" => "–",
+                "nbsp" => " ",
+                other => other,
+            };
+            s.replace_range(start..start + len + close.len(), shown);
+        }
+    }
+    let s = s.replace("&nbsp;", " ").replace("&ndash;", "–").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl TantivySearcher {
     /// Build the standard Tantivy schema for WikiChunkRecord per [[tantivy-bm25-lexical-index]]:
     /// - chunk_id: u64 (INDEXED | STORED | FAST)
@@ -220,13 +244,13 @@ impl TantivySearcher {
                 })
                 .unwrap_or_default();
 
-            let section_path = doc
+            let section_path = clean_heading(&doc
                 .get_first(self.section_path_field)
                 .and_then(|v| match v {
                     OwnedValue::Str(s) => Some(s.clone()),
                     _ => None,
                 })
-                .unwrap_or_default();
+                .unwrap_or_default());
 
             let text = doc
                 .get_first(self.chunk_text_field)
@@ -297,13 +321,13 @@ impl TantivySearcher {
                 })
                 .unwrap_or_default();
 
-            let section_path = doc
+            let section_path = clean_heading(&doc
                 .get_first(self.section_path_field)
                 .and_then(|v| match v {
                     OwnedValue::Str(s) => Some(s.clone()),
                     _ => None,
                 })
-                .unwrap_or_default();
+                .unwrap_or_default());
 
             let text = doc
                 .get_first(self.chunk_text_field)
@@ -387,10 +411,10 @@ impl TantivySearcher {
                 .get_first(self.article_title_field)
                 .and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None })
                 .unwrap_or_default();
-            let section_path = doc
+            let section_path = clean_heading(&doc
                 .get_first(self.section_path_field)
                 .and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None })
-                .unwrap_or_default();
+                .unwrap_or_default());
             let text = doc
                 .get_first(self.chunk_text_field)
                 .and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None })
@@ -494,6 +518,24 @@ fn regex_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_lose_leftover_markup() {
+        let cases = [
+            ("Capital as symbol<span class=\"anchor\" id=\"capital as symbol\"></span>", "Capital as symbol"),
+            ("Action > <span class=\"anchor\" id=\"3–4 June\"></span> 3–4 June", "Action > 3–4 June"),
+            ("Midlife > Accepting {{IAST|vanaprastha}}", "Midlife > Accepting vanaprastha"),
+            ("Second voyage (1772{{nbnd}}1775)", "Second voyage (1772–1775)"),
+            ("Twin towns&nbsp;– sister cities", "Twin towns – sister cities"),
+            ("<!--==Legacy== {{Expand|date=2024}} the [[Warning System]].-->  In culture > Film", "In culture > Film"),
+            ("The [[Knot (unit)|knot]]", "The knot"),
+            ("Unclosed {{thing", "Unclosed {{thing"),
+            ("History > Origins", "History > Origins"),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(clean_heading(raw), want);
+        }
+    }
     use tempfile::tempdir;
 
     fn sample_chunks() -> Vec<WikiChunkRecord> {

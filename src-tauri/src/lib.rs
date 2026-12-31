@@ -7,6 +7,7 @@ pub mod models;
 pub mod library;
 pub mod logging;
 pub mod sources;
+pub mod updates;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -547,7 +548,7 @@ async fn stream_chat(request: ChatRequest, on_event: tauri::ipc::Channel<String>
 
 /// Write one answer, starting over where that saves it from failing: the user switched models,
 /// the engine died, or the prompt turned out too long for the model.
-async fn answer(request: &ChatRequest, sink: &dyn EventSink) -> Result<(), String> {
+pub async fn answer(request: &ChatRequest, sink: &dyn EventSink) -> Result<(), String> {
     let _turn = generation::take_turn(sink).await;
     let mut engine_restarts = 0;
     let mut shrink = 0u32;
@@ -768,6 +769,13 @@ fn get_user_source(id: String) -> Result<FullArticleRecord, String> {
         sections.into_iter().map(|s| FullArticleSection { section_path: s.section, text: s.text }).collect();
     let full_text = sections.iter().map(|s| format!("## {}\n\n{}", s.section_path, s.text)).collect::<Vec<_>>().join("\n\n");
     Ok(FullArticleRecord { found: !sections.is_empty(), title, sections, full_text, attribution: None })
+}
+
+/// A newer app version, if there is one. Contacts GitHub at most once a day, and never when the
+/// user has turned the check off (`force` is the "Check now" button).
+#[tauri::command]
+async fn check_for_update(force: bool) -> Result<Option<updates::Update>, String> {
+    updates::check(force).await
 }
 
 /// Text describing this installation and what it logged, for the user to read and send themselves.
@@ -1235,6 +1243,7 @@ pub fn run() {
             save_project_note,
             get_project_note,
             delete_project_note,
+            check_for_update,
             get_problem_report,
             log_ui_error,
             get_setting,

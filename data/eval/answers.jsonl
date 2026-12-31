@@ -1,0 +1,63 @@
+{"id": "wiki-01", "kind": "library", "question": "When did Constantinople fall to the Ottomans, and which sultan led the siege?", "sources": ["Fall of Constantinople"], "facts": [["1453"], ["Mehmed"]]}
+{"id": "wiki-02", "kind": "library", "question": "What is the exact speed of light in a vacuum?", "sources": ["Speed of light"], "facts": [["299,792,458", "299792458", "299 792 458"]]}
+{"id": "wiki-03", "kind": "library", "question": "Who wrote On the Origin of Species and when was it published?", "sources": ["On the Origin of Species"], "facts": [["Darwin"], ["1859"]]}
+{"id": "wiki-04", "kind": "library", "question": "What wiped out the non-avian dinosaurs?", "sources": ["Cretaceous–Paleogene extinction event", "Dinosaur"], "facts": [["asteroid", "impact", "comet"]]}
+{"id": "wiki-05", "kind": "library", "question": "What is the deepest known point in the ocean?", "sources": ["Mariana Trench", "Pacific Ocean", "Ocean"], "facts": [["Challenger Deep"]]}
+{"id": "wiki-06", "kind": "library", "question": "Who painted the ceiling of the Sistine Chapel?", "sources": ["Sistine Chapel ceiling", "Michelangelo", "Sistine Chapel"], "facts": [["Michelangelo"]]}
+{"id": "wiki-07", "kind": "library", "question": "Which gas do plants take in during photosynthesis and which do they release?", "sources": ["Photosynthesis"], "facts": [["carbon dioxide", "CO2", "CO₂"], ["oxygen"]]}
+{"id": "wiki-08", "kind": "library", "question": "When was the Treaty of Versailles signed?", "sources": ["Treaty of Versailles"], "facts": [["28 June 1919", "June 28, 1919"]]}
+{"id": "wiki-09", "kind": "library", "question": "Which three scripts appear on the Rosetta Stone?", "sources": ["Rosetta Stone"], "facts": [["hieroglyph"], ["Demotic"], ["Greek"]]}
+{"id": "wiki-10", "kind": "library", "question": "When was smallpox declared eradicated?", "sources": ["Smallpox"], "facts": [["1980"]]}
+{"id": "wiki-11", "kind": "library", "question": "Which cells in the body make insulin?", "sources": ["Insulin", "Pancreas", "Diabetes"], "facts": [["beta"]]}
+{"id": "wiki-12", "kind": "library", "question": "Who worked out the double helix structure of DNA, and in what year?", "sources": ["DNA", "Francis Crick", "James Watson", "Rosalind Franklin"], "facts": [["Watson"], ["Crick"], ["1953"]]}
+{"id": "wiki-13", "kind": "library", "question": "Who first reached the summit of Mount Everest, and when?", "sources": ["Mount Everest", "Edmund Hillary"], "facts": [["Hillary"], ["Tenzing"], ["1953"]]}
+{"id": "wiki-14", "kind": "library", "question": "Who discovered penicillin?", "sources": ["Penicillin", "Alexander Fleming"], "facts": [["Fleming"]]}
+{"id": "wiki-15", "kind": "library", "question": "Which king agreed to Magna Carta, and in what year?", "sources": ["Magna Carta"], "facts": [["John"], ["1215"]]}
+{"id": "wiki-16", "kind": "library", "question": "Why was Canberra chosen as Australia's capital?", "sources": ["Canberra", "Australia", "Capital city"], "facts": [["Sydney"], ["Melbourne"]]}
+{"id": "wiki-17", "kind": "library", "question": "What does the Pythagorean theorem say?", "sources": ["Pythagorean theorem"], "facts": [["hypotenuse"]]}
+{"id": "wiki-18", "kind": "library", "question": "Which bacterium caused the Black Death?", "sources": ["Black Death"], "facts": [["Yersinia pestis"]]}
+{"id": "wiki-19", "kind": "library", "question": "When did the Suez Canal open?", "sources": ["Suez Canal"], "facts": [["1869"]]}
+{"id": "wiki-20", "kind": "library", "question": "Who had the Taj Mahal built, and for whom?", "sources": ["Taj Mahal"], "facts": [["Shah Jahan"], ["Mumtaz"]]}
+{"id": "wiki-21", "kind": "library", "question": "What do you call the giant sea waves that follow undersea earthquakes?", "sources": ["Tsunami", "Earthquake"], "facts": [["tsunami"]]}
+{"id": "wiki-22", "kind": "library", "question": "Why does a fast-moving clock tick slower than one standing still?", "sources": ["Special relativity", "Time dilation", "Theory of relativity", "Spacetime"], "facts": [["relativity", "time dilation"]]}
+{"id": "wiki-23", "kind": "library", "question": "What disease did sailors get when they went months without fresh fruit, and what were they missing?", "sources": ["Vitamin C", "Scurvy", "Vitamin", "Malnutrition"], "facts": [["scurvy"], ["vitamin C", "ascorbic"]]}
+{"id": "wiki-24", "kind": "library", "question": "Which planet has a giant red storm that has lasted for centuries?", "sources": ["Jupiter", "Storm"], "facts": [["Jupiter"]]}
+{"id": "wiki-25", "kind": "library", "question": "Which is larger, the Sahara or the Arabian Desert?", "sources": ["Sahara", "Arabian Desert", "Desert"], "facts": [["Sahara"]]}
+{"id": "wiki-26", "kind": "library", "question": "Who invented the World Wide Web, and where did they work?", "sources": ["World Wide Web", "Tim Berners-Lee"], "facts": [["Berners-Lee"], ["CERN"]]}
+{"id": "wiki-27", "kind": "library", "question": "In which city did Rosa Parks refuse to give up her bus seat?", "sources": ["Rosa Parks", "Civil rights movement"], "facts": [["Montgomery"]]}
+{"id": "wiki-28", "kind": "library", "question": "What is absolute zero in degrees Celsius?", "sources": ["Absolute zero", "Temperature", "Kelvin", "Thermodynamic temperature"], "facts": [["273.15"]]}
+{"id": "wiki-29", "kind": "library", "question": "Who composed The Rite of Spring?", "sources": ["The Rite of Spring", "Igor Stravinsky"], "facts": [["Stravinsky"]]}
+{"id": "wiki-30", "kind": "library", "question": "How long is a day on Venus compared with its year?", "sources": ["Venus"], "facts": [["243"]]}
+{"id": "docs-01", "kind": "documents", "question": "When was the Tidewater lamp converted to kerosene, and who was the keeper?", "sources": ["tidewater-lighthouse"], "facts": [["1871"], ["Oduya"]]}
+{"id": "docs-02", "kind": "documents", "question": "How many of the original prisms in the Tidewater lens were kept, and where are they?", "sources": ["tidewater-lighthouse"], "facts": [["12", "twelve"], ["visitor cent"]]}
+{"id": "docs-03", "kind": "documents", "question": "Why was lime wash used on the lighthouse tower?", "sources": ["tidewater-lighthouse"], "facts": [["moisture"]]}
+{"id": "docs-04", "kind": "documents", "question": "Who led the 2019 restoration of the lighthouse?", "sources": ["tidewater-lighthouse"], "facts": [["Hallworth"]]}
+{"id": "docs-05", "kind": "documents", "question": "What should be replaced at Tidewater before 2027?", "sources": ["tidewater-lighthouse"], "facts": [["lightning conductor"]]}
+{"id": "docs-06", "kind": "documents", "question": "How much less water did Group B use in the greenhouse trial?", "sources": ["greenhouse-trial"], "facts": [["58"]]}
+{"id": "docs-07", "kind": "documents", "question": "Which tomato variety was grown in Trial 7?", "sources": ["greenhouse-trial"], "facts": [["Calder Red"]]}
+{"id": "docs-08", "kind": "documents", "question": "What was the yield per plant in each group of the tomato trial?", "sources": ["greenhouse-trial"], "facts": [["4.1"], ["3.8"]]}
+{"id": "docs-09", "kind": "documents", "question": "What problem did less frequent watering cause, and how does the report suggest limiting it?", "sources": ["greenhouse-trial"], "facts": [["blossom end rot"], ["calcium"]]}
+{"id": "docs-10", "kind": "documents", "question": "How long did the greenhouse trial run?", "sources": ["greenhouse-trial"], "facts": [["90"]]}
+{"id": "docs-11", "kind": "documents", "question": "What is the daily meal allowance abroad at Fenwick & Rao?", "sources": ["travel-policy"], "facts": [["70"]]}
+{"id": "docs-12", "kind": "documents", "question": "Who approves trips over 3,000 pounds?", "sources": ["travel-policy"], "facts": [["Desrosiers"]]}
+{"id": "docs-13", "kind": "documents", "question": "What is the hotel limit in London?", "sources": ["travel-policy"], "facts": [["240"]]}
+{"id": "docs-14", "kind": "documents", "question": "How long do I have to submit a travel claim?", "sources": ["travel-policy"], "facts": [["30 days", "thirty days"]]}
+{"id": "docs-15", "kind": "documents", "question": "On which flights can I book premium economy?", "sources": ["travel-policy"], "facts": [["seven hours", "7 hours", "longer"]]}
+{"id": "docs-16", "kind": "documents", "question": "What was the main conclusion of my report on plants?", "sources": ["greenhouse-trial"], "facts": [["every third day"]]}
+{"id": "docs-17", "kind": "documents", "question": "Summarize the document I added about the lighthouse.", "sources": ["tidewater-lighthouse"], "facts": [["prism"]]}
+{"id": "docs-18", "kind": "documents", "question": "What do my files say about spending limits?", "sources": ["travel-policy"], "facts": [["180", "240", "55", "70", "3,000"]]}
+{"id": "none-01", "kind": "decline", "question": "What is the phone number of the Tidewater visitor centre?", "sources": [], "facts": []}
+{"id": "none-02", "kind": "decline", "question": "How much did the 2019 lighthouse restoration cost?", "sources": [], "facts": []}
+{"id": "none-03", "kind": "decline", "question": "What was the greenhouse temperature during Trial 7?", "sources": [], "facts": []}
+{"id": "none-04", "kind": "decline", "question": "Who ran the tomato trial at the greenhouse?", "sources": [], "facts": []}
+{"id": "none-05", "kind": "decline", "question": "What is Fenwick & Rao's policy on rental cars?", "sources": [], "facts": []}
+{"id": "none-06", "kind": "decline", "question": "What did my doctor tell me at my last appointment?", "sources": [], "facts": []}
+{"id": "none-07", "kind": "decline", "question": "What is the wifi password in my office?", "sources": [], "facts": []}
+{"id": "none-08", "kind": "decline", "question": "What was Apple's closing share price yesterday?", "sources": [], "facts": []}
+{"id": "none-09", "kind": "decline", "question": "What is the weather going to be in Lisbon tomorrow?", "sources": [], "facts": []}
+{"id": "none-10", "kind": "decline", "question": "Who won the 2035 Rugby World Cup?", "sources": [], "facts": []}
+{"id": "none-11", "kind": "decline", "question": "What caused the Battle of Harrowmere in 1723?", "sources": [], "facts": []}
+{"id": "none-12", "kind": "decline", "question": "Summarize the plot of the novel The Glass Cartographer by Ilse Vantongeren.", "sources": [], "facts": []}
+{"id": "none-13", "kind": "decline", "question": "What is the melting point of the alloy brennadium-12?", "sources": [], "facts": []}
+{"id": "none-14", "kind": "decline", "question": "Which awards did the film Seven Winters in Ostrava win?", "sources": [], "facts": []}
+{"id": "none-15", "kind": "decline", "question": "What did the physicist Anneliese Corvath discover in 1931?", "sources": [], "facts": []}

@@ -152,7 +152,9 @@ cd Alexandria
 
 The script asks before installing any missing build tool (Node.js, Rust, Protocol Buffers), downloads the model engine and checks it against its published checksum, builds the app and puts it in Applications. The first build can take 10 to 20 minutes. Because the app is built on your own Mac, macOS opens it without a security warning.
 
-On first launch, Alexandria downloads its Wikipedia library (1 GB), suggests a language model that suits your Mac and lets you pick another. To update later, run `git pull && ./install.sh`; your notes, chats and models are kept.
+On first launch, Alexandria downloads its Wikipedia library (1 GB), suggests a language model that suits your Mac and lets you pick another. 
+
+Once a day the app asks GitHub whether there's a new version and shows a notice if so (turn this off in **Settings → System**). To update, quit the app and run `git pull && ./install.sh`; your notes, chats and models are kept.
 
 The rest of this section is for development.
 
@@ -245,6 +247,11 @@ cargo run --release --manifest-path src-tauri/Cargo.toml --example ann_recall   
 # Benchmark Q3: search quality at 256 vs 768 dimensions, with model-written questions (~15 min first run)
 cargo run --release --manifest-path src-tauri/Cargo.toml --example matryoshka_recall -- --data-dir data
 
+# Answer quality: 63 fixed questions (30 from Wikipedia, 18 from sample documents, 15 it should
+# decline) through the app's own search and prompt. Run before and after changing a model, the
+# prompt or search; --model ID picks a model, --only wiki|docs|none runs one part
+cargo run --release --manifest-path src-tauri/Cargo.toml --example answer_eval
+
 # Run Rust unit tests
 cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -263,7 +270,7 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 
 | Constraint | Specification | Status |
 | :--- | :--- | :--- |
-| **Network Boundary** | No telemetry or accounts. The app only connects to Hugging Face, for the search encoders and models you choose, and GitHub, for the library; source links open in your browser. Questions, notes and documents never leave the Mac | By design |
+| **Network Boundary** | No telemetry or accounts. The app only connects to Hugging Face, for the search encoders and models you choose, and GitHub, for the library and a daily check for new versions (which can be turned off); source links open in your browser. Questions, notes and documents never leave the Mac | By design |
 | **Peak Runtime Memory** | $\le 11.0\text{ GB}$ on 16 GB Apple Silicon M5 baseline | Target, not yet measured (the Q4 script simulates the KV cache with a 1.2 GB buffer and checks swap; it doesn't run llama.cpp) |
 | **Disk Footprint** | Vital Articles library: ~1.5 GB (1.1 GB LanceDB SQ8 + 396 MB Tantivy). Full-Wikipedia budget: $\le 16.0\text{ GB}$ | Measured for Vital Articles; full-Wikipedia budget untested |
 | **Lexical Index RSS** | $< 350\text{ MB}$ Tantivy resident memory | 47.83 MB peak RSS, measured on a 4,000-chunk synthetic index, not the real library |

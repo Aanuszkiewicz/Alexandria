@@ -244,3 +244,9 @@ export interface FullArticleRecord {
 }
 
 export type SourceScope = 'all' | 'pinned';
+
+/** A newer app version on GitHub. */
+export interface AppUpdate {
+  version: string;
+  url: string;
+}

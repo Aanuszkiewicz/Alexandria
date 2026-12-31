@@ -5,6 +5,7 @@ import { api } from '../../services/tauri';
 import { IconButton, Tip } from '../common/Tooltip';
 import { LibraryTab } from './LibraryTab';
 import { ReportProblem } from './ReportProblem';
+import { UpdateSettings } from './UpdateSettings';
 
 export type SettingsTab = 'models' | 'library' | 'system';
 
@@ -371,6 +372,7 @@ const SystemTab: React.FC<{ profile: HardwareProfile | null; runners: RunnerInfo
         </p>
       </div>
 
+      <UpdateSettings />
       <ReportProblem />
     </div>
   );

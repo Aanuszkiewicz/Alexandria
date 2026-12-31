@@ -15,6 +15,7 @@ import {
   LibraryOption,
   UserSource,
   ChatSummary,
+  AppUpdate,
 } from '../types';
 
 /**
@@ -361,6 +362,15 @@ export const api = {
   async getProblemReport(): Promise<string> {
     if (!isTauri()) return 'Alexandria (browser preview)';
     return invoke<string>('get_problem_report');
+  },
+
+  /** A newer version, or null. `force` asks GitHub now, even if the daily check is off. */
+  async checkForUpdate(force: boolean): Promise<AppUpdate | null> {
+    if (!isTauri()) {
+      const mock = localStorage.getItem('mock_update');
+      return mock ? { version: mock, url: 'https://github.com/Aanuszkiewicz/Alexandria/releases' } : null;
+    }
+    return invoke<AppUpdate | null>('check_for_update', { force });
   },
 
   logUiError(message: string) {

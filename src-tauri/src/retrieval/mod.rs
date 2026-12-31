@@ -11,12 +11,16 @@ use crate::storage::tantivy::TantivyHit;
 
 /// Candidates taken from each of keyword and vector search.
 const CANDIDATES: usize = 30;
-/// Of the passages the reranker reads, how many may come from the user's own sources.
+/// Passages from the user's own sources the reranker reads, on top of the library's
+/// `RERANK_CANDIDATES`: adding documents must never make library answers worse.
 const OWN_CANDIDATES: usize = 8;
 /// Own passages the reranker scores at least this relevant are kept (up to `OWN_KEPT`) even when
 /// library passages fill the top places, so the library never hides what the user added.
 const OWN_MIN_SCORE: f32 = 0.1;
 const OWN_KEPT: usize = 2;
+/// Places for own passages when the question is about the user's own material ("summarize my
+/// report"). Such questions share few words with the text, so its scores mean little.
+const OWN_KEPT_WHEN_ASKED: usize = 4;
 
 pub struct Search<'a> {
     pub query: &'a str,
@@ -112,10 +116,9 @@ pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String>
     // 4. Cross-encoder reranking down to top_k.
     let top_k = req.top_k.max(1);
     let out = blocking(move || {
-        let ranked = rerank::rerank(&query, candidates, usize::MAX, |c| {
-            c.source_id.is_some() || is_pinned(&pinned, &c.article_title)
-        });
-        keep_own(ranked, top_k)
+        let limit = rerank::RERANK_CANDIDATES + candidates.iter().filter(|c| c.source_id.is_some()).count();
+        let ranked = rerank::rerank(&query, candidates, usize::MAX, limit, |c| is_pinned(&pinned, &c.article_title));
+        keep_own(ranked, top_k, asks_about_own(&query))
     })
     .await?;
     log::debug!("[Retrieval] {} passages in {:?}", out.len(), started.elapsed());
@@ -135,8 +138,32 @@ fn interleave(own: Vec<GroundedChunkResult>, library: Vec<GroundedChunkResult>) 
     }
 }
 
-/// The top `top_k`, with up to `OWN_KEPT` relevant own passages guaranteed a place.
-fn keep_own(ranked: Vec<GroundedChunkResult>, top_k: usize) -> Vec<GroundedChunkResult> {
+/// Does the question point at the user's own documents: "my report", "the file I added"?
+fn asks_about_own(query: &str) -> bool {
+    const THINGS: [&str; 14] = [
+        "document", "documents", "doc", "docs", "file", "files", "report", "reports", "pdf", "pdfs", "paper", "papers", "source", "sources",
+    ];
+    let words: Vec<String> = query.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let is_thing = |w: &String| THINGS.contains(&w.as_str());
+    let owned = words.iter().enumerate().any(|(i, w)| {
+        // "my report", "my two uploaded files"
+        (w == "my" || w == "our") && words[i + 1..].iter().take(3).any(is_thing)
+    });
+    let added = words.windows(2).any(|w| (w[0] == "i" || w[0] == "we") && ["added", "uploaded", "attached", "imported"].contains(&w[1].as_str()));
+    // "the report", "this pdf": with documents in the notebook, that means one of them.
+    let pointed = words.windows(2).any(|w| (w[0] == "the" || w[0] == "this") && ["document", "report", "pdf", "file"].contains(&w[1].as_str()));
+    owned || pointed || (added && words.iter().any(is_thing))
+}
+
+/// The top `top_k`, with places guaranteed for relevant own passages, or for the best own
+/// passages, first, when the question asks about them.
+fn keep_own(ranked: Vec<GroundedChunkResult>, top_k: usize, asked: bool) -> Vec<GroundedChunkResult> {
+    if asked {
+        let (own, library): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|c| c.source_id.is_some());
+        let own: Vec<_> = own.into_iter().take(OWN_KEPT_WHEN_ASKED.min(top_k)).collect();
+        let room = top_k - own.len();
+        return own.into_iter().chain(library.into_iter().take(room)).collect();
+    }
     let mut picked: Vec<usize> = (0..ranked.len().min(top_k)).collect();
     let is_own = |i: usize| ranked[i].source_id.is_some();
     let have = picked.iter().filter(|i| is_own(**i)).count();
@@ -255,9 +282,22 @@ mod tests {
         let mut ranked: Vec<_> = (0..6).map(|i| passage(i, false, 0.9)).collect();
         ranked.push(passage(10, true, 0.5));
         ranked.push(passage(11, true, 0.01)); // irrelevant: not forced in
-        assert_eq!(ids(&keep_own(ranked, 6)), [0, 1, 2, 3, 4, 10]);
+        assert_eq!(ids(&keep_own(ranked, 6, false)), [0, 1, 2, 3, 4, 10]);
         // Already represented, or too few candidates to choose from: order untouched.
-        assert_eq!(ids(&keep_own(vec![passage(1, true, 0.9), passage(2, false, 0.8)], 6)), [1, 2]);
+        assert_eq!(ids(&keep_own(vec![passage(1, true, 0.9), passage(2, false, 0.8)], 6, false)), [1, 2]);
+    }
+
+    #[test]
+    fn questions_about_own_documents_put_them_first() {
+        for q in ["What was the main conclusion of my report?", "Summarize the document I added", "what do my two uploaded files say", "What does the report suggest?"] {
+            assert!(asks_about_own(q), "{}", q);
+        }
+        for q in ["What is the Pentagon Papers case?", "How do my kidneys filter blood?", "Sources of the Nile", "What did the Warren report conclude?", "Which file format did I hear about?"] {
+            assert!(!asks_about_own(q), "{}", q);
+        }
+        let mut ranked: Vec<_> = (0..6).map(|i| passage(i, false, 0.9)).collect();
+        ranked.extend((10..16).map(|i| passage(i, true, 0.01)));
+        assert_eq!(ids(&keep_own(ranked, 6, true)), [10, 11, 12, 13, 0, 1]);
     }
 
     #[test]

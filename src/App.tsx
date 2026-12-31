@@ -8,6 +8,7 @@ import { NotebookCanvas, ViewMode } from './components/editor/NotebookCanvas';
 import { ResearchChat } from './components/chat/ResearchChat';
 import { SourceNoteCanvas } from './components/evidence/SourceNoteCanvas';
 import { NotebooksModal } from './components/notebooks/NotebooksModal';
+import { UpdateNotice } from './components/common/UpdateNotice';
 import { ProfileModal, SettingsTab } from './components/profile/ProfileModal';
 import { SetupScreen, loadSetupState, needsSetup } from './components/setup/SetupScreen';
 import { IconButton, Tip } from './components/common/Tooltip';
@@ -835,6 +836,8 @@ export const App: React.FC = () => {
         corpusPassages={corpusPassages}
         onRefreshProfile={async () => setProfile(await api.getHardwareProfile())}
       />
+
+      <UpdateNotice />
 
       {toast && (
         <div className="pointer-events-none fixed bottom-4 left-1/2 z-[900] -translate-x-1/2 rounded-lg border border-studio-border bg-studio-panel px-3 py-2 text-xs text-studio-strong shadow-pop animate-pop">
