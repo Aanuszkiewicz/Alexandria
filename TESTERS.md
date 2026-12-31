@@ -51,7 +51,7 @@ Click **Download**. You can keep using the app while the downloads finish, and *
 
 ## Known limitations
 
-- The library is Wikipedia's ~10,000 "Vital Articles", not all of Wikipedia, so niche topics may be missing.
+- The library, Wikipedia Small, holds the ~10,000 "Vital Articles", not all of Wikipedia, so niche topics may be missing.
 - Answers come from a small local model. Check the citations, especially for numbers and dates.
 - When the library doesn't cover a question, the answer says so and may continue from general knowledge, without citations. Treat that part with more caution.
 - The first question after launch is slower while the model loads.

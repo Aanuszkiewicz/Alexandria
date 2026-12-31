@@ -268,7 +268,7 @@ export const api = {
   },
 
   async getLibraryStatus(): Promise<LibraryStatus> {
-    const none: LibraryStatus = { installed: !isTauri(), title: 'Wikipedia Vital Articles (English)', options: isTauri() ? [] : mock.libraries, passages: 0, availableTitle: '', availableBytes: 0, availableDownloadable: false, availableBundled: false, stage: 'idle', bytesDone: 0, bytesTotal: 0 };
+    const none: LibraryStatus = { installed: !isTauri(), title: 'Wikipedia Small', options: isTauri() ? [] : mock.libraries, passages: 0, availableTitle: '', availableBytes: 0, availableDownloadable: false, availableBundled: false, stage: 'idle', bytesDone: 0, bytesTotal: 0 };
     if (!isTauri()) return none;
     return safe(async (): Promise<LibraryStatus> => {
       const r = await invoke<any>('get_library_status');
@@ -279,7 +279,7 @@ export const api = {
         title: r.title ?? undefined,
         options: r.options.map((o: any): LibraryOption => ({
           id: o.id, title: o.title, description: o.description, passages: o.passages ?? undefined, isInstalled: o.is_installed,
-          isActive: o.is_active, isAvailable: o.is_available, canDelete: o.can_delete, bytes: o.bytes, problem: o.problem ?? undefined,
+          isActive: o.is_active, isAvailable: o.is_available, comingSoon: o.coming_soon, canDelete: o.can_delete, bytes: o.bytes, problem: o.problem ?? undefined,
         })),
         installingId: r.progress.id || undefined,
         passages: r.passages,
@@ -677,8 +677,9 @@ const mock = {
   threads: [] as ChatThread[],
   userSources: [] as Array<UserSource & { nb: string }>,
   libraries: [
-    { id: 'vital-en-v1', title: 'Wikipedia Vital Articles (English)', description: 'Small: the 10,000 most essential articles, in full', passages: 293101, isInstalled: true, isActive: true, isAvailable: true, canDelete: false, bytes: 1_023_547_904 },
-    { id: 'full-en-v1', title: 'Full Wikipedia (English)', description: 'Large: every English article', isInstalled: false, isActive: false, isAvailable: false, canDelete: false, bytes: 0 },
+    { id: 'vital-en-v1', title: 'Wikipedia Small', description: 'The 10,000 most essential English articles, in full', passages: 293101, isInstalled: true, isActive: true, isAvailable: true, canDelete: false, bytes: 1_023_547_904 },
+    { id: 'medium-en-v1', title: 'Wikipedia Medium', description: 'The introduction to every English article, plus the 10,000 most essential in full', isInstalled: false, isActive: false, isAvailable: false, comingSoon: true, canDelete: false, bytes: 0 },
+    { id: 'full-en-v1', title: 'Wikipedia Large', description: 'Every English article, in full', isInstalled: false, isActive: false, isAvailable: false, canDelete: false, bytes: 0 },
   ] as LibraryOption[],
   models: [
     { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', family: 'Qwen', tier: 'lean', sizeGb: 2.74, minRamGb: 8, reasoning: 'toggle', bestFor: 'Fast everyday Q&A', isDownloaded: false },
