@@ -1,6 +1,6 @@
-# Alexandria alpha: notes for testers
+# Alexandria beta: notes for testers
 
-Thanks for trying Alexandria. It's an early alpha for a few friends, so expect rough edges and please tell me about them.
+Thanks for trying Alexandria. It's a beta, so expect rough edges and please report them. Feel free to share it.
 
 ## What it is
 
@@ -10,18 +10,25 @@ A private research notebook. You ask questions and get answers written from a bu
 
 - A Mac with Apple Silicon (M1 or later) on macOS 13.3 or newer. Intel Macs won't work.
 - 16 GB of memory recommended. 8 GB works with a smaller model.
-- About 10 GB of free disk space.
+- About 25 GB of free disk space to build the app.
 
 ## Installing
 
-1. Open `Alexandria_0.1.0_alpha_aarch64.dmg` and drag **Alexandria** into **Applications**.
-2. Open Alexandria. macOS will refuse the first time, because this alpha isn't signed with an Apple developer certificate yet.
-3. Open **System Settings → Privacy & Security**, scroll down to the message about Alexandria, and click **Open Anyway**. You only need to do this once.
+The beta is built on your own Mac with one script, so macOS opens it without a security warning:
 
-   If you see *"Alexandria is damaged and can't be opened"* instead, run this once in Terminal:
-   ```
-   xattr -dr com.apple.quarantine /Applications/Alexandria.app
-   ```
+```bash
+git clone https://github.com/Aanuszkiewicz/Alexandria.git
+cd Alexandria
+./install.sh
+```
+
+It asks before installing any missing build tool. The first build can take 10 to 20 minutes.
+
+**If you were given a `.dmg` instead:** drag **Alexandria** into **Applications** and open it. macOS will refuse the first time, because that build isn't signed with an Apple developer certificate. Open **System Settings → Privacy & Security**, scroll down to the message about Alexandria and click **Open Anyway**.
+
+## Updating
+
+Alexandria asks GitHub once a day whether there's a new version (turn this off in **Settings → System**). To update, quit the app and run `git pull && ./install.sh` in the folder you cloned. Your notes, chats and models are kept.
 
 ## First run
 
@@ -29,11 +36,11 @@ A **Set up Alexandria** window lists three things:
 
 | | Size | Where from |
 | :--- | :--- | :--- |
-| Wikipedia library | included | installed from inside the app |
+| Wikipedia library | 1 GB | GitHub (included in `.dmg` builds) |
 | Search by meaning | ~640 MB | Hugging Face (public model files) |
-| Language model | ~2–6 GB depending on your Mac | Hugging Face (public model files) |
+| Language model | ~3–17 GB depending on your Mac | Hugging Face (public model files) |
 
-Click **Download**. You can keep using the app while the downloads finish, and **Pause** resumes later. These are the only network connections Alexandria makes. There is no account and no telemetry.
+Click **Download**. You can keep using the app while the downloads finish, and **Pause** resumes later. Apart from the daily version check, Alexandria goes online only for downloads you start. There is no account and no telemetry.
 
 ## Things to try
 
@@ -46,13 +53,12 @@ Click **Download**. You can keep using the app while the downloads finish, and *
 
 - The library is Wikipedia's ~10,000 "Vital Articles", not all of Wikipedia, so niche topics may be missing.
 - Answers come from a small local model. Check the citations, especially for numbers and dates.
+- When the library doesn't cover a question, the answer says so and may continue from general knowledge, without citations. Treat that part with more caution.
 - The first question after launch is slower while the model loads.
 
 ## Reporting problems
 
-Tell me what you did, what you expected, and what happened. A screenshot helps. If the app misbehaves, these files are useful:
-
-- `~/Library/Application Support/com.alexandria.app/llama-server.log`
+In Alexandria, open **Settings → System → Report a problem** and create a report. It leaves out your questions, notes and documents, and nothing is sent until you post it. Paste it into a [GitHub issue](https://github.com/Aanuszkiewicz/Alexandria/issues) with what you did, what you expected and what happened. A screenshot helps.
 
 ## Your data
 
@@ -63,5 +69,3 @@ Notes, notebooks and chats are stored in `~/Library/Application Support/com.alex
 ## Licence of the library
 
 The library is adapted from English Wikipedia (text © Wikipedia contributors) and is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Each article view links to the exact revision and its authors. Alexandria is not affiliated with or endorsed by the Wikimedia Foundation.
-
-Please don't share the app beyond the people I sent it to yet.

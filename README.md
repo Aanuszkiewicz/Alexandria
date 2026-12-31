@@ -137,7 +137,7 @@ Found a problem? **Settings → System → Report a problem** prepares a report 
 ├── scripts/fetch-engine.sh       # Downloads and checks the pinned llama.cpp engine
 ├── scripts/build-alpha.sh        # Builds the alpha .dmg with the library bundled
 ├── docs/media/                   # README demo
-└── TESTERS.md                    # Install notes for alpha testers
+└── TESTERS.md                    # Notes for beta testers
 ```
 
 ---
