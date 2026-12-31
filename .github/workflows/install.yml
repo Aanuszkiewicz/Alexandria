@@ -1,0 +1,59 @@
+# Does ./install.sh still work on a Mac without the build tools? Slow, so it runs only when
+# something it depends on changes, and weekly to notice downloads that have moved or changed.
+name: Install
+
+on:
+  pull_request:
+    paths: &paths
+      - install.sh
+      - scripts/fetch-engine.sh
+      - package-lock.json
+      - src-tauri/Cargo.toml
+      - src-tauri/Cargo.lock
+      - src-tauri/build.rs
+      - src-tauri/tauri.conf.json
+      - .github/workflows/install.yml
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Fresh install
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      ALEXANDRIA_APP_DIR: ${{ github.workspace }}/../apps
+      ALEXANDRIA_DATA_DIR: ${{ github.workspace }}/../app-data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Remove Rust, so the script has to install it
+        run: |
+          rustup self uninstall -y || true
+          brew uninstall --ignore-dependencies rustup rust 2>/dev/null || true
+          hash -r
+          if command -v cargo; then echo "cargo is still installed"; exit 1; fi
+          df -h .
+      - run: ./install.sh --yes --no-open
+      - name: The app starts with no data and keeps running
+        run: |
+          mkdir -p "$ALEXANDRIA_DATA_DIR"
+          "$ALEXANDRIA_APP_DIR/Alexandria.app/Contents/MacOS/Alexandria" &
+          app=$!
+          sleep 20
+          kill -0 "$app"
+          kill "$app"
+          cat "$ALEXANDRIA_DATA_DIR/logs/alexandria.log"
+          grep -q 'Alexandria .* started' "$ALEXANDRIA_DATA_DIR/logs/alexandria.log"
