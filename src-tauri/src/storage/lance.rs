@@ -53,11 +53,31 @@ pub struct WikiChunkRecord {
 
 pub struct LanceStorage {
     db_path: PathBuf,
+    /// Opened on first search and kept: reopening reads the manifest and index metadata again.
+    table: tokio::sync::OnceCell<lancedb::Table>,
 }
 
 impl LanceStorage {
     pub fn new(db_path: PathBuf) -> Self {
-        Self { db_path }
+        Self { db_path, table: tokio::sync::OnceCell::new() }
+    }
+
+    /// The `chunks` table for searching, or `None` if nothing has been ingested.
+    pub async fn table(&self) -> Result<Option<&lancedb::Table>, String> {
+        if let Some(t) = self.table.get() {
+            return Ok(Some(t));
+        }
+        let db = self.connect().await?;
+        let names = db.table_names().execute().await.map_err(|e| format!("Failed listing LanceDB tables: {}", e))?;
+        if !names.iter().any(|n| n == TABLE_NAME) {
+            return Ok(None);
+        }
+        self.table
+            .get_or_try_init(|| async {
+                db.open_table(TABLE_NAME).execute().await.map_err(|e| format!("Failed opening table: {}", e))
+            })
+            .await
+            .map(Some)
     }
 
     /// Establish local connection to embedded LanceDB.
@@ -221,22 +241,7 @@ impl LanceStorage {
             return Ok(Vec::new());
         }
 
-        let db = self.connect().await?;
-        let table_names = db
-            .table_names()
-            .execute()
-            .await
-            .map_err(|e| format!("Failed listing LanceDB tables: {}", e))?;
-
-        if !table_names.iter().any(|name| name == TABLE_NAME) {
-            return Ok(Vec::new());
-        }
-
-        let table = db
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| format!("Failed opening table: {}", e))?;
+        let Some(table) = self.table().await? else { return Ok(Vec::new()) };
 
         let mut q_vec = query_vector.to_vec();
         if q_vec.len() < EMBEDDING_DIM {
@@ -298,22 +303,7 @@ impl LanceStorage {
             return Ok(Vec::new());
         }
 
-        let db = self.connect().await?;
-        let table_names = db
-            .table_names()
-            .execute()
-            .await
-            .map_err(|e| format!("Failed listing tables: {}", e))?;
-
-        if !table_names.iter().any(|name| name == TABLE_NAME) {
-            return Ok(Vec::new());
-        }
-
-        let table = db
-            .open_table(TABLE_NAME)
-            .execute()
-            .await
-            .map_err(|e| format!("Failed opening table: {}", e))?;
+        let Some(table) = self.table().await? else { return Ok(Vec::new()) };
 
         let id_list = chunk_ids
             .iter()

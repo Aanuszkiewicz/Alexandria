@@ -44,12 +44,44 @@ pub struct ChatThreadRecord {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatSummary {
+    pub id: String,
+    pub notebook_id: String,
+    pub title: String,
+    pub updated_at: i64,
+}
+
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// `(version, sql)` steps after the v1 baseline, applied in order. Append only; never edit a
 /// step that has shipped.
-const MIGRATIONS: &[(u32, &str)] = &[];
+const MIGRATIONS: &[(u32, &str)] = &[
+    // The user's own sources (see `crate::sources`): the document, its passages, and a full-text index
+    // whose rowid is the passage id.
+    (2, "CREATE TABLE user_sources (
+             id TEXT PRIMARY KEY,
+             notebook_id TEXT NOT NULL,
+             title TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             sections_json TEXT NOT NULL,
+             added_at INTEGER NOT NULL
+         );
+         CREATE INDEX user_sources_by_notebook ON user_sources(notebook_id);
+         CREATE TABLE user_source_chunks (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             source_id TEXT NOT NULL,
+             notebook_id TEXT NOT NULL,
+             section TEXT NOT NULL,
+             text TEXT NOT NULL,
+             vector BLOB,
+             vector_model TEXT
+         );
+         CREATE INDEX user_source_chunks_by_source ON user_source_chunks(source_id);
+         CREATE INDEX user_source_chunks_by_notebook ON user_source_chunks(notebook_id);
+         CREATE VIRTUAL TABLE user_source_fts USING fts5(title, section, text, tokenize = 'porter unicode61');"),
+];
 
 /// v1 baseline. Idempotent, so it is safe on any pre-versioning database: creates missing
 /// tables, adds columns older builds lacked, and scopes legacy global notes/pins to a notebook.
@@ -213,7 +245,7 @@ impl AppStateStore {
         Ok(())
     }
 
-    fn with_conn<F, R>(&self, f: F) -> Result<R, String>
+    pub(crate) fn with_conn<F, R>(&self, f: F) -> Result<R, String>
     where
         F: FnOnce(&Connection) -> Result<R, rusqlite::Error>,
     {
@@ -301,6 +333,9 @@ impl AppStateStore {
             conn.execute("DELETE FROM chat_threads WHERE notebook_id = ?1;", params![id])?;
             conn.execute("DELETE FROM project_notes WHERE notebook_id = ?1;", params![id])?;
             conn.execute("DELETE FROM pinned_sources WHERE notebook_id = ?1;", params![id])?;
+            conn.execute("DELETE FROM user_source_fts WHERE rowid IN (SELECT id FROM user_source_chunks WHERE notebook_id = ?1);", params![id])?;
+            conn.execute("DELETE FROM user_source_chunks WHERE notebook_id = ?1;", params![id])?;
+            conn.execute("DELETE FROM user_sources WHERE notebook_id = ?1;", params![id])?;
             conn.execute("DELETE FROM settings WHERE key = ?1;", params![format!("evidence:{}", id)])?;
             Ok(())
         })
@@ -457,6 +492,19 @@ impl AppStateStore {
                 list.push(r?);
             }
             Ok(list)
+        })
+    }
+
+    /// Every chat in every notebook, newest first, without its messages: (id, notebook, title, updated).
+    pub fn list_all_chats(&self) -> Result<Vec<ChatSummary>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, notebook_id, title, updated_at FROM chat_threads ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(ChatSummary { id: r.get(0)?, notebook_id: r.get(1)?, title: r.get(2)?, updated_at: r.get(3)? })
+            })?;
+            rows.collect()
         })
     }
 

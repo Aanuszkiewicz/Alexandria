@@ -13,6 +13,8 @@ export interface DragPayload {
   kind: DragKind;
   id: string;
   title: string;
+  /** Set for the user's own sources (kind 'article'). */
+  sourceId?: string;
   /** Set when the item can be reordered within its list. */
   list?: 'notes' | 'pins';
 }

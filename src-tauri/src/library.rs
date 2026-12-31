@@ -1,15 +1,21 @@
-//! Installable libraries: the searchable corpus a user downloads on first run.
+//! Libraries: the searchable Wikipedia corpora, of which one is in use at a time.
+//!
+//! Each lives in its own folder, `<data dir>/libraries/<id>/`. A library sitting directly in the
+//! data dir (where earlier versions installed it, and where `ingest_corpus` writes by default) is
+//! recognised too. [`active`] is the one searches use, opened once and shared; [`select`] swaps it
+//! without a restart. A library built locally (`ingest_corpus --data-dir <data dir>/libraries/<id>`)
+//! appears in the list like a downloaded one.
 //!
 //! A library is one `.tar` (built by `examples/package_library.rs`) that unpacks to
 //! `corpus.lance/`, `tantivy_index/`, `corpus_manifest.json`, `library.json`, `attribution.tsv`,
 //! `LICENSE` and `README.md`. [`install`] takes it from inside the app (alpha builds bundle it) or
-//! downloads it (resumable), checks its size and SHA-256, unpacks it beside the data dir,
-//! validates it, then swaps it into place.
+//! downloads it (resumable), checks its size and SHA-256, unpacks it, validates it, then moves it
+//! into place.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -39,23 +45,44 @@ pub struct LibraryInfo {
 pub struct RemoteLibrary {
     pub id: &'static str,
     pub title: &'static str,
+    pub description: &'static str,
+    /// Empty until the library is hosted; it's then listed as not available yet.
     pub url: &'static str,
     pub size: u64,
     pub sha256: &'static str,
 }
 
-/// The library offered on first run. `url` is pinned to an exact dataset revision, so the bytes
-/// behind it never change; a new library is a new entry.
+/// The small library, offered on first run. The checksum fixes the exact bytes;
+/// a new library is a new entry.
 /// For testing against another server, set `ALEXANDRIA_LIBRARY_URL` (same archive bytes).
 pub const DEFAULT_LIBRARY: RemoteLibrary = RemoteLibrary {
     id: "vital-en-v1",
     title: "Wikipedia Vital Articles (English)",
-    url: "",
+    description: "Small: the 10,000 most essential articles, in full",
+    url: "https://github.com/Aanuszkiewicz/Alexandria/releases/download/library-vital-en-v1/vital-en-v1.tar",
     size: 1_023_547_904,
     sha256: "9b95eb9a3e9fc27b8fa7dd4b527a509aca359394159571792d19b6a84d32b862",
 };
 
-/// Files a library consists of, as they sit in the data dir.
+/// All of English Wikipedia. Not hosted yet: once the archive is on Hugging Face, fill in `url`
+/// (pinned to a revision), `size` and `sha256` from `package_library`'s output.
+pub const FULL_LIBRARY: RemoteLibrary = RemoteLibrary {
+    id: "full-en-v1",
+    title: "Full Wikipedia (English)",
+    description: "Large: every English article",
+    url: "",
+    size: 0,
+    sha256: "",
+};
+
+/// Libraries the app offers, smallest first.
+pub const CATALOG: [&RemoteLibrary; 2] = [&DEFAULT_LIBRARY, &FULL_LIBRARY];
+
+pub fn find(id: &str) -> Option<&'static RemoteLibrary> {
+    CATALOG.into_iter().find(|l| l.id == id)
+}
+
+/// Files a library consists of.
 const LIBRARY_ENTRIES: [&str; 7] = [
     "corpus.lance",
     "tantivy_index",
@@ -77,6 +104,7 @@ pub fn set_resource_dir(dir: PathBuf) {
 /// with `tauri.bundle-library.conf.json`). `ALEXANDRIA_LIBRARY_ARCHIVE` points at one for tests.
 pub fn bundled_archive(lib: &RemoteLibrary) -> Option<PathBuf> {
     std::env::var_os("ALEXANDRIA_LIBRARY_ARCHIVE")
+        .filter(|_| lib.id == DEFAULT_LIBRARY.id)
         .map(PathBuf::from)
         .or_else(|| RESOURCE_DIR.get().map(|d| d.join("library").join(format!("{}.tar", lib.id))))
         .filter(|p| p.is_file())
@@ -90,15 +118,147 @@ pub fn is_available(lib: &RemoteLibrary) -> bool {
 fn download_url(lib: &RemoteLibrary) -> Option<String> {
     std::env::var("ALEXANDRIA_LIBRARY_URL")
         .ok()
-        .filter(|u| !u.is_empty())
+        .filter(|u| !u.is_empty() && lib.id == DEFAULT_LIBRARY.id)
         .or_else(|| (!lib.url.is_empty()).then(|| lib.url.to_string()))
 }
 
-/// True when the data dir holds a searchable library (installed, or built locally with
-/// `ingest_corpus`). A library whose index won't open counts as missing, so setup offers to
-/// reinstall it instead of search silently returning nothing.
-pub fn is_installed(data_dir: &Path) -> bool {
-    damage(data_dir).is_none() && encoders::read_manifest(data_dir).is_some()
+// ---------------------------------------------------------------------------------------------
+// Installed libraries and the active one
+// ---------------------------------------------------------------------------------------------
+
+const ACTIVE_LIBRARY_KEY: &str = "active_library_id";
+
+pub fn libraries_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("libraries")
+}
+
+#[derive(Debug, Clone)]
+pub struct InstalledLibrary {
+    pub id: String,
+    pub dir: PathBuf,
+    pub info: Option<LibraryInfo>,
+}
+
+/// Every library on disk. Reads only small metadata files.
+pub fn installed(data_dir: &Path) -> Vec<InstalledLibrary> {
+    let present = |d: &Path| d.join("tantivy_index").join("meta.json").exists();
+    let mut out: Vec<InstalledLibrary> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(libraries_dir(data_dir)) {
+        for dir in entries.flatten().map(|e| e.path()).filter(|d| present(d)) {
+            if let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(String::from) {
+                out.push(InstalledLibrary { id, info: installed_info(&dir), dir });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    if present(data_dir) {
+        let info = installed_info(data_dir);
+        let id = info.as_ref().map(|i| i.id.clone()).unwrap_or_else(|| "local".into());
+        if !out.iter().any(|l| l.id == id) {
+            out.insert(0, InstalledLibrary { id, dir: data_dir.to_path_buf(), info });
+        }
+    }
+    out
+}
+
+/// An open library: index, vectors and credits, ready to search.
+pub struct Library {
+    pub id: String,
+    pub dir: PathBuf,
+    pub info: Option<LibraryInfo>,
+    pub index: crate::storage::tantivy::TantivySearcher,
+    pub vectors: crate::storage::lance::LanceStorage,
+    /// The vectors came from the embedder this app uses, so search by meaning works.
+    pub vectors_match: bool,
+    attribution: OnceLock<HashMap<String, ArticleAttribution>>,
+}
+
+impl Library {
+    fn open(lib: &InstalledLibrary) -> Result<Self, String> {
+        if let Some(problem) = damage(&lib.dir) {
+            return Err(problem);
+        }
+        Ok(Self {
+            id: lib.id.clone(),
+            info: lib.info.clone(),
+            index: crate::storage::tantivy::TantivySearcher::open_or_create(lib.dir.join("tantivy_index"))?,
+            vectors: crate::storage::lance::LanceStorage::new(lib.dir.join("corpus.lance")),
+            vectors_match: encoders::corpus_vectors_match(&lib.dir),
+            dir: lib.dir.clone(),
+            attribution: OnceLock::new(),
+        })
+    }
+
+    pub fn title(&self) -> String {
+        display_title(&self.id, self.info.as_ref())
+    }
+}
+
+/// A library's own title, else the catalog's, else a plain description of a local build.
+pub fn display_title(id: &str, info: Option<&LibraryInfo>) -> String {
+    match (info, find(id)) {
+        (Some(i), _) => i.title.clone(),
+        (None, Some(l)) => l.title.into(),
+        (None, None) if id == "local" => "Locally built library".into(),
+        (None, None) => id.into(),
+    }
+}
+
+static ACTIVE: RwLock<Option<Arc<Library>>> = RwLock::new(None);
+
+/// The library searches use: the user's choice, or the first one that opens. Opened once, then
+/// shared; a search already running keeps the library it started with. Blocking on first use.
+pub fn active() -> Option<Arc<Library>> {
+    if let Some(lib) = ACTIVE.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        return Some(lib.clone());
+    }
+    let mut slot = ACTIVE.write().unwrap_or_else(|p| p.into_inner());
+    if slot.is_none() {
+        let mut libs = installed(&crate::storage::resolve_data_dir());
+        if libs.is_empty() {
+            return None;
+        }
+        let chosen = crate::get_state_store().get_setting(ACTIVE_LIBRARY_KEY).ok().flatten();
+        libs.sort_by_key(|l| Some(&l.id) != chosen.as_ref()); // stable: the choice first
+        *slot = libs.iter().find_map(|l| match Library::open(l) {
+            Ok(lib) => Some(Arc::new(lib)),
+            Err(e) => {
+                log::warn!("[Library] {}: {}", l.id, e);
+                None
+            }
+        });
+    }
+    slot.clone()
+}
+
+/// Make `id` the library every search uses from now on, and remember it.
+pub fn select(id: &str) -> Result<Arc<Library>, String> {
+    let lib = installed(&crate::storage::resolve_data_dir())
+        .into_iter()
+        .find(|l| l.id == id)
+        .ok_or("That library isn't installed.")?;
+    let opened = Arc::new(Library::open(&lib)?); // open first: a failure leaves the current one in use
+    crate::get_state_store().set_setting(ACTIVE_LIBRARY_KEY, id)?;
+    *ACTIVE.write().unwrap_or_else(|p| p.into_inner()) = Some(opened.clone());
+    Ok(opened)
+}
+
+/// Reopen from disk on next use.
+fn reload() {
+    *ACTIVE.write().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Delete an installed library that isn't in use. Only ever touches `libraries/<id>/`.
+pub fn remove(id: &str) -> Result<(), String> {
+    if active().map(|l| l.id == id).unwrap_or(false) {
+        return Err("This library is in use. Switch to another one first.".into());
+    }
+    let data_dir = crate::storage::resolve_data_dir();
+    let lib = installed(&data_dir).into_iter().find(|l| l.id == id).ok_or("That library isn't installed.")?;
+    if lib.dir.parent() != Some(libraries_dir(&data_dir).as_path()) {
+        return Err("This library was built outside the app, so Alexandria won't delete it.".into());
+    }
+    std::fs::remove_dir_all(&lib.dir).map_err(|e| format!("Couldn't delete the library: {}", e))
 }
 
 /// Why the library in `data_dir` can't be used, if it can't. `None` when it's fine or absent.
@@ -133,16 +293,11 @@ pub struct ArticleAttribution {
     pub history_url: String,
 }
 
-static ATTRIBUTION: Mutex<Option<HashMap<String, ArticleAttribution>>> = Mutex::new(None);
-
 /// Revision and links for an article, from the library's `attribution.tsv` (keyed by title,
 /// case-insensitive). `None` for libraries without one.
 pub fn attribution_for(title: &str) -> Option<ArticleAttribution> {
-    let mut guard = ATTRIBUTION.lock().unwrap_or_else(|p| p.into_inner());
-    if guard.is_none() {
-        *guard = Some(load_attribution(&crate::storage::resolve_data_dir()));
-    }
-    guard.as_ref().and_then(|m| m.get(&title.to_lowercase()).cloned())
+    let lib = active()?;
+    lib.attribution.get_or_init(|| load_attribution(&lib.dir)).get(&title.to_lowercase()).cloned()
 }
 
 fn load_attribution(data_dir: &Path) -> HashMap<String, ArticleAttribution> {
@@ -174,6 +329,8 @@ fn load_attribution(data_dir: &Path) -> HashMap<String, ArticleAttribution> {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct InstallProgress {
+    /// Which library this is about.
+    pub id: String,
     /// "idle" | "downloading" | "verifying" | "unpacking" | "done" | "error"
     pub stage: String,
     pub bytes_done: u64,
@@ -184,11 +341,19 @@ pub struct InstallProgress {
 static PROGRESS: Mutex<Option<InstallProgress>> = Mutex::new(None);
 static CANCEL: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
 
+/// Id of the library being installed (or last installed).
+static INSTALLING: Mutex<String> = Mutex::new(String::new());
+
+fn lock_installing() -> std::sync::MutexGuard<'static, String> {
+    INSTALLING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn cancel_flag() -> &'static std::sync::atomic::AtomicBool {
     CANCEL.get_or_init(|| std::sync::atomic::AtomicBool::new(false))
 }
 
-fn set_progress(p: InstallProgress) {
+fn set_progress(mut p: InstallProgress) {
+    p.id = lock_installing().clone();
     if let Ok(mut g) = PROGRESS.lock() {
         *g = Some(p);
     }
@@ -231,9 +396,11 @@ pub fn free_disk_bytes(path: &Path) -> Option<u64> {
     }
 }
 
-/// Download, verify, unpack and install `lib` into the data dir. Reports through [`progress`].
+/// Download, verify, unpack and install `lib`. Reports through [`progress`].
 pub async fn install(lib: &RemoteLibrary) -> Result<(), String> {
     cancel_flag().store(false, std::sync::atomic::Ordering::SeqCst);
+    *lock_installing() = lib.id.into();
+    set_progress(InstallProgress { stage: "downloading".into(), bytes_total: lib.size, ..Default::default() });
     let res = install_inner(lib).await;
     match &res {
         Ok(()) => set_progress(InstallProgress { stage: "done".into(), ..Default::default() }),
@@ -306,12 +473,18 @@ async fn install_inner(lib: &RemoteLibrary) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())??;
     validate(&staged)?;
-    swap_into_place(&staged, &data_dir)?;
+    swap_into_place(&staged, &libraries_dir(&data_dir).join(lib.id), &work)?;
+    // An earlier version of the app kept this library directly in the data dir: that copy is
+    // now replaced.
+    if installed_info(&data_dir).map(|i| i.id == lib.id).unwrap_or(false) {
+        for name in LIBRARY_ENTRIES {
+            let old = data_dir.join(name);
+            let _ = if old.is_dir() { std::fs::remove_dir_all(&old) } else { std::fs::remove_file(&old) };
+        }
+    }
 
     let _ = tokio::fs::remove_dir_all(&work).await;
-    if let Ok(mut g) = ATTRIBUTION.lock() {
-        *g = None;
-    }
+    reload();
     Ok(())
 }
 
@@ -368,15 +541,15 @@ async fn download_resumable(url: &str, part: &Path, expected: u64) -> Result<(),
         have += chunk.len() as u64;
         if last.elapsed() >= std::time::Duration::from_millis(250) {
             last = std::time::Instant::now();
-            set_progress(InstallProgress { stage: "downloading".into(), bytes_done: have, bytes_total: total, error: None });
+            set_progress(InstallProgress { stage: "downloading".into(), bytes_done: have, bytes_total: total, ..Default::default() });
         }
     }
     file.flush().map_err(|e| e.to_string())?;
-    set_progress(InstallProgress { stage: "downloading".into(), bytes_done: have, bytes_total: total, error: None });
+    set_progress(InstallProgress { stage: "downloading".into(), bytes_done: have, bytes_total: total, ..Default::default() });
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<(u64, String), String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<(u64, String), String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -426,39 +599,23 @@ fn validate(staged: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Move the current library aside, move the new one in, then delete the old one. If a move
-/// fails part-way, the old files are put back.
-fn swap_into_place(staged: &Path, data_dir: &Path) -> Result<(), String> {
-    let old = data_dir.join("downloads").join("previous");
+/// Move `staged` to `target`. A copy already there is put back if that fails.
+fn swap_into_place(staged: &Path, target: &Path, work: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("Installing the library failed: {}", e);
+    let old = work.join("previous");
     let _ = std::fs::remove_dir_all(&old);
-    std::fs::create_dir_all(&old).map_err(|e| e.to_string())?;
-
-    let mut moved_old: Vec<&str> = Vec::new();
-    let restore = |moved: &[&str]| {
-        for name in moved {
-            let _ = std::fs::remove_dir_all(data_dir.join(name));
-            let _ = std::fs::remove_file(data_dir.join(name));
-            let _ = std::fs::rename(old.join(name), data_dir.join(name));
-        }
-    };
-    for name in LIBRARY_ENTRIES {
-        let cur = data_dir.join(name);
-        if cur.exists() {
-            if let Err(e) = std::fs::rename(&cur, old.join(name)) {
-                restore(&moved_old);
-                return Err(format!("Installing the library failed: {}", e));
-            }
-            moved_old.push(name);
-        }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
     }
-    for name in LIBRARY_ENTRIES {
-        let src = staged.join(name);
-        if src.exists() {
-            if let Err(e) = std::fs::rename(&src, data_dir.join(name)) {
-                restore(&moved_old);
-                return Err(format!("Installing the library failed: {}", e));
-            }
+    let had_old = target.exists();
+    if had_old {
+        std::fs::rename(target, &old).map_err(failed)?;
+    }
+    if let Err(e) = std::fs::rename(staged, target) {
+        if had_old {
+            let _ = std::fs::rename(&old, target);
         }
+        return Err(failed(e));
     }
     let _ = std::fs::remove_dir_all(&old);
     Ok(())
@@ -498,25 +655,44 @@ mod tests {
         })
         .unwrap();
         assert!(damage(d).is_some());
-        assert!(!is_installed(d));
+        let lib = &installed(d)[0];
+        assert!(Library::open(lib).is_err());
     }
 
     #[test]
-    fn swap_replaces_library_and_keeps_other_files() {
+    fn swap_replaces_the_library() {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let staged = dir.path().join("staged");
-        std::fs::create_dir_all(data.join("tantivy_index")).unwrap();
-        std::fs::write(data.join("tantivy_index/old"), "old").unwrap();
-        std::fs::write(data.join("app_state.sqlite"), "notes").unwrap();
-        std::fs::create_dir_all(staged.join("tantivy_index")).unwrap();
-        std::fs::write(staged.join("tantivy_index/new"), "new").unwrap();
-        std::fs::write(staged.join("library.json"), "{}").unwrap();
+        let (target, staged, work) = (dir.path().join("libraries/x"), dir.path().join("staged"), dir.path().join("work"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(target.join("old"), "old").unwrap();
+        std::fs::write(staged.join("new"), "new").unwrap();
+        swap_into_place(&staged, &target, &work).unwrap();
+        assert!(target.join("new").exists() && !target.join("old").exists());
+        // Nothing staged: the library in place survives.
+        assert!(swap_into_place(&staged, &target, &work).is_err());
+        assert!(target.join("new").exists());
+    }
 
-        swap_into_place(&staged, &data).unwrap();
-        assert!(data.join("tantivy_index/new").exists());
-        assert!(!data.join("tantivy_index/old").exists());
-        assert!(data.join("library.json").exists());
-        assert_eq!(std::fs::read_to_string(data.join("app_state.sqlite")).unwrap(), "notes");
+    #[test]
+    fn finds_libraries_in_the_data_dir_and_in_their_own_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for sub in ["", "libraries/full-en-v1", "libraries/half-copied"] {
+            std::fs::create_dir_all(d.join(sub).join("tantivy_index")).unwrap();
+        }
+        std::fs::write(d.join("tantivy_index/meta.json"), "{}").unwrap();
+        std::fs::write(d.join("libraries/full-en-v1/tantivy_index/meta.json"), "{}").unwrap();
+        let ids: Vec<String> = installed(d).into_iter().map(|l| l.id).collect();
+        assert_eq!(ids, ["local", "full-en-v1"]);
+        assert_eq!(display_title("full-en-v1", None), "Full Wikipedia (English)");
+    }
+
+    #[test]
+    fn hosted_libraries_can_be_verified() {
+        for lib in CATALOG.iter().filter(|l| !l.url.is_empty()) {
+            assert!(lib.size > 0 && lib.sha256.len() == 64, "{} needs a size and checksum", lib.id);
+        }
     }
 }

@@ -1,55 +1,143 @@
+//! The local model engine: one `llama-server` child process and its lifecycle.
+//!
+//! **Nothing we start outlives the app.** Three layers, strongest first:
+//! 1. *Leash* ([`ServerProcess::spawn`]): each server is started with a watcher that blocks on a
+//!    pipe only this process holds. When the app goes away for any reason (quit, crash, panic,
+//!    SIGKILL, logout) the kernel closes the pipe and the watcher kills the server.
+//! 2. [`shutdown_now`]: on a normal exit, kill it directly and wait for it to be gone. Never
+//!    waits for a model that is still loading.
+//! 3. [`reap_orphaned_server`]: at startup, stop leftovers from builds that predate the leash.
+
+use std::io::Write;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
-use tauri_plugin_shell::process::CommandChild;
-use tauri_plugin_shell::ShellExt;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_LLAMA_PORT: u16 = 8080;
-pub const MAX_AUTO_RESTARTS: u32 = 3;
 
-pub enum SupervisorChild {
-    Sidecar(CommandChild),
-    Process(tokio::process::Child),
+/// Starts the watcher, then *becomes* the server (`exec` keeps the pid, so the pid we hold is the
+/// server's, and there is no moment when the server runs without its watcher).
+/// `$1` = library dir, rest = server command line. stdin = the leash: EOF means the app is gone;
+/// a line means "already stopped, stand down". The `ps` check guards against a reused pid.
+/// DYLD_* is set here because macOS strips it when launching /bin/sh.
+const LEASH_SCRIPT: &str = r#"
+exec 3<&0 </dev/null
+( if ! read -r _ <&3; then
+    case "$(ps -o command= -p $$)" in *llama-server*) kill -9 $$ ;; esac
+  fi ) >/dev/null 2>&1 &
+exec 3<&-
+export DYLD_LIBRARY_PATH="$1"
+shift
+exec "$@"
+"#;
+
+/// A leashed `llama-server`. Killed on drop.
+pub struct ServerProcess {
+    inner: Mutex<(Child, Option<ChildStdin>)>,
+    pid: u32,
+    epoch: u64,
 }
 
-impl SupervisorChild {
-    pub fn kill(self) {
-        match self {
-            SupervisorChild::Sidecar(c) => {
-                let _ = c.kill();
-            }
-            SupervisorChild::Process(mut p) => {
-                let _ = p.start_kill();
-            }
+/// Every server started and not yet dropped, so exit and model switches can stop them without
+/// waiting for the engine lock (held for as long as a model takes to load).
+static LIVE: Mutex<Vec<Weak<ServerProcess>>> = Mutex::new(Vec::new());
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+/// Bumped whenever the engine must be replaced (model switch). Loads and answers started under an
+/// older epoch are abandoned and redone with the current model.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl ServerProcess {
+    /// Start `binary args…` on a leash.
+    pub fn spawn(binary: &Path, args: &[String], log: Option<&Path>, epoch: u64) -> Result<Arc<Self>, String> {
+        let dir = binary.parent().ok_or("llama-server has no parent directory")?;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(LEASH_SCRIPT).arg("llama-leash").arg(dir).arg(binary).args(args);
+        cmd.current_dir(dir).stdin(Stdio::piped());
+        match log.map(|p| std::fs::File::create(p).and_then(|f| f.try_clone().map(|g| (f, g)))) {
+            Some(Ok((out, err))) => cmd.stdout(out).stderr(err),
+            _ => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
+        };
+        // Held across the check, spawn and registration: a server can't slip in after shutdown.
+        let mut live = lock(&LIVE);
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return Err("Alexandria is closing.".into());
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {}: {}", binary.display(), e))?;
+        let leash = child.stdin.take();
+        let proc = Arc::new(Self { pid: child.id(), epoch, inner: Mutex::new((child, leash)) });
+        live.retain(|w| w.strong_count() > 0);
+        live.push(Arc::downgrade(&proc));
+        Ok(proc)
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn is_alive(&self) -> bool {
+        matches!(lock(&self.inner).0.try_wait(), Ok(None))
+    }
+
+    /// SIGKILL and wait (normally a few ms) until it's gone, so its memory is free again.
+    pub fn kill(&self) {
+        let mut g = lock(&self.inner);
+        let _ = g.0.kill();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(g.0.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(mut leash) = g.1.take() {
+            let _ = leash.write_all(b"\n"); // tell the watcher to stand down
         }
     }
 }
 
-/// Global supervisor singleton for automated sidecar process management.
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Kill servers started before `epoch`.
+fn kill_live(epoch: u64) {
+    let procs: Vec<_> = lock(&LIVE).iter().filter_map(Weak::upgrade).filter(|p| p.epoch < epoch).collect();
+    for p in procs {
+        p.kill();
+    }
+}
+
+/// Stop every server now and refuse to start more. Called on app exit; doesn't take the engine
+/// lock, so quitting while a model loads is immediate.
+pub fn shutdown_now() {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    kill_live(u64::MAX);
+}
+
+/// Kill the engine behind the app's back, as a crash would.
+#[cfg(test)]
+pub fn crash_for_test() {
+    kill_live(u64::MAX);
+}
+
 pub static SUPERVISOR: tokio::sync::Mutex<Option<LlamaServerSupervisor>> = tokio::sync::Mutex::const_new(None);
 
-/// Supervisor for the `llama-server` sidecar process.
-/// Manages ephemeral port allocation, health polling, crash watchdog, and clean teardown.
-/// Conforms to [[llama-server-supervisor]].
+/// The running engine. See [[llama-server-supervisor]].
 pub struct LlamaServerSupervisor {
-    child_process: Option<SupervisorChild>,
+    process: Arc<ServerProcess>,
     pub port: u16,
     /// Catalog id of the loaded model.
     pub model_id: String,
-    #[allow(dead_code)]
-    pub model_path: PathBuf,
-    #[allow(dead_code)]
-    pub gpu_layers: u32,
-    #[allow(dead_code)]
-    pub ctx_size: u32,
-    crash_count: Arc<AtomicU32>,
-    is_shutting_down: Arc<AtomicBool>,
 }
 
 impl LlamaServerSupervisor {
-    /// Dynamically discover an unused loopback TCP port to avoid host port collisions.
+    /// An unused loopback TCP port.
     pub fn find_available_port() -> u16 {
         TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
@@ -57,230 +145,60 @@ impl LlamaServerSupervisor {
             .unwrap_or(DEFAULT_LLAMA_PORT)
     }
 
-    /// Spawn the `llama-server` native child process directly with library path isolation and health check gate.
-    pub async fn spawn_process(
-        binary_path: &Path,
-        model_path: &Path,
-        port: Option<u16>,
-        gpu_layers: u32,
-        ctx_size: u32,
-    ) -> Result<Self, String> {
-        let assigned_port = port.unwrap_or_else(Self::find_available_port);
-        let crash_count = Arc::new(AtomicU32::new(0));
-        let is_shutting_down = Arc::new(AtomicBool::new(false));
-
-        let binary_canonical = std::fs::canonicalize(binary_path)
-            .unwrap_or_else(|_| binary_path.to_path_buf());
-        let model_canonical = std::fs::canonicalize(model_path)
-            .unwrap_or_else(|_| model_path.to_path_buf());
-
-        let model_str = model_canonical
-            .to_str()
-            .ok_or_else(|| "Invalid model path UTF-8 sequence".to_string())?;
-
-        let binary_dir = binary_canonical
-            .parent()
-            .ok_or_else(|| "Invalid binary parent directory".to_string())?;
-
-        let mut cmd = tokio::process::Command::new(&binary_canonical);
-        cmd.current_dir(binary_dir);
-        cmd.env("DYLD_LIBRARY_PATH", binary_dir);
-        cmd.args([
-            "--host",
-            "127.0.0.1",
-            "--model",
-            model_str,
-            "--port",
-            &assigned_port.to_string(),
-            "--n-gpu-layers",
-            &gpu_layers.to_string(),
-            "--ctx-size",
-            &ctx_size.to_string(),
-            "--parallel",
-            "1",
+    /// Start the server with `model_path` and wait until it can answer.
+    pub async fn start(binary: &Path, model_path: &Path, model_id: &str, ctx_size: u32, epoch: u64) -> Result<Self, String> {
+        let port = Self::find_available_port();
+        let binary = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+        let model = std::fs::canonicalize(model_path).unwrap_or_else(|_| model_path.to_path_buf());
+        let model = model.to_str().ok_or("The model's path is not valid UTF-8")?;
+        let args: Vec<String> = [
+            "--host", "127.0.0.1",
+            "--model", model,
+            "--port", &port.to_string(),
+            "--n-gpu-layers", "999",
+            "--ctx-size", &ctx_size.to_string(),
+            "--parallel", "1",
             "--jinja",
             // Put chain-of-thought in `reasoning_content` instead of inline <think> tags.
-            "--reasoning-format",
-            "deepseek",
-        ]);
-        cmd.kill_on_drop(true);
+            "--reasoning-format", "deepseek",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         // Keep the last run's output for diagnosing load failures.
-        let log_path = crate::storage::resolve_data_dir().join("llama-server.log");
-        match std::fs::File::create(&log_path).and_then(|f| f.try_clone().map(|g| (f, g))) {
-            Ok((out, err)) => {
-                cmd.stdout(out);
-                cmd.stderr(err);
-            }
-            Err(_) => {
-                cmd.stdout(std::process::Stdio::null());
-                cmd.stderr(std::process::Stdio::null());
-            }
-        }
-
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed spawning llama-server process at {:?}: {}", binary_canonical, e))?;
-
-        // Block until health endpoint returns HTTP 200 OK. Large models (17–22 GB) can take a
-        // couple of minutes to map from a cold disk.
-        let mut child = child;
-        if let Err(e) = Self::poll_health_check(assigned_port, Duration::from_secs(180)).await {
-            let _ = child.start_kill();
-            return Err(e);
-        }
-
-        Ok(Self {
-            child_process: Some(SupervisorChild::Process(child)),
-            port: assigned_port,
-            model_id: String::new(),
-            model_path: model_canonical,
-            gpu_layers,
-            ctx_size,
-            crash_count,
-            is_shutting_down,
-        })
+        let log = crate::storage::resolve_data_dir().join("llama-server.log");
+        let process = ServerProcess::spawn(&binary, &args, Some(&log), epoch)?;
+        // Large models (17–22 GB) can take a couple of minutes to map from a cold disk.
+        Self::wait_until_healthy(port, Duration::from_secs(180), || process.is_alive()).await?;
+        Ok(Self { process, port, model_id: model_id.into() })
     }
 
-    /// Spawn the `llama-server` child process via Tauri shell sidecar or native binary fallback.
-    pub async fn spawn(
-        app: &tauri::AppHandle,
-        model_path: &Path,
-        port: Option<u16>,
-        gpu_layers: u32,
-        ctx_size: u32,
-    ) -> Result<Self, String> {
-        if let Some(bin) = resolve_server_binary() {
-            return Self::spawn_process(&bin, model_path, port, gpu_layers, ctx_size).await;
-        }
-
-        let assigned_port = port.unwrap_or_else(Self::find_available_port);
-        let crash_count = Arc::new(AtomicU32::new(0));
-        let is_shutting_down = Arc::new(AtomicBool::new(false));
-
-        let model_str = model_path
-            .to_str()
-            .ok_or_else(|| "Invalid model path UTF-8 sequence".to_string())?;
-
-        let (mut rx, child) = app
-            .shell()
-            .sidecar("llama-server")
-            .map_err(|e| format!("Failed locating llama-server sidecar binary: {}", e))?
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--model",
-                model_str,
-                "--port",
-                &assigned_port.to_string(),
-                "--n-gpu-layers",
-                &gpu_layers.to_string(),
-                "--ctx-size",
-                &ctx_size.to_string(),
-                "--parallel",
-                "1",
-            ])
-            .spawn()
-            .map_err(|e| format!("Failed spawning llama-server process: {}", e))?;
-
-        // Background crash watchdog loop
-        let watchdog_crashes = Arc::clone(&crash_count);
-        let watchdog_shutdown = Arc::clone(&is_shutting_down);
-
-        tokio::spawn(async move {
-            use tauri_plugin_shell::process::CommandEvent;
-            while let Some(event) = rx.recv().await {
-                match event {
-                    CommandEvent::Terminated(payload) => {
-                        if !watchdog_shutdown.load(Ordering::SeqCst) {
-                            let count = watchdog_crashes.fetch_add(1, Ordering::SeqCst) + 1;
-                            log::error!(
-                                "llama-server terminated unexpectedly (code: {:?}, signal: {:?}). Crash count: {}/{}",
-                                payload.code, payload.signal, count, MAX_AUTO_RESTARTS
-                            );
-                        }
-                        break;
-                    }
-                    CommandEvent::Error(err) => {
-                        log::warn!("llama-server stderr: {}", err);
-                    }
-                    _ => {}
-                }
-            }
-        });
-
-        // Block until health endpoint returns HTTP 200 OK
-        Self::poll_health_check(assigned_port, Duration::from_secs(45)).await?;
-
-        Ok(Self {
-            child_process: Some(SupervisorChild::Sidecar(child)),
-            port: assigned_port,
-            model_id: String::new(),
-            model_path: model_path.to_path_buf(),
-            gpu_layers,
-            ctx_size,
-            crash_count,
-            is_shutting_down,
-        })
-    }
-
-    /// Health endpoint gate: polls http://127.0.0.1:{port}/health with exponential backoff.
-    pub async fn poll_health_check(port: u16, timeout: Duration) -> Result<(), String> {
-        let start = std::time::Instant::now();
+    /// Poll `/health` until it reports ready. Fails at once if `alive` turns false, rather than
+    /// waiting out the timeout for a server that has already died.
+    pub async fn wait_until_healthy(port: u16, timeout: Duration, alive: impl Fn() -> bool) -> Result<(), String> {
+        let start = Instant::now();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(600))
             .no_proxy()
             .build()
             .map_err(|e| format!("Failed building HTTP client: {}", e))?;
         let url = format!("http://127.0.0.1:{}/health", port);
-
-        let mut backoff_ms = 100u64;
-
         while start.elapsed() < timeout {
+            if !alive() {
+                return Err("it stopped while loading. This Mac may not have enough free memory for it right now.".into());
+            }
             if let Ok(res) = client.get(&url).send().await {
                 if res.status().is_success() {
                     return Ok(());
                 }
             }
-            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-            backoff_ms = (backoff_ms * 3 / 2).min(1000);
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-
-        Err(format!(
-            "llama-server failed to respond healthy on port {} within {:?}",
-            port, timeout
-        ))
+        Err(format!("it didn't become ready within {} seconds.", timeout.as_secs()))
     }
 
-    pub fn pid(&self) -> Option<u32> {
-        match self.child_process.as_ref()? {
-            SupervisorChild::Process(p) => p.id(),
-            SupervisorChild::Sidecar(c) => Some(c.pid()),
-        }
-    }
-
-    /// Returns the loopback port assigned to the sidecar.
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    /// Number of unexpected terminations observed.
-    pub fn crash_count(&self) -> u32 {
-        self.crash_count.load(Ordering::SeqCst)
-    }
-
-    /// Graceful shutdown terminating child process.
-    pub fn shutdown(&mut self) {
-        self.is_shutting_down.store(true, Ordering::SeqCst);
-        if let Some(child) = self.child_process.take() {
-            child.kill();
-            let _ = std::fs::remove_file(pid_file());
-        }
-    }
-}
-
-impl Drop for LlamaServerSupervisor {
-    fn drop(&mut self) {
-        self.shutdown();
+    pub fn is_alive(&self) -> bool {
+        self.process.is_alive()
     }
 }
 
@@ -333,9 +251,31 @@ pub struct EngineStatus {
 
 static STATUS: std::sync::RwLock<Option<EngineStatus>> = std::sync::RwLock::new(None);
 
+/// The UI's subscription to status changes, so a switch shows at once instead of at the next poll.
+static WATCHER: Mutex<Option<tauri::ipc::Channel<EngineStatus>>> = Mutex::new(None);
+
+pub fn watch_status(channel: tauri::ipc::Channel<EngineStatus>) {
+    let _ = channel.send(engine_status());
+    *lock(&WATCHER) = Some(channel);
+}
+
 fn set_status(st: EngineStatus) {
     if let Ok(mut g) = STATUS.write() {
-        *g = Some(st);
+        *g = Some(st.clone());
+    }
+    if let Some(ch) = lock(&WATCHER).as_ref() {
+        let _ = ch.send(st);
+    }
+}
+
+fn model_status(state: &str, def: &crate::models::ModelDefinition) -> EngineStatus {
+    EngineStatus {
+        state: state.into(),
+        model_id: Some(def.id.clone()),
+        model_name: Some(def.name.clone()),
+        context_window: Some(def.context_window),
+        reasoning: Some(def.reasoning),
+        ..Default::default()
     }
 }
 
@@ -354,6 +294,7 @@ pub struct EngineHandle {
     pub model: Option<crate::models::ModelDefinition>,
     /// Model id to send to external runners (Ollama requires one).
     pub external_model: Option<String>,
+    epoch: u64,
 }
 
 impl EngineHandle {
@@ -363,18 +304,24 @@ impl EngineHandle {
     pub fn context_window(&self) -> u32 {
         self.model.as_ref().map(|m| m.context_window).unwrap_or(8192)
     }
+    /// True once the user has switched models since this handle was issued.
+    pub fn is_stale(&self) -> bool {
+        self.epoch != EPOCH.load(Ordering::SeqCst)
+    }
+    /// Name shown next to an answer.
+    pub fn display_name(&self) -> Option<String> {
+        self.model.as_ref().map(|m| m.name.clone()).or_else(|| self.external_model.clone())
+    }
 }
 
-fn pid_file() -> PathBuf {
-    crate::storage::resolve_data_dir().join("llama-server.pid")
+/// True when our own server is loaded and its process is running.
+pub async fn built_in_alive() -> bool {
+    SUPERVISOR.lock().await.as_ref().map(|s| s.is_alive()).unwrap_or(false)
 }
 
-/// Kill a llama-server we started in a previous run that wasn't shut down (crash, force-quit,
-/// or `tauri dev` restarting the app). Only kills the PID if it is still a llama-server.
 /// Stop `llama-server` processes left behind by earlier runs: those started from one of our
-/// binaries whose parent has died (re-parented to launchd, PPID 1). Force-quits, crashes and
-/// `tauri dev` restarts skip the exit hook, so without this every one leaks an engine holding
-/// several GB. Engines with a live parent belong to another running instance (a second app
+/// binaries whose parent has died (re-parented to launchd, PPID 1). The leash makes these
+/// impossible now; this cleans up after builds that didn't have it. Engines with a live parent belong to another running instance (a second app
 /// window, `cargo test`) and are left alone.
 fn reap_orphaned_server() {
     let ours: Vec<String> = server_binary_candidates()
@@ -389,7 +336,6 @@ fn reap_orphaned_server() {
         log::info!("[Sidecar] stopping orphaned llama-server (pid {}): {}", pid, cmd);
         let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
     }
-    let _ = std::fs::remove_file(pid_file());
 }
 
 /// From `ps -o pid=,ppid=,command=` output: (pid, command) of orphans running one of `binaries`.
@@ -415,66 +361,50 @@ const EXTERNAL_RUNNERS: [(&str, u16); 3] = [("Ollama", 11434), ("LM Studio", 123
 /// always honoured. Falls back to an already-running Ollama / LM Studio / llama-server only when
 /// no model is installed or the binary is missing.
 pub async fn ensure_engine() -> Result<EngineHandle, String> {
-    let active = crate::models::resolve_active_model();
     let mut guard = SUPERVISOR.lock().await;
-
-    if let (Some(def), Some(sup)) = (active.as_ref(), guard.as_ref()) {
-        if sup.model_id == def.id && crate::generation::LlamaClient::new(sup.port).check_health().await {
-            return Ok(EngineHandle { port: sup.port, model: Some(def.clone()), external_model: None });
+    let active = loop {
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return Err("Alexandria is closing.".into());
         }
-    }
+        let epoch = EPOCH.load(Ordering::SeqCst);
+        let active = crate::models::resolve_active_model();
+        let (Some(def), Some(binary)) = (active.clone(), resolve_server_binary()) else { break active };
 
-    if let (Some(def), Some(binary)) = (active.clone(), resolve_server_binary()) {
-        if let Some(mut old) = guard.take() {
-            old.shutdown();
-        } else {
-            reap_orphaned_server();
+        // The process being alive is enough: probing /health here would cost every question a
+        // round trip, and a slow reply under memory pressure would look like a dead engine.
+        if let Some(sup) = guard.as_ref() {
+            if sup.model_id == def.id && sup.is_alive() {
+                return Ok(EngineHandle { port: sup.port, model: Some(def), external_model: None, epoch });
+            }
         }
-        set_status(EngineStatus {
-            state: "loading".into(),
-            model_id: Some(def.id.clone()),
-            model_name: Some(def.name.clone()),
-            context_window: Some(def.context_window),
-            reasoning: Some(def.reasoning),
-            ..Default::default()
-        });
+        if guard.take().is_none() {
+            static REAP: std::sync::Once = std::sync::Once::new();
+            REAP.call_once(reap_orphaned_server);
+        }
+        set_status(model_status("loading", &def));
         let model_path = crate::models::models_dir().join(&def.filename);
-        let port = LlamaServerSupervisor::find_available_port();
-        match LlamaServerSupervisor::spawn_process(&binary, &model_path, Some(port), 999, def.context_window).await {
-            Ok(mut sup) => {
-                sup.model_id = def.id.clone();
-                if let Some(pid) = sup.pid() {
-                    let _ = std::fs::write(pid_file(), pid.to_string());
-                }
+        let started = LlamaServerSupervisor::start(&binary, &model_path, &def.id, def.context_window, epoch).await;
+        if EPOCH.load(Ordering::SeqCst) != epoch {
+            continue; // The user picked another model while this one was loading.
+        }
+        return match started {
+            Ok(sup) => {
                 let port = sup.port;
                 *guard = Some(sup);
-                set_status(EngineStatus {
-                    state: "ready".into(),
-                    model_id: Some(def.id.clone()),
-                    model_name: Some(def.name.clone()),
-                    runner: Some("Built-in".into()),
-                    port: Some(port),
-                    context_window: Some(def.context_window),
-                    reasoning: Some(def.reasoning),
-                    error: None,
-                });
-                return Ok(EngineHandle { port, model: Some(def), external_model: None });
+                set_status(EngineStatus { runner: Some("Built-in".into()), port: Some(port), ..model_status("ready", &def) });
+                Ok(EngineHandle { port, model: Some(def), external_model: None, epoch })
             }
             Err(e) => {
-                log::error!("[Sidecar] failed to start {}: {}", def.name, e);
-                set_status(EngineStatus {
-                    state: "error".into(),
-                    model_id: Some(def.id.clone()),
-                    model_name: Some(def.name.clone()),
-                    error: Some(e.clone()),
-                    ..Default::default()
-                });
-                return Err(format!("Couldn't start {}: {}", def.name, e));
+                let msg = format!("Couldn't start the model {}: {}", def.name, e);
+                log::error!("[Sidecar] {}", msg);
+                set_status(EngineStatus { error: Some(msg.clone()), ..model_status("error", &def) });
+                Err(msg)
             }
-        }
-    }
+        };
+    };
     drop(guard);
 
+    let epoch = EPOCH.load(Ordering::SeqCst);
     for (name, port) in EXTERNAL_RUNNERS {
         let client = crate::generation::LlamaClient::new(port);
         if client.check_health().await {
@@ -486,7 +416,7 @@ pub async fn ensure_engine() -> Result<EngineHandle, String> {
                 port: Some(port),
                 ..Default::default()
             });
-            return Ok(EngineHandle { port, model: None, external_model: model_id });
+            return Ok(EngineHandle { port, model: None, external_model: model_id, epoch });
         }
     }
 
@@ -499,21 +429,20 @@ pub async fn ensure_engine() -> Result<EngineHandle, String> {
     Err(msg.into())
 }
 
-/// Stop the current engine and start the active model in the background.
-pub async fn restart_engine() {
-    if let Some(mut sup) = SUPERVISOR.lock().await.take() {
-        sup.shutdown();
+/// Replace the engine with the currently selected model, now. The old server is stopped even if
+/// it's mid-load or mid-answer (answers in progress restart on the new model, see `stream_chat`),
+/// the UI is told straight away, and the new model loads in the background.
+pub fn switch_engine() {
+    let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(def) = crate::models::resolve_active_model() {
+        set_status(model_status("loading", &def));
     }
-    if let Err(e) = ensure_engine().await {
-        log::warn!("[Sidecar] restart: {}", e);
-    }
-}
-
-/// Kill the managed llama-server (called on app exit; statics are never dropped).
-pub async fn shutdown_engine() {
-    if let Some(mut sup) = SUPERVISOR.lock().await.take() {
-        sup.shutdown();
-    }
+    tauri::async_runtime::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || kill_live(epoch)).await;
+        if let Err(e) = ensure_engine().await {
+            log::warn!("[Sidecar] switch: {}", e);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -543,8 +472,57 @@ mod tests {
     #[tokio::test]
     async fn test_health_check_timeout() {
         let unused_port = LlamaServerSupervisor::find_available_port();
-        let res = LlamaServerSupervisor::poll_health_check(unused_port, Duration::from_millis(250)).await;
+        let res = LlamaServerSupervisor::wait_until_healthy(unused_port, Duration::from_millis(250), || true).await;
         assert!(res.is_err());
+        // A server that died while loading is reported at once, not after the timeout.
+        let t = Instant::now();
+        let res = LlamaServerSupervisor::wait_until_healthy(unused_port, Duration::from_secs(60), || false).await;
+        assert!(res.is_err() && t.elapsed() < Duration::from_secs(1));
+    }
+
+    fn pid_exists(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks for existence.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+    fn wait_gone(pid: u32) -> bool {
+        (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            !pid_exists(pid)
+        })
+    }
+    /// A stand-in server: a script named llama-server that just stays alive.
+    fn fake_server(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("llama-server");
+        std::fs::write(&bin, "#!/bin/sh\nwhile :; do sleep 0.2; done\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    /// The shutdown guarantee: when the pipe closes without us having killed the server (what the
+    /// kernel does when the app is SIGKILLed or crashes), the watcher kills it.
+    #[test]
+    fn server_dies_when_the_leash_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = ServerProcess::spawn(&fake_server(dir.path()), &[], None, 0).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(p.is_alive());
+        drop(lock(&p.inner).1.take());
+        let died = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            !p.is_alive()
+        });
+        assert!(died, "server survived losing its parent");
+    }
+
+    #[test]
+    fn dropping_the_handle_stops_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = ServerProcess::spawn(&fake_server(dir.path()), &[], None, 0).unwrap();
+        let pid = p.pid();
+        assert!(pid_exists(pid));
+        drop(p);
+        assert!(wait_gone(pid));
     }
 
     /// Needs an installed model and the llama-server binary: `cargo test -- --ignored`.
@@ -558,7 +536,7 @@ mod tests {
         let msgs = vec![crate::generation::ChatTurnMessage { role: "user".into(), content: "Answer with one digit: what is 2+2?".into() }];
         let text = client.chat(&msgs, &opts).await.expect("chat failed");
         assert!(text.contains('4'), "got: {}", text);
-        shutdown_engine().await;
+        SUPERVISOR.lock().await.take();
     }
 
     struct Collect(std::sync::Mutex<Vec<crate::generation::StreamEvent>>);
@@ -582,13 +560,12 @@ mod tests {
         let reasoning = handle.model.as_ref().map(|m| m.reasoning).unwrap_or(crate::models::ReasoningMode::None);
         let opts = GenerationOptions::for_mode(true, false, reasoning, "");
         let sink = Collect(std::sync::Mutex::new(Vec::new()));
-        let id = crate::generation::begin_generation();
-        let answer = handle.client().stream_chat(&msgs, &opts, id, &sink).await.expect("stream failed");
+        let answer = handle.client().stream_chat(&msgs, &opts, &sink).await.expect("stream failed");
         let tokens = sink.0.lock().unwrap().iter().filter(|e| matches!(e, StreamEvent::Token(_))).count();
         println!("MODEL: {:?}\nTOKENS: {}\nANSWER:\n{}", handle.model.as_ref().map(|m| &m.name), tokens, answer);
         assert!(tokens > 5, "expected incremental streaming");
         assert!(answer.contains("[1]") && answer.contains("[2]"), "expected both citations");
         assert!(answer.contains("1788"));
-        shutdown_engine().await;
+        SUPERVISOR.lock().await.take();
     }
 }

@@ -178,7 +178,8 @@ impl TantivySearcher {
                 let sanitized: String = trimmed
                     .chars()
                     .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
-                    .collect();
+                    .collect::<String>()
+                    .to_lowercase(); // AND/OR/NOT are operators only in capitals
                 query_parser
                     .parse_query(sanitized.trim())
                     .map_err(|e| format!("Query parse error: {}", e))?

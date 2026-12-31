@@ -3,9 +3,16 @@ import { Brain, Check, Circle, Cpu, Download, HardDrive, Library, Loader2, Memor
 import { EngineStatus, HardwareProfile, ModelOption, RunnerInfo, SearchModelsStatus } from '../../types';
 import { api } from '../../services/tauri';
 import { IconButton, Tip } from '../common/Tooltip';
+import { LibraryTab } from './LibraryTab';
+import { ReportProblem } from './ReportProblem';
+
+export type SettingsTab = 'models' | 'library' | 'system';
 
 interface ProfileModalProps {
-  isOpen: boolean;
+  /** The open tab, or null when closed. */
+  tab: SettingsTab | null;
+  onTabChange: (t: SettingsTab) => void;
+  onLibraryChanged: () => void;
   onClose: () => void;
   profile: HardwareProfile | null;
   engine: EngineStatus;
@@ -22,8 +29,8 @@ function fitFor(m: ModelOption, totalRam: number): Fit {
   return 'no';
 }
 
-export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, profile, engine, onEngineChange, corpusPassages, onRefreshProfile }) => {
-  const [tab, setTab] = useState<'models' | 'system'>('models');
+export const ProfileModal: React.FC<ProfileModalProps> = ({ tab, onTabChange, onLibraryChanged, onClose, profile, engine, onEngineChange, corpusPassages, onRefreshProfile }) => {
+  const isOpen = tab !== null;
   const [models, setModels] = useState<ModelOption[]>([]);
   const [runners, setRunners] = useState<RunnerInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,13 +115,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, pro
       >
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-studio-border px-4">
           <div className="flex items-center gap-1">
-            {(['models', 'system'] as const).map((t) => (
+            {(['models', 'library', 'system'] as const).map((t) => (
               <button
                 key={t}
-                onClick={() => setTab(t)}
+                onClick={() => onTabChange(t)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${tab === t ? 'bg-studio-card text-studio-strong' : 'text-studio-muted hover:text-studio-text'}`}
               >
-                {t === 'models' ? 'Models' : 'System'}
+                {{ models: 'Models', library: 'Library', system: 'System' }[t]}
               </button>
             ))}
           </div>
@@ -124,7 +131,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, pro
         </div>
 
         <div className="flex-1 overflow-y-auto p-4">
-          {loading ? (
+          {tab === 'library' ? (
+            <LibraryTab onChanged={onLibraryChanged} />
+          ) : loading ? (
             <div className="flex h-full items-center justify-center text-studio-muted">
               <Loader2 className="h-5 w-5 animate-spin" />
             </div>
@@ -361,6 +370,8 @@ const SystemTab: React.FC<{ profile: HardwareProfile | null; runners: RunnerInfo
           The built-in runner is used whenever a model is installed. Ollama or LM Studio are used only as a fallback.
         </p>
       </div>
+
+      <ReportProblem />
     </div>
   );
 };

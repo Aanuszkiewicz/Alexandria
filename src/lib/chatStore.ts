@@ -1,0 +1,353 @@
+import { useSyncExternalStore } from 'react';
+import { ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence } from '../types';
+import { api } from '../services/tauri';
+import { registerPassages, remapCitations, titleFromQuestion } from './citations';
+
+/**
+ * Every chat session, across notebooks. Lives outside React, so an answer keeps being written (and
+ * saved) whichever chat or notebook is on screen, and streaming re-renders only the chat panel.
+ */
+
+type Registry = Record<number, CitationEvidence>;
+
+interface ChatState {
+  /** Chats whose messages are loaded. */
+  threads: Record<string, ChatThread>;
+  /** Every chat in every notebook, newest first. */
+  summaries: ChatSummary[];
+  /** Chats with an answer in progress. */
+  running: Record<string, true>;
+  /** Chats that finished an answer while another was on screen. */
+  unread: Record<string, true>;
+  /** Unsent text and attachments, per chat (see `draftKey`). */
+  drafts: Record<string, string>;
+  attachments: Record<string, ChatAttachment[]>;
+  /** Numbered citations, per notebook. */
+  evidence: Record<string, Registry>;
+  /** The chat on screen, or null for a new one. */
+  activeId: string | null;
+}
+
+export interface SendOptions {
+  notebookId: string;
+  query: string;
+  grounded: boolean;
+  think: boolean;
+  pinTitles: string[];
+  onlyMySources: boolean;
+  regenerate?: boolean;
+}
+
+interface Run { requestId: string; cancelled: boolean }
+
+const DRAFTS_KEY = 'alexandria_drafts';
+const SAVE_WHILE_STREAMING_MS = 1500;
+const NO_EVIDENCE: Registry = {};
+const NO_ATTACHMENTS: ChatAttachment[] = [];
+
+export const uid = (p: string) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const nowTime = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+function readDrafts(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}'); } catch { return {}; }
+}
+
+function without<T>(rec: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in rec)) return rec;
+  const next = { ...rec };
+  delete next[key];
+  return next;
+}
+
+/** Follow-ups like "what about its causes?" retrieve badly on their own. */
+function retrievalQuery(query: string, history: ChatMessage[]): string {
+  const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content;
+  if (!prevUser) return query;
+  const tokens = query.trim().split(/\s+/);
+  // A follow-up that names its own subject ("Next stop is the Colosseum. What happened there?")
+  // stands alone: prepending the previous question would drown that subject out of the search.
+  const namesSubject = tokens.slice(1).some((w) => /^[A-Z][a-z]/.test(w.replace(/^[^A-Za-z]+/, '')));
+  if (namesSubject) return query;
+  const anaphoric = /\b(it|its|they|them|their|this|that|these|those|he|she|his|her|there|then)\b/i.test(query);
+  return tokens.length <= 8 || anaphoric ? `${prevUser} ${query}` : query;
+}
+
+class ChatStore {
+  private state: ChatState = {
+    threads: {}, summaries: [], running: {}, unread: {}, drafts: readDrafts(), attachments: {}, evidence: {}, activeId: null,
+  };
+  private listeners = new Set<() => void>();
+  private runs = new Map<string, Run>();
+  /** Last save per chat; the next waits for it, so an older version never lands on a newer one. */
+  private saves = new Map<string, Promise<unknown>>();
+  private deleted = new Set<string>();
+  private evidenceTimers = new Map<string, number>();
+  private draftTimer = 0;
+
+  get = () => this.state;
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
+  private set(patch: Partial<ChatState>) {
+    this.state = { ...this.state, ...patch };
+    this.listeners.forEach((fn) => fn());
+  }
+
+  // ------------------------------------------------------------------ loading and navigation
+  async refreshSummaries() {
+    const saved = await api.listAllChats();
+    const known = new Set(saved.map((s) => s.id));
+    const unsaved = this.state.summaries.filter((s) => this.runs.has(s.id) && !known.has(s.id));
+    this.set({ summaries: [...unsaved, ...saved].filter((s) => !this.deleted.has(s.id)) });
+  }
+
+  /** Load a notebook's chats and citations. Chats already in memory are newer than disk: kept. */
+  async loadNotebook(notebookId: string) {
+    const [threads, rawEvidence] = await Promise.all([api.listThreads(notebookId), api.getSetting(`evidence:${notebookId}`)]);
+    const merged = { ...this.state.threads };
+    for (const t of threads) if (!merged[t.id] && !this.deleted.has(t.id)) merged[t.id] = t;
+    let registry = this.state.evidence[notebookId];
+    if (!registry) {
+      try { registry = rawEvidence ? JSON.parse(rawEvidence) : {}; } catch { registry = {}; }
+      registry = { ...registry };
+      // Older threads carried their sources inline; fold them in so their citations resolve.
+      for (const t of threads) for (const m of t.messages) for (const s of m.sources ?? []) {
+        if (!registry[s.index]) registry[s.index] = s;
+      }
+    }
+    this.set({ threads: merged, evidence: { ...this.state.evidence, [notebookId]: registry } });
+  }
+
+  open(id: string | null) {
+    this.set({ activeId: id, unread: id ? without(this.state.unread, id) : this.state.unread });
+  }
+
+  /** The chat to show when a notebook opens: `preferred` if it still exists, else the newest. */
+  latestIn(notebookId: string, preferred?: string | null): string | null {
+    const mine = Object.values(this.state.threads).filter((t) => t.notebookId === notebookId);
+    if (preferred && mine.some((t) => t.id === preferred)) return preferred;
+    return mine.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
+  }
+
+  // ------------------------------------------------------------------ drafts
+  setDraft(key: string, text: string) {
+    this.set({ drafts: text ? { ...this.state.drafts, [key]: text } : without(this.state.drafts, key) });
+    window.clearTimeout(this.draftTimer);
+    this.draftTimer = window.setTimeout(() => localStorage.setItem(DRAFTS_KEY, JSON.stringify(this.state.drafts)), 300);
+  }
+
+  setAttachments(key: string, fn: (prev: ChatAttachment[]) => ChatAttachment[]) {
+    this.set({ attachments: { ...this.state.attachments, [key]: fn(this.state.attachments[key] ?? NO_ATTACHMENTS) } });
+  }
+
+  /** A deleted note can't stay attached to an unsent question. */
+  dropAttachment(id: string) {
+    const next = Object.fromEntries(Object.entries(this.state.attachments).map(([k, v]) => [k, v.filter((a) => a.id !== id)]));
+    this.set({ attachments: next });
+  }
+
+  // ------------------------------------------------------------------ citations
+  /** Number passages for a notebook, reusing the numbers of ones it already cites. */
+  register(notebookId: string, passages: CitationEvidence[]): CitationEvidence[] {
+    const registry = this.state.evidence[notebookId] ?? NO_EVIDENCE;
+    const { numbered, added } = registerPassages(registry, passages);
+    if (added.length) {
+      const next = { ...registry };
+      for (const r of added) next[r.index] = r;
+      this.set({ evidence: { ...this.state.evidence, [notebookId]: next } });
+      window.clearTimeout(this.evidenceTimers.get(notebookId));
+      this.evidenceTimers.set(notebookId, window.setTimeout(() => {
+        const current = this.state.evidence[notebookId];
+        if (current) api.setSetting(`evidence:${notebookId}`, JSON.stringify(current));
+      }, 200));
+    }
+    return numbered;
+  }
+
+  // ------------------------------------------------------------------ editing chats
+  private patchThread(id: string, fn: (t: ChatThread) => ChatThread) {
+    const t = this.state.threads[id];
+    if (t) this.set({ threads: { ...this.state.threads, [id]: fn(t) } });
+  }
+
+  private patchMessage(threadId: string, messageId: string, patch: Partial<ChatMessage>) {
+    this.patchThread(threadId, (t) => ({ ...t, messages: t.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)) }));
+  }
+
+  private touchSummary(t: ChatThread) {
+    const entry: ChatSummary = { id: t.id, notebookId: t.notebookId, title: t.title, updatedAt: t.updatedAt };
+    this.set({ summaries: [entry, ...this.state.summaries.filter((s) => s.id !== t.id)].sort((a, b) => b.updatedAt - a.updatedAt) });
+  }
+
+  private save(id: string): Promise<unknown> {
+    const next = (this.saves.get(id) ?? Promise.resolve()).then(() => {
+      const t = this.state.threads[id];
+      if (!t || this.deleted.has(id)) return;
+      // An answer still being written is stored as interrupted: that's what it is if the app
+      // closes now. The final save replaces it.
+      const messages = t.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false, status: undefined, interrupted: true } : m));
+      return api.saveThread({ ...t, messages });
+    });
+    this.saves.set(id, next);
+    return next;
+  }
+
+  async rename(id: string, title: string) {
+    const clean = title.trim();
+    if (!clean) return;
+    if (!this.state.threads[id]) {
+      const nb = this.state.summaries.find((s) => s.id === id)?.notebookId;
+      if (nb) await this.loadNotebook(nb);
+    }
+    this.patchThread(id, (t) => ({ ...t, title: clean }));
+    this.set({ summaries: this.state.summaries.map((s) => (s.id === id ? { ...s, title: clean } : s)) });
+    await this.save(id);
+  }
+
+  async remove(id: string) {
+    const t = this.state.threads[id];
+    this.stop(id);
+    this.deleted.add(id);
+    this.setDraft(id, '');
+    this.set({ threads: without(this.state.threads, id), summaries: this.state.summaries.filter((s) => s.id !== id), unread: without(this.state.unread, id) });
+    if (this.state.activeId === id) this.open(t ? this.latestIn(t.notebookId) : null);
+    await this.saves.get(id);
+    await api.deleteThread(id);
+  }
+
+  /** Stop and forget a notebook's chats, before the notebook itself is deleted. */
+  async forgetNotebook(notebookId: string) {
+    const ids = this.state.summaries.filter((s) => s.notebookId === notebookId).map((s) => s.id);
+    for (const id of ids) { this.stop(id); this.deleted.add(id); }
+    const threads = Object.fromEntries(Object.entries(this.state.threads).filter(([, t]) => t.notebookId !== notebookId));
+    window.clearTimeout(this.evidenceTimers.get(notebookId));
+    this.set({ threads, summaries: this.state.summaries.filter((s) => s.notebookId !== notebookId), evidence: without(this.state.evidence, notebookId) });
+    await Promise.all(ids.map((id) => this.saves.get(id)));
+  }
+
+  // ------------------------------------------------------------------ asking
+  stop(id: string) {
+    const run = this.runs.get(id);
+    if (!run) return;
+    run.cancelled = true;
+    api.cancelGeneration(run.requestId);
+  }
+
+  /** Ask in the chat on screen (creating it if needed). Other chats' answers carry on. */
+  async send(opts: SendOptions) {
+    const query = opts.query.trim();
+    const activeId = this.state.activeId;
+    if (!query || (activeId && this.runs.has(activeId))) return;
+    const { notebookId, grounded } = opts;
+    const key = draftKey(activeId, notebookId);
+    const attachments = this.state.attachments[key] ?? NO_ATTACHMENTS;
+    const existing = activeId ? this.state.threads[activeId] : undefined;
+    const thread: ChatThread = existing
+      ?? { id: uid('thread'), notebookId, title: titleFromQuestion(query), messages: [], createdAt: Date.now(), updatedAt: Date.now() };
+    const id = thread.id;
+
+    let base = thread.messages;
+    if (opts.regenerate) {
+      // Drop the last answer; keep the question that produced it.
+      base = base.slice(0, base.map((m) => m.role).lastIndexOf('user') + 1);
+    } else {
+      base = [...base, { id: uid('m'), role: 'user', content: query, timestamp: nowTime(), attachments: attachments.length ? attachments.map((a) => a.title) : undefined }];
+    }
+    const earlier = base.slice(0, -1);
+    const answerId = uid('m');
+    const placeholder: ChatMessage = { id: answerId, role: 'assistant', content: '', timestamp: nowTime(), mode: grounded ? 'grounded' : 'direct', isStreaming: true };
+    const run: Run = { requestId: answerId, cancelled: false };
+    this.runs.set(id, run);
+    const started = { ...thread, messages: [...base, placeholder], updatedAt: Date.now() };
+    this.set({ threads: { ...this.state.threads, [id]: started }, running: { ...this.state.running, [id]: true }, activeId: id });
+    this.touchSummary(started);
+    if (!opts.regenerate) {
+      this.setDraft(key, '');
+      this.setAttachments(key, () => NO_ATTACHMENTS);
+    }
+    this.save(id); // the question is safe from here on
+
+    let raw = '';
+    let reasoning = '';
+    let frame = 0;
+    let citeMap: number[] = [];
+    let error: string | undefined;
+    const saver = window.setInterval(() => { if (raw) this.save(id); }, SAVE_WHILE_STREAMING_MS);
+    const flush = () => { frame = 0; this.patchMessage(id, answerId, { content: remapCitations(raw, citeMap), reasoning }); };
+    // One render per frame. Frames stop while the window is hidden, so fall back to a timer there.
+    const schedule = () => { if (!frame) frame = document.hidden ? window.setTimeout(flush, 200) : requestAnimationFrame(flush); };
+
+    try {
+      let passages: CitationEvidence[] | null = null;
+      if (grounded) {
+        passages = await api.searchCorpus(retrievalQuery(query, earlier), 6, opts.pinTitles, opts.onlyMySources, notebookId);
+        const sources = this.register(notebookId, passages);
+        citeMap = sources.map((s) => s.index);
+        this.patchMessage(id, answerId, { sources, noMatches: sources.length === 0 });
+      }
+      if (!run.cancelled) {
+        const result = await api.streamChat(
+          {
+            id: run.requestId,
+            query,
+            history: earlier.filter((m) => !m.error && m.content.trim()).map((m) => ({ role: m.role, content: m.content })),
+            passages,
+            attachment: attachments.length
+              ? {
+                  title: attachments.length === 1 ? attachments[0].title : `${attachments.length} attachments`,
+                  content: attachments.map((a) => (attachments.length === 1 ? a.content : `## ${a.title}\n\n${a.content}`)).join('\n\n---\n\n'),
+                }
+              : undefined,
+            think: opts.think,
+          },
+          {
+            onToken: (t) => { raw += t; schedule(); },
+            onReasoning: (t) => { reasoning += t; schedule(); },
+            onStatus: (status) => {
+              if (run.cancelled) api.cancelGeneration(run.requestId); // Stop was pressed before the request arrived
+              this.patchMessage(id, answerId, { status });
+            },
+            onModel: (model) => this.patchMessage(id, answerId, { model }),
+            onRestart: () => { raw = ''; reasoning = ''; schedule(); },
+          }
+        );
+        error = result.error;
+      }
+    } catch (e) {
+      error = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
+    }
+
+    window.clearInterval(saver);
+    if (frame) { cancelAnimationFrame(frame); window.clearTimeout(frame); }
+    const content = remapCitations(raw, citeMap).trim();
+    this.patchMessage(id, answerId, {
+      content,
+      reasoning: reasoning.trim() || undefined,
+      // Whatever was written is kept; the error then shows as an interruption.
+      error: error && !content ? error : undefined,
+      interrupted: (!!error && !!content) || undefined,
+      isStreaming: false,
+      status: undefined,
+    });
+    this.patchThread(id, (t) => ({ ...t, updatedAt: Date.now() }));
+    this.runs.delete(id);
+    this.set({
+      running: without(this.state.running, id),
+      unread: this.state.activeId === id || this.deleted.has(id) ? this.state.unread : { ...this.state.unread, [id]: true },
+    });
+    const done = this.state.threads[id];
+    if (done) this.touchSummary(done);
+    await this.save(id);
+  }
+}
+
+/** Drafts belong to a chat; a new chat's belongs to its notebook until it's sent. */
+export const draftKey = (threadId: string | null, notebookId: string) => threadId ?? `new:${notebookId}`;
+
+export const chatStore = new ChatStore();
+
+/** Subscribe to part of the store. `select` must return a stored value, not build a new one. */
+export function useChats<T>(select: (s: ChatState) => T): T {
+  return useSyncExternalStore(chatStore.subscribe, () => select(chatStore.get()));
+}
+
+export const selectEvidence = (notebookId: string) => (s: ChatState) => s.evidence[notebookId] ?? NO_EVIDENCE;
+export const selectAttachments = (key: string) => (s: ChatState) => s.attachments[key] ?? NO_ATTACHMENTS;

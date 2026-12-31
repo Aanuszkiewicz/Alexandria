@@ -2,8 +2,8 @@ use crate::GroundedChunkResult;
 use super::encoders;
 
 pub const DEFAULT_TOP_CONTEXT: usize = 5;
-/// Only the best-fused candidates go through the cross-encoder: on CPU it costs ~25–50 ms per
-/// passage, so 16 keeps reranking well under a second. The rest keep their fused order.
+/// Only the best-fused candidates go through the cross-encoder: on CPU it costs ~10 ms per
+/// passage (M5), so 16 keeps reranking under a fifth of a second. The rest keep their fused order.
 pub const RERANK_CANDIDATES: usize = 16;
 
 /// Cross-encoder reranking of fused candidates per [[reranking-and-context-selection]].
@@ -80,6 +80,7 @@ mod tests {
             stratum: 0,
             text: text.into(),
             rrf_score: score,
+            source_id: None,
         }
     }
 

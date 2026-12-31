@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use fastembed::{
+    AutoDevicePolicy,
     InitOptionsUserDefined, Pooling, QuantizationMode, RerankInitOptionsUserDefined, TextEmbedding,
     TextRerank, TokenizerFiles, UserDefinedEmbeddingModel, UserDefinedRerankingModel,
 };
@@ -26,6 +27,7 @@ pub struct EncoderFile {
     /// File name on disk.
     pub local: &'static str,
     pub size: u64,
+    pub sha256: &'static str,
 }
 
 pub struct EncoderSpec {
@@ -45,11 +47,11 @@ pub const EMBEDDER: EncoderSpec = EncoderSpec {
     repo: "nomic-ai/nomic-embed-text-v1.5",
     revision: "e9b6763023c676ca8431644204f50c2b100d9aab",
     files: &[
-        EncoderFile { remote: "onnx/model.onnx", local: "model.onnx", size: 547_310_275 },
-        EncoderFile { remote: "tokenizer.json", local: "tokenizer.json", size: 711_396 },
-        EncoderFile { remote: "config.json", local: "config.json", size: 2_538 },
-        EncoderFile { remote: "special_tokens_map.json", local: "special_tokens_map.json", size: 695 },
-        EncoderFile { remote: "tokenizer_config.json", local: "tokenizer_config.json", size: 1_191 },
+        EncoderFile { remote: "onnx/model.onnx", local: "model.onnx", size: 547_310_275, sha256: "147d5aa88c2101237358e17796cf3a227cead1ec304ec34b465bb08e9d952965" },
+        EncoderFile { remote: "tokenizer.json", local: "tokenizer.json", size: 711_396, sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66" },
+        EncoderFile { remote: "config.json", local: "config.json", size: 2_538, sha256: "9ab00bd92cee80a569f708140b7b6c1661a65891ff3765b1519e181ba2f2c92b" },
+        EncoderFile { remote: "special_tokens_map.json", local: "special_tokens_map.json", size: 695, sha256: "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a" },
+        EncoderFile { remote: "tokenizer_config.json", local: "tokenizer_config.json", size: 1_191, sha256: "d7e0000bcc80134debd2222220427e6bf5fa20a669f40a0d0d1409cc18e0a9bc" },
     ],
 };
 
@@ -65,7 +67,7 @@ pub const EMBEDDER_GGUF: EncoderSpec = EncoderSpec {
     files: &[EncoderFile {
         remote: "nomic-embed-text-v1.5.f16.gguf",
         local: "model.gguf",
-        size: 274_290_560,
+        size: 274_290_560, sha256: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb",
     }],
 };
 
@@ -78,11 +80,11 @@ pub const RERANKER: EncoderSpec = EncoderSpec {
     repo: "cross-encoder/ms-marco-MiniLM-L6-v2",
     revision: "233902d25c440f23af6f7d6e94d2946bac0bee0a",
     files: &[
-        EncoderFile { remote: "onnx/model.onnx", local: "model.onnx", size: 91_011_230 },
-        EncoderFile { remote: "tokenizer.json", local: "tokenizer.json", size: 711_396 },
-        EncoderFile { remote: "config.json", local: "config.json", size: 794 },
-        EncoderFile { remote: "special_tokens_map.json", local: "special_tokens_map.json", size: 132 },
-        EncoderFile { remote: "tokenizer_config.json", local: "tokenizer_config.json", size: 1_330 },
+        EncoderFile { remote: "onnx/model.onnx", local: "model.onnx", size: 91_011_230, sha256: "5d3e70fd0c9ff14b9b5169a51e957b7a9c74897afd0a35ce4bd318150c1d4d4a" },
+        EncoderFile { remote: "tokenizer.json", local: "tokenizer.json", size: 711_396, sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66" },
+        EncoderFile { remote: "config.json", local: "config.json", size: 794, sha256: "380e02c93f431831be65d99a4e7e5f67c133985bf2e77d9d4eba46847190bacc" },
+        EncoderFile { remote: "special_tokens_map.json", local: "special_tokens_map.json", size: 132, sha256: "3c3507f36dff57bce437223db3b3081d1e2b52ec3e56ee55438193ecb2c94dd6" },
+        EncoderFile { remote: "tokenizer_config.json", local: "tokenizer_config.json", size: 1_330, sha256: "a5c2e5a7b1a29a0702cd28c08a399b5ecc110c263009d17f7e3b415f25905fd8" },
     ],
 };
 
@@ -127,6 +129,10 @@ fn read_tokenizer_files(dir: &Path) -> Result<TokenizerFiles, String> {
 static EMBEDDER_SESSION: Mutex<Option<TextEmbedding>> = Mutex::new(None);
 static RERANKER_SESSION: Mutex<Option<TextRerank>> = Mutex::new(None);
 
+/// Left to choose, ONNX Runtime on macOS sends these models to CoreML, where they give the same
+/// scores about six times slower (reranking 16 passages on an M5: 880 ms, against 150 ms on CPU).
+const DEVICE: AutoDevicePolicy = AutoDevicePolicy::PreferCPU;
+
 fn load_embedder() -> Result<TextEmbedding, String> {
     if !is_installed(&EMBEDDER) {
         return Err("The semantic search model is not installed.".into());
@@ -136,7 +142,7 @@ fn load_embedder() -> Result<TextEmbedding, String> {
     let model = UserDefinedEmbeddingModel::new(onnx, read_tokenizer_files(&dir)?)
         .with_pooling(Pooling::Mean)
         .with_quantization(QuantizationMode::None);
-    TextEmbedding::try_new_from_user_defined(model, InitOptionsUserDefined::new().with_max_length(512))
+    TextEmbedding::try_new_from_user_defined(model, InitOptionsUserDefined::new().with_max_length(512).with_auto_device(DEVICE))
         .map_err(|e| format!("Loading embedder: {}", e))
 }
 
@@ -146,7 +152,7 @@ fn load_reranker() -> Result<TextRerank, String> {
     }
     let dir = spec_dir(&RERANKER);
     let model = UserDefinedRerankingModel::new(dir.join("model.onnx"), read_tokenizer_files(&dir)?);
-    TextRerank::try_new_from_user_defined(model, RerankInitOptionsUserDefined::new().with_max_length(RERANK_MAX_TOKENS))
+    TextRerank::try_new_from_user_defined(model, RerankInitOptionsUserDefined::new().with_max_length(RERANK_MAX_TOKENS).with_auto_device(DEVICE))
         .map_err(|e| format!("Loading reranker: {}", e))
 }
 
@@ -380,6 +386,12 @@ pub async fn install(spec: &EncoderSpec, on_progress: impl Fn(u64, u64)) -> Resu
         if written != file.size {
             let _ = tokio::fs::remove_file(&part).await;
             return Err(format!("{} is {} bytes, expected {}", file.remote, written, file.size));
+        }
+        let to_check = part.clone();
+        let (_, sha) = tokio::task::spawn_blocking(move || crate::library::sha256_file(&to_check)).await.map_err(|e| e.to_string())??;
+        if sha != file.sha256 {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(format!("{} didn't match its published checksum. Please try again.", file.remote));
         }
         tokio::fs::rename(&part, &target).await.map_err(|e| e.to_string())?;
         done += file.size;

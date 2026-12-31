@@ -98,7 +98,7 @@ export const CitationChip: React.FC<CitationChipProps> = ({ index, evidence, onO
               <CardAction label={copied ? 'Copied' : 'Copy quote'} onClick={copy}>
                 {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
               </CardAction>
-              {onPinArticle && (
+              {onPinArticle && !evidence.sourceId && (
                 <CardAction label="Pin source" onClick={(e) => { e.stopPropagation(); onPinArticle(evidence.articleTitle); }}>
                   <Pin className="h-3.5 w-3.5" />
                 </CardAction>

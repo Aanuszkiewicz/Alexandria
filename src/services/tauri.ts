@@ -12,6 +12,9 @@ import {
   FullArticleRecord,
   SearchModelsStatus,
   LibraryStatus,
+  LibraryOption,
+  UserSource,
+  ChatSummary,
 } from '../types';
 
 /**
@@ -27,6 +30,7 @@ interface GroundedChunkResult {
   stratum: number;
   text: string;
   rrf_score: number;
+  source_id?: string | null;
 }
 
 export interface NotebookRecord {
@@ -40,11 +44,13 @@ export interface NotebookRecord {
 export interface StreamHandlers {
   onToken: (t: string) => void;
   onReasoning?: (t: string) => void;
+  onStatus?: (s: 'queued' | 'loading' | 'writing') => void;
+  onModel?: (name: string) => void;
+  /** Discard what was streamed so far; the answer starts over (e.g. the model was switched). */
+  onRestart?: () => void;
 }
 
 export interface StreamResult {
-  answer: string;
-  reasoning: string;
   error?: string;
 }
 
@@ -57,6 +63,7 @@ const toEvidence = (r: GroundedChunkResult, i: number): CitationEvidence => ({
   text: r.text,
   score: r.rrf_score,
   stratum: (r.stratum === 0 ? 0 : 1) as 0 | 1,
+  sourceId: r.source_id ?? undefined,
 });
 
 const fromEvidence = (p: CitationEvidence): GroundedChunkResult => ({
@@ -67,6 +74,7 @@ const fromEvidence = (p: CitationEvidence): GroundedChunkResult => ({
   stratum: p.stratum,
   text: p.text,
   rrf_score: p.score,
+  source_id: p.sourceId ?? null,
 });
 
 const toNote = (r: any): ProjectNote => ({
@@ -121,8 +129,25 @@ async function safe<T>(fn: () => Promise<T>, fallback: T, label: string): Promis
   }
 }
 
+let reportSaveFailure: (msg: string) => void = () => {};
+
+/** For writes: false (and a message to the user) when the change wasn't saved. */
+async function saved(fn: () => Promise<unknown>, label: string): Promise<boolean> {
+  try {
+    await fn();
+    return true;
+  } catch (err) {
+    console.error(`${label} failed:`, err);
+    reportSaveFailure(`Couldn't save: ${err}`);
+    return false;
+  }
+}
+
 export const api = {
   isNative: isTauri(),
+
+  /** Called with a message whenever a change couldn't be saved. */
+  onSaveFailure(fn: (msg: string) => void) { reportSaveFailure = fn; },
 
   // ------------------------------------------------------------------ hardware & engine
   async getHardwareProfile(): Promise<HardwareProfile> {
@@ -148,6 +173,14 @@ export const api = {
   async getEngineStatus(): Promise<EngineStatus> {
     if (!isTauri()) return { state: 'ready', modelId: 'qwen3.5-9b', modelName: 'Qwen3.5 9B', runner: 'Built-in', reasoning: 'toggle' };
     return safe(async () => toEngine(await invoke('get_engine_status')), { state: 'idle' }, 'get_engine_status');
+  },
+
+  /** Get engine status now and on every change. */
+  watchEngine(onChange: (s: EngineStatus) => void) {
+    if (!isTauri()) return;
+    const channel = new Channel<any>();
+    channel.onmessage = (s) => onChange(toEngine(s));
+    invoke('watch_engine', { onChange: channel }).catch((e) => console.error('watch_engine failed:', e));
   },
 
   async listModels(): Promise<ModelOption[]> {
@@ -187,14 +220,13 @@ export const api = {
   },
 
   // ------------------------------------------------------------------ library
-  async searchCorpus(query: string, topK = 5, pinnedTitles: string[] = [], restrictToPinned = false): Promise<CitationEvidence[]> {
+  async searchCorpus(query: string, topK = 5, pinnedTitles: string[] = [], restrictToPinned = false, notebookId?: string): Promise<CitationEvidence[]> {
     if (!isTauri()) return mock.search(query, topK);
-    return safe(async () => {
-      const results = await invoke<GroundedChunkResult[]>('search_corpus', {
-        request: { query, top_k: topK, pinned_articles: pinnedTitles, restrict_to_pinned: restrictToPinned },
-      });
-      return results.map(toEvidence);
-    }, [], 'search_corpus');
+    // Throws on failure: returning nothing would read as "no matching sources".
+    const results = await invoke<GroundedChunkResult[]>('search_corpus', {
+      request: { query, top_k: topK, pinned_articles: pinnedTitles, restrict_to_pinned: restrictToPinned, notebook_id: notebookId ?? null },
+    });
+    return results.map(toEvidence);
   },
 
   async searchTitles(query: string, limit = 8): Promise<string[]> {
@@ -228,7 +260,7 @@ export const api = {
   },
 
   async getLibraryStatus(): Promise<LibraryStatus> {
-    const none: LibraryStatus = { installed: !isTauri(), passages: 0, availableTitle: '', availableBytes: 0, availableDownloadable: false, availableBundled: false, stage: 'idle', bytesDone: 0, bytesTotal: 0 };
+    const none: LibraryStatus = { installed: !isTauri(), title: 'Wikipedia Vital Articles (English)', options: isTauri() ? [] : mock.libraries, passages: 0, availableTitle: '', availableBytes: 0, availableDownloadable: false, availableBundled: false, stage: 'idle', bytesDone: 0, bytesTotal: 0 };
     if (!isTauri()) return none;
     return safe(async (): Promise<LibraryStatus> => {
       const r = await invoke<any>('get_library_status');
@@ -236,7 +268,14 @@ export const api = {
       return {
         installed: r.installed,
         info: i ? { id: i.id, title: i.title, description: i.description, articleCount: i.article_count, passageCount: i.passage_count, source: i.source, sourceRetrieved: i.source_retrieved, license: i.license } : undefined,
+        title: r.title ?? undefined,
+        options: r.options.map((o: any): LibraryOption => ({
+          id: o.id, title: o.title, description: o.description, passages: o.passages ?? undefined, isInstalled: o.is_installed,
+          isActive: o.is_active, isAvailable: o.is_available, canDelete: o.can_delete, bytes: o.bytes, problem: o.problem ?? undefined,
+        })),
+        installingId: r.progress.id || undefined,
         passages: r.passages,
+        availableId: r.available_id,
         availableTitle: r.available_title,
         availableBytes: r.available_bytes,
         availableDownloadable: r.available_downloadable,
@@ -251,9 +290,49 @@ export const api = {
     }, none, 'get_library_status');
   },
 
-  async installLibrary(): Promise<void> {
+  async installLibrary(id?: string): Promise<void> {
     if (!isTauri()) return;
-    await invoke('install_library');
+    await invoke('install_library', { id: id ?? null });
+  },
+
+  /** Search this library from now on, in every chat. */
+  async selectLibrary(id: string): Promise<void> {
+    if (!isTauri()) { mock.libraries.forEach((l) => { l.isActive = l.id === id; }); return; }
+    await invoke('select_library', { id });
+  },
+
+  async deleteLibrary(id: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('delete_library', { id });
+  },
+
+  // ------------------------------------------------------------------ the user's own sources
+  async listUserSources(notebookId: string): Promise<UserSource[]> {
+    if (!isTauri()) return mock.userSources.filter((s) => s.nb === notebookId);
+    return safe(() => invoke<UserSource[]>('list_user_sources', { notebookId }), [], 'list_user_sources');
+  },
+
+  /** Add a document. `replace` updates an existing source of the same name. Throws with a readable reason. */
+  async addUserSource(notebookId: string, filename: string, bytes: Uint8Array, replace = false): Promise<UserSource> {
+    if (!isTauri()) {
+      const s = { id: `src_${Date.now()}`, title: filename.replace(/\.[^.]+$/, ''), kind: 'text' as const, passages: 4, embedded: 4, nb: notebookId };
+      mock.userSources.push(s);
+      return s;
+    }
+    return invoke<UserSource>('add_user_source', bytes, {
+      headers: { 'x-notebook': encodeURIComponent(notebookId), 'x-filename': encodeURIComponent(filename), 'x-replace': replace ? '1' : '0' },
+    });
+  },
+
+  async deleteUserSource(id: string): Promise<void> {
+    if (!isTauri()) { mock.userSources = mock.userSources.filter((s) => s.id !== id); return; }
+    await saved(() => invoke('delete_user_source', { id }), 'delete_user_source');
+  },
+
+  async getUserSource(id: string): Promise<FullArticleRecord> {
+    const empty: FullArticleRecord = { title: '', sections: [], fullText: '', found: false };
+    if (!isTauri()) return empty;
+    return safe(() => invoke<FullArticleRecord>('get_user_source', { id }), empty, 'get_user_source');
   },
 
   async cancelLibraryInstall(): Promise<void> {
@@ -262,7 +341,7 @@ export const api = {
   },
 
   /** Save a note as Markdown in ~/Downloads (with a Sources list for its citations); returns the path. */
-  async exportMarkdown(title: string, content: string, sources: { index: number; articleTitle: string; sectionPath: string }[]): Promise<string> {
+  async exportMarkdown(title: string, content: string, sources: { index: number; articleTitle: string; sectionPath: string; own: boolean }[]): Promise<string> {
     if (!isTauri()) {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([content], { type: 'text/markdown' }));
@@ -273,11 +352,21 @@ export const api = {
     return invoke<string>('export_markdown', {
       title,
       content,
-      sources: sources.map((s) => ({ index: s.index, article_title: s.articleTitle, section_path: s.sectionPath })),
+      sources: sources.map((s) => ({ index: s.index, article_title: s.articleTitle, section_path: s.sectionPath, own: s.own })),
     });
   },
 
   /** Opens Wikipedia / Creative Commons pages in the browser (others are refused). */
+  /** Text the user can read, copy and send when something goes wrong. Never sent by the app. */
+  async getProblemReport(): Promise<string> {
+    if (!isTauri()) return 'Alexandria (browser preview)';
+    return invoke<string>('get_problem_report');
+  },
+
+  logUiError(message: string) {
+    if (isTauri()) invoke('log_ui_error', { message }).catch(() => {});
+  },
+
   async openExternal(url: string): Promise<void> {
     if (!isTauri()) { window.open(url, '_blank', 'noopener'); return; }
     await invoke('open_external', { url });
@@ -305,6 +394,7 @@ export const api = {
    */
   async streamChat(
     req: {
+      id: string;
       query: string;
       history: Array<{ role: string; content: string }>;
       passages: CitationEvidence[] | null;
@@ -313,18 +403,15 @@ export const api = {
     },
     handlers: StreamHandlers
   ): Promise<StreamResult> {
-    let answer = '';
-    let reasoning = '';
     let error: string | undefined;
 
     if (!isTauri()) {
       const text = mock.answer(req.passages);
       for (const part of text.split(/(\s+)/)) {
-        answer += part;
         handlers.onToken(part);
         await new Promise((r) => setTimeout(r, 12));
       }
-      return { answer, reasoning };
+      return {};
     }
 
     const channel = new Channel<string>();
@@ -336,19 +423,24 @@ export const api = {
         ev = { t: 'token', v: raw };
       }
       if (ev.t === 'token') {
-        answer += ev.v;
         handlers.onToken(ev.v);
       } else if (ev.t === 'reasoning') {
-        reasoning += ev.v;
         handlers.onReasoning?.(ev.v);
       } else if (ev.t === 'error') {
         error = ev.v;
+      } else if (ev.t === 'status') {
+        handlers.onStatus?.(ev.v as 'queued' | 'loading' | 'writing');
+      } else if (ev.t === 'model') {
+        handlers.onModel?.(ev.v);
+      } else if (ev.t === 'restart') {
+        handlers.onRestart?.();
       }
     };
 
     try {
       await invoke('stream_chat', {
         request: {
+          id: req.id,
           query: req.query,
           history: req.history,
           passages: req.passages ? req.passages.map(fromEvidence) : null,
@@ -360,12 +452,12 @@ export const api = {
     } catch (err) {
       error = String(err);
     }
-    return { answer, reasoning, error };
+    return { error };
   },
 
-  async cancelGeneration(): Promise<void> {
+  async cancelGeneration(id: string): Promise<void> {
     if (!isTauri()) return;
-    await invoke('cancel_generation').catch(() => {});
+    await invoke('cancel_generation', { id }).catch(() => {});
   },
 
   // ------------------------------------------------------------------ notebooks
@@ -381,9 +473,9 @@ export const api = {
     return safe(() => invoke<NotebookRecord | null>('load_notebook_state', { id }), null, 'load_notebook_state');
   },
 
-  async saveNotebook(record: NotebookRecord): Promise<void> {
-    if (!isTauri()) { mock.notebooks.set(record.id, { ...mock.notebooks.get(record.id), ...record }); return; }
-    await safe(() => invoke('save_notebook_state', { record }), undefined, 'save_notebook_state');
+  async saveNotebook(record: NotebookRecord): Promise<boolean> {
+    if (!isTauri()) { mock.notebooks.set(record.id, { ...mock.notebooks.get(record.id), ...record }); return true; }
+    return saved(() => invoke('save_notebook_state', { record }), 'save_notebook_state');
   },
 
   async deleteNotebook(id: string): Promise<void> {
@@ -397,9 +489,9 @@ export const api = {
     return safe(async () => (await invoke<any[]>('list_project_notes', { notebookId })).map(toNote), [], 'list_project_notes');
   },
 
-  async saveNote(note: ProjectNote): Promise<void> {
-    if (!isTauri()) { mock.notes.set(note.id, note); return; }
-    await safe(() => invoke('save_project_note', {
+  async saveNote(note: ProjectNote): Promise<boolean> {
+    if (!isTauri()) { mock.notes.set(note.id, note); return true; }
+    return saved(() => invoke('save_project_note', {
       note: {
         id: note.id,
         title: note.title,
@@ -409,7 +501,7 @@ export const api = {
         folder: note.folder || null,
         notebook_id: note.notebookId || null,
       },
-    }), undefined, 'save_project_note');
+    }), 'save_project_note');
   },
 
   async getNote(id: string): Promise<ProjectNote | null> {
@@ -460,12 +552,20 @@ export const api = {
     }), [], 'list_chat_threads');
   },
 
+  /** Every chat in every notebook, newest first, without messages. */
+  async listAllChats(): Promise<ChatSummary[]> {
+    if (!isTauri()) return mock.threads.map(({ id, notebookId, title, updatedAt }) => ({ id, notebookId, title, updatedAt }));
+    return safe(async () => (await invoke<any[]>('list_all_chats')).map((r) => ({
+      id: r.id, notebookId: r.notebook_id, title: r.title, updatedAt: r.updated_at,
+    })), [], 'list_all_chats');
+  },
+
   async saveThread(thread: ChatThread): Promise<void> {
     if (!isTauri()) {
       mock.threads = [thread, ...mock.threads.filter((t) => t.id !== thread.id)];
       return;
     }
-    await safe(() => invoke('save_chat_thread', {
+    await saved(() => invoke('save_chat_thread', {
       thread: {
         id: thread.id,
         notebook_id: thread.notebookId,
@@ -474,7 +574,7 @@ export const api = {
         created_at: thread.createdAt,
         updated_at: thread.updatedAt,
       },
-    }), undefined, 'save_chat_thread');
+    }), 'save_chat_thread');
   },
 
   async deleteThread(id: string): Promise<void> {
@@ -550,6 +650,11 @@ const mock = {
     { id: 'pin_2', title: 'Federalist Papers', pinnedAt: '2', nb: 'default_notebook' },
   ] as Array<PinnedSource & { nb: string }>,
   threads: [] as ChatThread[],
+  userSources: [] as Array<UserSource & { nb: string }>,
+  libraries: [
+    { id: 'vital-en-v1', title: 'Wikipedia Vital Articles (English)', description: 'Small: the 10,000 most essential articles, in full', passages: 293101, isInstalled: true, isActive: true, isAvailable: true, canDelete: false, bytes: 1_023_547_904 },
+    { id: 'full-en-v1', title: 'Full Wikipedia (English)', description: 'Large: every English article', isInstalled: false, isActive: false, isAvailable: false, canDelete: false, bytes: 0 },
+  ] as LibraryOption[],
   models: [
     { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', family: 'Qwen', tier: 'lean', sizeGb: 2.74, minRamGb: 8, reasoning: 'toggle', bestFor: 'Fast everyday Q&A', isDownloaded: false },
     { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', family: 'Qwen', tier: 'standard', sizeGb: 5.68, minRamGb: 12, reasoning: 'toggle', bestFor: 'Best all-rounder for 16 GB', isDownloaded: true, isActive: true, isRecommended: true },

@@ -17,6 +17,7 @@ import { formatSectionPath } from '../evidence/SourceNoteCanvas';
 export type ViewMode = 'edit' | 'markdown' | 'preview';
 
 interface NotebookCanvasProps {
+  notebookId: string;
   content: string;
   onChange: (markdown: string) => void;
   viewMode: ViewMode;
@@ -70,7 +71,7 @@ const WikiLinks = (onOpen: { current: (title: string) => void }) =>
   });
 
 export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
-  content, onChange, viewMode, evidenceRegistry, onCitationClick, onWikiLinkClick, onPinArticle, onRegisterEvidence, autoFocus,
+  content, onChange, viewMode, evidenceRegistry, onCitationClick, onWikiLinkClick, onPinArticle, onRegisterEvidence, autoFocus, notebookId,
 }) => {
   const [busy, setBusy] = useState<'cite' | 'verify' | null>(null);
   const [verify, setVerify] = useState<{ claim: string; results: CitationEvidence[] } | null>(null);
@@ -149,9 +150,11 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
     const claim = selectedText();
     if (claim.length < 3) return;
     setBusy('cite');
-    const [top] = await api.searchCorpus(claim, 1);
+    const found = await api.searchCorpus(claim, 1, [], false, notebookId).catch(() => null);
     setBusy(null);
-    if (!top) return flash('No supporting passage found in your library');
+    if (!found) return flash('Search failed. Please try again.');
+    const [top] = found;
+    if (!top) return flash('No supporting passage found in your library or sources');
     insertCitation(top);
     flash(`Cited ${top.articleTitle}`);
   };
@@ -160,8 +163,9 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
     const claim = selectedText();
     if (claim.length < 3) return;
     setBusy('verify');
-    const results = await api.searchCorpus(claim, 3);
+    const results = await api.searchCorpus(claim, 3, [], false, notebookId).catch(() => null);
     setBusy(null);
+    if (!results) return flash('Search failed. Please try again.');
     setVerify({ claim, results });
   };
 

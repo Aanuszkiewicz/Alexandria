@@ -2,185 +2,269 @@ pub mod encoders;
 pub mod rrf;
 pub mod rerank;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use crate::GroundedChunkResult;
-use crate::storage::lance::LanceStorage;
-use crate::storage::tantivy::{TantivyHit, TantivySearcher};
+use crate::library::Library;
+use crate::sources::{self, SearchPriority};
+use crate::storage::tantivy::TantivyHit;
 
-/// Hybrid BM25 + vector search, fused with RRF and reranked.
-///
-/// `restrict_to_pinned`: only return passages from `pinned_articles` (NotebookLM-style source scope).
-/// Otherwise pinned articles just get a ranking boost.
+/// Candidates taken from each of keyword and vector search.
+const CANDIDATES: usize = 30;
+/// Of the passages the reranker reads, how many may come from the user's own sources.
+const OWN_CANDIDATES: usize = 8;
+/// Own passages the reranker scores at least this relevant are kept (up to `OWN_KEPT`) even when
+/// library passages fill the top places, so the library never hides what the user added.
+const OWN_MIN_SCORE: f32 = 0.1;
+const OWN_KEPT: usize = 2;
+
+pub struct Search<'a> {
+    pub query: &'a str,
+    pub top_k: usize,
+    pub pinned_articles: &'a [String],
+    /// Only the notebook's chosen sources: pinned articles and the user's own documents.
+    pub restrict: bool,
+    /// Also search this notebook's own sources.
+    pub notebook_id: Option<&'a str>,
+}
+
+/// Search the library alone.
 pub async fn execute_hybrid_search(
     query: &str,
     top_k: usize,
     pinned_articles: &[String],
     restrict_to_pinned: bool,
 ) -> Result<Vec<GroundedChunkResult>, String> {
-    let restrict = restrict_to_pinned && !pinned_articles.is_empty();
-    let data_dir = crate::storage::resolve_data_dir();
-    let tantivy_path = data_dir.join("tantivy_index");
-    let lance_path = data_dir.join("corpus.lance");
+    search(Search { query, top_k, pinned_articles, restrict: restrict_to_pinned, notebook_id: None }).await
+}
 
-    // 1. Lexical BM25 search via Tantivy (Top 30 candidates)
-    let lexical_hits = if tantivy_path.exists() {
-        if let Ok(searcher) = TantivySearcher::open_or_create(&tantivy_path) {
-            searcher.search_bm25(query, 30).unwrap_or_default()
-        } else {
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| format!("Search task failed: {}", e))
+}
+
+fn is_pinned(pinned: &[String], title: &str) -> bool {
+    pinned.iter().any(|p| p.eq_ignore_ascii_case(title))
+}
+
+/// Hybrid BM25 + vector search over the active library and the notebook's own sources, fused with
+/// RRF and reranked together. Every stage degrades rather than fails: without the encoders it's a
+/// keyword search, without a library it searches own sources, and the other way round.
+pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String> {
+    let _priority = SearchPriority::take();
+    let started = std::time::Instant::now();
+    let pinned: Arc<[String]> = req.pinned_articles.into();
+    let query: Arc<str> = req.query.into();
+
+    let notebook = req.notebook_id.map(String::from);
+    let (library, has_own) = blocking(move || {
+        let has_own = notebook
+            .map(|id| sources::list(crate::get_state_store(), &id).map(|l| !l.is_empty()).unwrap_or(false))
+            .unwrap_or(false);
+        (crate::library::active(), has_own)
+    })
+    .await?;
+    // "Only my sources" with none chosen would answer from nothing, so it means everything.
+    let restrict = req.restrict && (!pinned.is_empty() || has_own);
+    let library = library.filter(|_| !restrict || !pinned.is_empty());
+
+    // 1. Keyword search and query embedding, side by side.
+    let lexical = {
+        let (lib, q) = (library.clone(), query.clone());
+        blocking(move || lib.map(|l| l.index.search_bm25(&q, CANDIDATES).unwrap_or_default()).unwrap_or_default())
+    };
+    let wants_vector = encoders::is_installed(&encoders::EMBEDDER)
+        && (has_own || library.as_ref().map(|l| l.vectors_match).unwrap_or(false));
+    let embedding = {
+        let q = query.clone();
+        blocking(move || wants_vector.then(|| encoders::embed_query(&q)))
+    };
+    let (lexical, embedding) = tokio::join!(lexical, embedding);
+    let lexical = lexical.unwrap_or_default();
+    let query_vector = match embedding {
+        Ok(Some(Ok(v))) => Some(v),
+        Ok(Some(Err(e))) | Err(e) => {
+            log::warn!("[Retrieval] query embedding failed, keyword search only: {}", e);
+            None
+        }
+        Ok(None) => None,
+    };
+
+    // 2. The library's candidates.
+    let mut candidates = match &library {
+        Some(lib) => library_candidates(lib, lexical, query_vector.as_deref(), &pinned, restrict).await?,
+        None => Vec::new(),
+    };
+
+    // 3. The user's own sources get their share of the reranker's reading list.
+    if let (Some(id), true) = (req.notebook_id, has_own) {
+        let (id, q) = (id.to_string(), query.clone());
+        let own = blocking(move || {
+            sources::search(crate::get_state_store(), &id, &q, query_vector.as_deref(), OWN_CANDIDATES)
+        })
+        .await?
+        .unwrap_or_else(|e| {
+            log::warn!("[Retrieval] searching own sources failed: {}", e);
             Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
-
-    let lexical_ranks: Vec<(u64, usize)> = lexical_hits
-        .iter()
-        .enumerate()
-        .map(|(idx, hit)| (hit.chunk_id, idx + 1))
-        .collect();
-
-    // Map chunk_id to TantivyHit for rapid content retrieval
-    let mut hit_map: HashMap<u64, TantivyHit> = lexical_hits
-        .into_iter()
-        .map(|hit| (hit.chunk_id, hit))
-        .collect();
-
-    // 2. Dense vector search via LanceDB (Top 30 candidates), only when the corpus vectors were
-    // produced by the embedder we have installed. Otherwise search is lexical-only.
-    let dense_hits = if lance_path.exists()
-        && encoders::is_installed(&encoders::EMBEDDER)
-        && encoders::corpus_vectors_match(&data_dir)
-    {
-        let q = query.to_string();
-        match tokio::task::spawn_blocking(move || encoders::embed_query(&q)).await {
-            Ok(Ok(query_vector)) => {
-                let storage = LanceStorage::new(lance_path.clone());
-                storage.search_knn(&query_vector, 30).await.unwrap_or_default()
-            }
-            Ok(Err(e)) => {
-                log::warn!("[Retrieval] query embedding failed, lexical-only: {}", e);
-                Vec::new()
-            }
-            Err(e) => {
-                log::warn!("[Retrieval] embedding task failed, lexical-only: {}", e);
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-
-    let dense_ranks: Vec<(u64, usize)> = dense_hits
-        .iter()
-        .enumerate()
-        .map(|(idx, &(chunk_id, _))| (chunk_id, idx + 1))
-        .collect();
-
-    // 3. Reciprocal Rank Fusion (k_rrf = 60)
-    let mut fused = rrf::calculate_rrf(&dense_ranks, &lexical_ranks);
-
-    // Hydrate any chunks present in LanceDB that were not in Tantivy top hits
-    let missing_chunk_ids: Vec<u64> = fused
-        .iter()
-        .filter(|c| !hit_map.contains_key(&c.chunk_id))
-        .map(|c| c.chunk_id)
-        .collect();
-
-    if !missing_chunk_ids.is_empty() && lance_path.exists() {
-        let storage = LanceStorage::new(lance_path.clone());
-        if let Ok(lance_chunks) = storage.get_chunks_by_ids(&missing_chunk_ids).await {
-            for c in lance_chunks {
-                hit_map.insert(
-                    c.chunk_id,
-                    TantivyHit {
-                        chunk_id: c.chunk_id,
-                        bm25_score: 0.0,
-                        article_id: c.article_id,
-                        article_title: c.article_title,
-                        section_path: c.section_path,
-                        stratum: c.stratum,
-                        text: c.text,
-                    },
-                );
-            }
-        }
+        });
+        candidates = interleave(own, candidates);
     }
 
-    // Apply pinned article bias boost if matched
-    if !pinned_articles.is_empty() {
-        for candidate in &mut fused {
-            if let Some(hit) = hit_map.get(&candidate.chunk_id) {
-                if pinned_articles.iter().any(|p| p.eq_ignore_ascii_case(&hit.article_title)) {
-                    // Pinned boost (+0.05) per [[dual-path-hybrid-search]]
-                    candidate.rrf_score += 0.05;
+    // 4. Cross-encoder reranking down to top_k.
+    let top_k = req.top_k.max(1);
+    let out = blocking(move || {
+        let ranked = rerank::rerank(&query, candidates, usize::MAX, |c| {
+            c.source_id.is_some() || is_pinned(&pinned, &c.article_title)
+        });
+        keep_own(ranked, top_k)
+    })
+    .await?;
+    log::debug!("[Retrieval] {} passages in {:?}", out.len(), started.elapsed());
+    Ok(out)
+}
+
+/// Alternate own and library passages, best first, so both reach the reranker (and without a
+/// reranker, both reach the answer).
+fn interleave(own: Vec<GroundedChunkResult>, library: Vec<GroundedChunkResult>) -> Vec<GroundedChunkResult> {
+    let mut out = Vec::with_capacity(own.len() + library.len());
+    let (mut a, mut b) = (own.into_iter(), library.into_iter());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return out,
+            (x, y) => out.extend(x.into_iter().chain(y)),
+        }
+    }
+}
+
+/// The top `top_k`, with up to `OWN_KEPT` relevant own passages guaranteed a place.
+fn keep_own(ranked: Vec<GroundedChunkResult>, top_k: usize) -> Vec<GroundedChunkResult> {
+    let mut picked: Vec<usize> = (0..ranked.len().min(top_k)).collect();
+    let is_own = |i: usize| ranked[i].source_id.is_some();
+    let have = picked.iter().filter(|i| is_own(**i)).count();
+    let extra: Vec<usize> = (picked.len()..ranked.len())
+        .filter(|i| is_own(*i) && ranked[*i].rrf_score >= OWN_MIN_SCORE)
+        .take(OWN_KEPT.saturating_sub(have))
+        .collect();
+    for i in extra {
+        // Give up the lowest-ranked library passage, but never the best one.
+        if let Some(pos) = picked.iter().rposition(|j| !is_own(*j)).filter(|pos| *pos > 0) {
+            picked.remove(pos);
+            picked.push(i);
+        }
+    }
+    let keep: HashSet<usize> = picked.into_iter().collect();
+    ranked.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, c)| c).collect()
+}
+
+fn from_hit(hit: TantivyHit, score: f32) -> GroundedChunkResult {
+    GroundedChunkResult {
+        chunk_id: hit.chunk_id,
+        article_id: hit.article_id,
+        article_title: hit.article_title,
+        section_path: hit.section_path,
+        stratum: hit.stratum,
+        text: hit.text,
+        rrf_score: score,
+        source_id: None,
+    }
+}
+
+async fn library_candidates(
+    lib: &Arc<Library>,
+    lexical: Vec<TantivyHit>,
+    query_vector: Option<&[f32]>,
+    pinned: &Arc<[String]>,
+    restrict: bool,
+) -> Result<Vec<GroundedChunkResult>, String> {
+    // Vectors only mean something when the library was built with our embedder.
+    let dense = match query_vector.filter(|_| lib.vectors_match) {
+        Some(v) => lib.vectors.search_knn(v, CANDIDATES).await.unwrap_or_else(|e| {
+            log::warn!("[Retrieval] vector search failed, keyword search only: {}", e);
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let lexical_ranks: Vec<(u64, usize)> = lexical.iter().enumerate().map(|(i, h)| (h.chunk_id, i + 1)).collect();
+    let dense_ranks: Vec<(u64, usize)> = dense.iter().enumerate().map(|(i, (id, _))| (*id, i + 1)).collect();
+    let mut fused = rrf::calculate_rrf(&dense_ranks, &lexical_ranks);
+
+    let (lib, pinned) = (lib.clone(), pinned.clone());
+    blocking(move || {
+        let mut hits: HashMap<u64, TantivyHit> = lexical.into_iter().map(|h| (h.chunk_id, h)).collect();
+        // Passages only vector search found: read them from the text index, which looks ids up
+        // directly (the vector table would scan every row).
+        for c in &fused {
+            if !hits.contains_key(&c.chunk_id) {
+                if let Ok(Some(h)) = lib.index.get_chunk_by_id(c.chunk_id) {
+                    hits.insert(c.chunk_id, h);
                 }
             }
         }
-        fused.sort_by(|a, b| b.rrf_score.partial_cmp(&a.rrf_score).unwrap_or(std::cmp::Ordering::Equal));
-    }
-
-    let is_pinned = |title: &str| pinned_articles.iter().any(|p| p.eq_ignore_ascii_case(title));
-
-    // Convert top RRF candidates to GroundedChunkResults (up to Top 40)
-    let in_scope: std::collections::HashSet<u64> = hit_map
-        .values()
-        .filter(|h| !restrict || is_pinned(&h.article_title))
-        .map(|h| h.chunk_id)
-        .collect();
-    let mut candidates: Vec<GroundedChunkResult> = fused
-        .into_iter()
-        .filter(|c| in_scope.contains(&c.chunk_id))
-        .take(40)
-        .filter_map(|candidate| {
-            hit_map.remove(&candidate.chunk_id).map(|hit| GroundedChunkResult {
-                chunk_id: hit.chunk_id,
-                article_id: hit.article_id,
-                article_title: hit.article_title,
-                section_path: hit.section_path,
-                stratum: hit.stratum,
-                text: hit.text,
-                rrf_score: candidate.rrf_score,
-            })
-        })
-        .collect();
-
-    // Scoped search: the pinned articles' own passages may not have made the global top-30,
-    // so add them directly and let the reranker choose.
-    if restrict && tantivy_path.exists() {
-        if let Ok(searcher) = TantivySearcher::open_or_create(&tantivy_path) {
-            for title in pinned_articles {
-                for hit in searcher.get_article_chunks_by_title(title).unwrap_or_default().into_iter().take(60) {
-                    if !candidates.iter().any(|c| c.chunk_id == hit.chunk_id) {
-                        candidates.push(GroundedChunkResult {
-                            chunk_id: hit.chunk_id,
-                            article_id: hit.article_id,
-                            article_title: hit.article_title,
-                            section_path: hit.section_path,
-                            stratum: hit.stratum,
-                            text: hit.text,
-                            rrf_score: 0.0,
-                        });
+        if !pinned.is_empty() {
+            for c in &mut fused {
+                if hits.get(&c.chunk_id).map(|h| is_pinned(&pinned, &h.article_title)).unwrap_or(false) {
+                    c.rrf_score += 0.05; // Pinned boost per [[dual-path-hybrid-search]]
+                }
+            }
+            fused.sort_by(|a, b| b.rrf_score.total_cmp(&a.rrf_score));
+        }
+        let mut out: Vec<GroundedChunkResult> = fused
+            .into_iter()
+            .filter_map(|c| hits.remove(&c.chunk_id).map(|h| from_hit(h, c.rrf_score)))
+            .filter(|c| !restrict || is_pinned(&pinned, &c.article_title))
+            .take(40)
+            .collect();
+        // Scoped search: the pinned articles' own passages may not have made the global top 30,
+        // so add them directly and let the reranker choose.
+        if restrict {
+            let mut seen: HashSet<u64> = out.iter().map(|c| c.chunk_id).collect();
+            for title in pinned.iter() {
+                for hit in lib.index.get_article_chunks_by_title(title).unwrap_or_default().into_iter().take(60) {
+                    if seen.insert(hit.chunk_id) {
+                        out.push(from_hit(hit, 0.0));
                     }
                 }
             }
         }
-    }
-
-    // 4. Cross-encoder reranking down to top_k (typically Top 5)
-    let q = query.to_string();
-    let pinned: Vec<String> = pinned_articles.to_vec();
-    tokio::task::spawn_blocking(move || {
-        rerank::rerank(&q, candidates, top_k, |c| {
-            pinned.iter().any(|p| p.eq_ignore_ascii_case(&c.article_title))
-        })
+        out
     })
     .await
-    .map_err(|e| format!("Reranking task failed: {}", e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn passage(id: u64, own: bool, score: f32) -> GroundedChunkResult {
+        GroundedChunkResult {
+            chunk_id: id,
+            article_id: 0,
+            article_title: "T".into(),
+            section_path: String::new(),
+            stratum: 0,
+            text: String::new(),
+            rrf_score: score,
+            source_id: own.then(|| "src".into()),
+        }
+    }
+    fn ids(v: &[GroundedChunkResult]) -> Vec<u64> {
+        v.iter().map(|c| c.chunk_id).collect()
+    }
+
+    #[test]
+    fn relevant_own_sources_always_get_a_place_beside_the_library() {
+        let mut ranked: Vec<_> = (0..6).map(|i| passage(i, false, 0.9)).collect();
+        ranked.push(passage(10, true, 0.5));
+        ranked.push(passage(11, true, 0.01)); // irrelevant: not forced in
+        assert_eq!(ids(&keep_own(ranked, 6)), [0, 1, 2, 3, 4, 10]);
+        // Already represented, or too few candidates to choose from: order untouched.
+        assert_eq!(ids(&keep_own(vec![passage(1, true, 0.9), passage(2, false, 0.8)], 6)), [1, 2]);
+    }
+
+    #[test]
+    fn own_and_library_candidates_alternate() {
+        let out = interleave(vec![passage(1, true, 0.0)], vec![passage(2, false, 0.0), passage(3, false, 0.0)]);
+        assert_eq!(ids(&out), [1, 2, 3]);
+    }
 
     #[tokio::test]
     async fn test_hybrid_search_execution() {
@@ -196,8 +280,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn semantic_search_ranks_paraphrased_questions() {
-        let data_dir = crate::storage::resolve_data_dir();
-        assert!(encoders::corpus_vectors_match(&data_dir), "library not built with the embedder");
+        assert!(crate::library::active().unwrap().vectors_match, "library not built with the embedder");
         // Each question avoids the article's title words.
         // (question, topic). Relevance is per passage: the best answer can sit in a neighbouring
         // article ("Natural disaster > Tsunami", or "Light" saying "Sunlight provides the energy

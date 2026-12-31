@@ -5,6 +5,8 @@ pub mod sidecar;
 pub mod generation;
 pub mod models;
 pub mod library;
+pub mod logging;
+pub mod sources;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -38,6 +40,9 @@ pub struct SearchRequest {
     pub pinned_articles: Vec<String>,
     #[serde(default)]
     pub restrict_to_pinned: bool,
+    /// Search this notebook's own sources too.
+    #[serde(default)]
+    pub notebook_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +54,9 @@ pub struct GroundedChunkResult {
     pub stratum: u8,
     pub text: String,
     pub rrf_score: f32,
+    /// Set for passages from the user's own sources; `None` for the library.
+    #[serde(default)]
+    pub source_id: Option<String>,
 }
 
 /// Catalog entry plus live install/download state, as shown in the model picker.
@@ -108,45 +116,44 @@ pub(crate) fn get_state_store() -> &'static AppStateStore {
         let db_path = storage::resolve_data_dir().join("app_state.sqlite");
         let store = AppStateStore::new(db_path);
         if let Err(e) = store.init_schema() {
-            eprintln!("[Storage] Failed initializing SQLite schema: {}", e);
+            log::error!("[Storage] opening the database failed: {}", e);
         }
         store
     })
-}
-
-fn open_tantivy() -> Option<storage::tantivy::TantivySearcher> {
-    let path = storage::resolve_data_dir().join("tantivy_index");
-    if !path.exists() {
-        return None;
-    }
-    storage::tantivy::TantivySearcher::open_or_create(&path).ok()
 }
 
 // ---------------------------------------------------------------------------------------------
 // Hardware, search, corpus
 // ---------------------------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_hardware_profile() -> Result<profiler::HardwareProfile, String> {
     profiler::probe_system_profile()
 }
 
 #[tauri::command]
 async fn search_corpus(request: SearchRequest) -> Result<Vec<GroundedChunkResult>, String> {
-    retrieval::execute_hybrid_search(&request.query, request.top_k, &request.pinned_articles, request.restrict_to_pinned).await
+    retrieval::search(retrieval::Search {
+        query: &request.query,
+        top_k: request.top_k,
+        pinned_articles: &request.pinned_articles,
+        restrict: request.restrict_to_pinned,
+        notebook_id: request.notebook_id.as_deref(),
+    })
+    .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search_titles(query: String, limit: Option<usize>) -> Result<Vec<String>, String> {
-    match open_tantivy() {
-        Some(s) => s.search_titles(&query, limit.unwrap_or(8).min(200)),
+    match library::active() {
+        Some(l) => l.index.search_titles(&query, limit.unwrap_or(8).min(200)),
         None => Ok(Vec::new()),
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_corpus_stats() -> CorpusStats {
-    CorpusStats { passages: open_tantivy().map(|s| s.num_docs()).unwrap_or(0) }
+    CorpusStats { passages: library::active().map(|l| l.index.num_docs()).unwrap_or(0) }
 }
 
 /// Whether on-device semantic search (embedder + reranker) is set up, as shown in Models.
@@ -164,7 +171,7 @@ pub struct SearchModelsStatus {
 
 static SEARCH_MODELS_INSTALL: std::sync::Mutex<Option<(bool, f32, Option<String>)>> = std::sync::Mutex::new(None);
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_search_models_status() -> SearchModelsStatus {
     use retrieval::encoders::{self, EMBEDDER, RERANKER};
     let embedder_installed = encoders::is_installed(&EMBEDDER);
@@ -176,7 +183,7 @@ fn get_search_models_status() -> SearchModelsStatus {
     SearchModelsStatus {
         embedder_installed,
         reranker_installed: encoders::is_installed(&RERANKER),
-        semantic_search_active: embedder_installed && encoders::corpus_vectors_match(&storage::resolve_data_dir()),
+        semantic_search_active: embedder_installed && library::active().map(|l| l.vectors_match).unwrap_or(false),
         total_bytes: encoders::total_bytes(&EMBEDDER) + encoders::total_bytes(&RERANKER),
         is_installing,
         progress_pct,
@@ -213,6 +220,7 @@ fn install_search_models() {
             offset += encoders::total_bytes(spec);
         }
         set((false, 100.0, None));
+        sources::start_indexing();
     });
 }
 
@@ -230,14 +238,76 @@ fn merge_overlapping(prev: &str, next: &str) -> String {
     format!("{}\n\n{}", prev.trim_end(), next.trim_start())
 }
 
-/// What the first-run setup screen needs to know about the library.
+/// A library the user can use or install, as shown in the library picker.
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryOption {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub passages: Option<u64>,
+    pub is_installed: bool,
+    pub is_active: bool,
+    /// Installable: shipped inside the app, or a download location is configured.
+    pub is_available: bool,
+    pub can_delete: bool,
+    pub bytes: u64,
+    /// Why an installed library can't be used, if it can't.
+    pub problem: Option<String>,
+}
+
+fn library_options(active: Option<&library::Library>) -> Vec<LibraryOption> {
+    let dir = storage::resolve_data_dir();
+    let mut out: Vec<LibraryOption> = library::installed(&dir)
+        .into_iter()
+        .map(|l| {
+            let is_active = active.map(|a| a.id == l.id).unwrap_or(false);
+            LibraryOption {
+                title: library::display_title(&l.id, l.info.as_ref()),
+                description: match (library::find(&l.id), &l.info) {
+                    (Some(c), _) => c.description.into(),
+                    (None, Some(i)) => i.description.clone(),
+                    (None, None) => "Built on this Mac".into(),
+                },
+                passages: l.info.as_ref().map(|i| i.passage_count).or_else(|| retrieval::encoders::read_manifest(&l.dir).map(|m| m.chunk_count)),
+                is_installed: true,
+                is_active,
+                is_available: library::find(&l.id).map(library::is_available).unwrap_or(false),
+                can_delete: !is_active && l.dir != dir,
+                bytes: library::find(&l.id).map(|c| c.size).unwrap_or(0),
+                problem: if is_active { None } else { library::damage(&l.dir) },
+                id: l.id,
+            }
+        })
+        .collect();
+    for (at, c) in library::CATALOG.iter().enumerate() {
+        if !out.iter().any(|l| l.id == c.id) {
+            out.insert(at.min(out.len()), LibraryOption {
+                id: c.id.into(),
+                title: c.title.into(),
+                description: c.description.into(),
+                passages: None,
+                is_installed: false,
+                is_active: false,
+                is_available: library::is_available(c),
+                can_delete: false,
+                bytes: c.size,
+                problem: None,
+            });
+        }
+    }
+    out
+}
+
+/// The library in use, the others on offer, and any install in progress.
 #[derive(Debug, Clone, Serialize)]
 pub struct LibraryStatus {
     pub installed: bool,
-    /// `library.json` of the installed library; `None` for a locally built one.
+    /// `library.json` of the library in use; `None` for a locally built one.
     pub info: Option<library::LibraryInfo>,
+    /// Title of the library in use.
+    pub title: Option<String>,
     pub passages: u64,
-    /// The library offered for download.
+    /// The library offered on first run.
     pub available_id: String,
     pub available_title: String,
     pub available_bytes: u64,
@@ -246,41 +316,61 @@ pub struct LibraryStatus {
     /// Shipped inside the app, so installing it needs no download.
     pub available_bundled: bool,
     pub free_disk_bytes: Option<u64>,
-    /// Set when a library is present but can't be opened.
+    /// Set when a library is present but none can be opened.
     pub damaged: Option<String>,
     pub progress: library::InstallProgress,
+    pub options: Vec<LibraryOption>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_library_status() -> LibraryStatus {
     let dir = storage::resolve_data_dir();
     let lib = &library::DEFAULT_LIBRARY;
+    let active = library::active();
+    let options = library_options(active.as_deref());
     LibraryStatus {
-        installed: library::is_installed(&dir),
-        info: library::installed_info(&dir),
-        passages: open_tantivy().map(|s| s.num_docs()).unwrap_or(0),
+        installed: active.is_some(),
+        info: active.as_ref().and_then(|l| l.info.clone()),
+        title: active.as_ref().map(|l| l.title()),
+        passages: active.as_ref().map(|l| l.index.num_docs()).unwrap_or(0),
         available_id: lib.id.into(),
         available_title: lib.title.into(),
         available_bytes: lib.size,
         available_downloadable: library::is_available(lib),
         available_bundled: library::bundled_archive(lib).is_some(),
         free_disk_bytes: library::free_disk_bytes(&dir),
-        damaged: library::damage(&dir),
+        damaged: if active.is_none() { options.iter().find_map(|o| o.problem.clone()) } else { None },
         progress: library::progress(),
+        options,
     }
 }
 
-/// Download and install the default library in the background. Poll `get_library_status`.
+/// Install a library (the small one by default) in the background. Poll `get_library_status`.
 #[tauri::command]
-fn install_library() {
+fn install_library(id: Option<String>) -> Result<(), String> {
+    let lib = library::find(id.as_deref().unwrap_or(library::DEFAULT_LIBRARY.id)).ok_or("Unknown library.")?;
     if library::is_busy() {
-        return;
+        return Ok(());
     }
-    tauri::async_runtime::spawn(async {
-        if let Err(e) = library::install(&library::DEFAULT_LIBRARY).await {
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = library::install(lib).await {
             log::warn!("[Library] install failed: {}", e);
         }
     });
+    Ok(())
+}
+
+/// Search this library from now on, in every chat.
+#[tauri::command]
+async fn select_library(id: String) -> Result<(), String> {
+    let lib = tokio::task::spawn_blocking(move || library::select(&id)).await.map_err(|e| e.to_string())??;
+    let _ = lib.vectors.table().await; // open the vector table now rather than on the next question
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn delete_library(id: String) -> Result<(), String> {
+    library::remove(&id)
 }
 
 #[tauri::command]
@@ -293,12 +383,15 @@ pub struct ExportSource {
     pub index: u32,
     pub article_title: String,
     pub section_path: String,
+    /// From the user's own documents, so not Wikipedia's to credit.
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Save a note as Markdown in ~/Downloads and reveal it in Finder. Cited passages are listed
 /// under "Sources" with their Wikipedia revision links and licence, which CC BY-SA requires once
 /// the text leaves the app. Returns the saved path.
-#[tauri::command]
+#[tauri::command(async)]
 fn export_markdown(title: String, content: String, sources: Vec<ExportSource>) -> Result<String, String> {
     let downloads = std::env::var_os("HOME")
         .map(|h| std::path::PathBuf::from(h).join("Downloads"))
@@ -330,6 +423,10 @@ fn export_document(title: &str, content: &str, sources: &[ExportSource]) -> Stri
         } else {
             format!(", section “{}”", s.section_path)
         };
+        if s.own {
+            out.push_str(&format!("[{}] “{}”{}. Your own source.\n", s.index, s.article_title, section));
+            continue;
+        }
         match library::attribution_for(&s.article_title) {
             Some(a) => out.push_str(&format!(
                 "[{}] Wikipedia contributors, “{}”{} (revision {}), {}. Adapted; licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).\n",
@@ -367,11 +464,15 @@ fn unique_path(dir: &std::path::Path, stem: &str, ext: &str) -> std::path::PathB
         .unwrap_or(first)
 }
 
-/// Open a source or licence page in the user's browser. Only these sites, so the webview can't
+/// Open a source page, a licence or the project's GitHub page in the user's browser. Only these sites, so the webview can't
 /// be used to open arbitrary URLs.
 #[tauri::command]
 fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    const ALLOWED: [&str; 2] = ["https://en.wikipedia.org/", "https://creativecommons.org/"];
+    const ALLOWED: [&str; 3] = [
+        "https://en.wikipedia.org/",
+        "https://creativecommons.org/",
+        "https://github.com/Aanuszkiewicz/Alexandria/",
+    ];
     if !ALLOWED.iter().any(|p| url.starts_with(p)) {
         return Err("That link can't be opened.".into());
     }
@@ -379,10 +480,10 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
     tauri_plugin_shell::ShellExt::shell(&app).open(url, None).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
-    let hits = open_tantivy()
-        .and_then(|s| s.get_article_chunks_by_title(&title).ok())
+    let hits = library::active()
+        .and_then(|l| l.index.get_article_chunks_by_title(&title).ok())
         .unwrap_or_default();
 
     // Long sections are stored as overlapping windows; stitch consecutive windows back together.
@@ -412,6 +513,8 @@ fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
 
 #[derive(Debug, Deserialize)]
 pub struct ChatRequest {
+    /// Chosen by the UI; pass it to `cancel_generation` to stop this answer.
+    pub id: String,
     pub query: String,
     #[serde(default)]
     pub history: Vec<generation::ChatTurnMessage>,
@@ -426,16 +529,61 @@ pub struct ChatRequest {
 /// them inside the message instead of failing the whole call.
 #[tauri::command]
 async fn stream_chat(request: ChatRequest, on_event: tauri::ipc::Channel<String>) -> Result<(), String> {
-    let gen_id = generation::begin_generation();
-
-    let engine = match sidecar::ensure_engine().await {
-        Ok(h) => h,
-        Err(e) => {
-            on_event.emit(StreamEvent::Error(e));
-            return Ok(());
-        }
+    use futures::FutureExt;
+    let ticket = generation::Request::begin(&request.id);
+    // A panic while streaming would otherwise drop this command silently and leave the UI
+    // waiting forever; report it in-band so the message ends with an error instead.
+    let work = std::panic::AssertUnwindSafe(answer(&request, &on_event)).catch_unwind();
+    let result = tokio::select! {
+        _ = ticket.cancelled() => return Ok(()),
+        r = work => r.unwrap_or_else(|_| Err("Something went wrong while writing this answer. Please try again.".into())),
     };
+    if let Err(e) = result {
+        log::error!("[Chat] {}", logging::clip(&e, 200));
+        on_event.emit(StreamEvent::Error(e));
+    }
+    Ok(())
+}
 
+/// Write one answer, starting over where that saves it from failing: the user switched models,
+/// the engine died, or the prompt turned out too long for the model.
+async fn answer(request: &ChatRequest, sink: &dyn EventSink) -> Result<(), String> {
+    let _turn = generation::take_turn(sink).await;
+    let mut engine_restarts = 0;
+    let mut shrink = 0u32;
+    loop {
+        // On its own task: pressing Stop while a model loads must not abort the load.
+        if sidecar::engine_status().state != "ready" {
+            sink.emit(StreamEvent::Status("loading".into()));
+        }
+        let engine = tokio::spawn(sidecar::ensure_engine()).await.map_err(|e| e.to_string())??;
+        sink.emit(StreamEvent::Status("writing".into()));
+        if let Some(name) = engine.display_name() {
+            sink.emit(StreamEvent::Model(name));
+        }
+        let (messages, opts) = prepare(request, &engine, shrink);
+        let err = match engine.client().stream_chat(&messages, &opts, sink).await {
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
+        if engine.is_stale() {
+            sink.emit(StreamEvent::Restart("model".into()));
+        } else if generation::is_context_overflow(&err) && shrink < 3 {
+            shrink += 1;
+            sink.emit(StreamEvent::Restart("length".into()));
+        } else if engine.model.is_some() && engine_restarts == 0 && !sidecar::built_in_alive().await {
+            engine_restarts += 1;
+            log::warn!("[Chat] engine died mid-answer, restarting it: {}", err);
+            sink.emit(StreamEvent::Restart("engine".into()));
+        } else {
+            return Err(err);
+        }
+    }
+}
+
+/// Build the prompt for `engine`'s model. Each `shrink` step halves what earlier turns and
+/// attachments may take up; the sources and the question always stay.
+fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -> (Vec<generation::ChatTurnMessage>, generation::GenerationOptions) {
     let grounded = request.passages.as_ref().map(|p| !p.is_empty()).unwrap_or(false);
     let sources: Option<Vec<generation::prompt::PromptSource>> = request.passages.as_ref().map(|ps| {
         ps.iter()
@@ -454,31 +602,27 @@ async fn stream_chat(request: ChatRequest, on_event: tauri::ipc::Channel<String>
         .map(|n| generation::prompt::Attachment { title: &n.title, content: &n.content });
 
     // Leave room for sources, history and the answer: ~35% of the context for attachments.
-    let budget = (engine.context_window() as usize * 4 * 35 / 100).clamp(4_000, 60_000);
-    let messages = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), &request.history, budget);
+    let budget = (engine.context_window() as usize * 4 * 35 / 100).clamp(4_000, 60_000) >> shrink;
+    let history = &request.history[if shrink > 1 { request.history.len() } else { request.history.len().saturating_sub(6 >> (2 * shrink)) }..];
+    let messages = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), history, budget);
 
     let (reasoning, family) = engine
         .model
         .as_ref()
         .map(|m| (m.reasoning, m.family.clone()))
         .unwrap_or((models::ReasoningMode::None, String::new()));
-    let opts = generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family);
-
-    // A panic while streaming would otherwise drop this command silently and leave the UI
-    // waiting forever; report it in-band so the message ends with an error instead.
-    use futures::FutureExt;
-    let client = engine.client();
-    match std::panic::AssertUnwindSafe(client.stream_chat(&messages, &opts, gen_id, &on_event)).catch_unwind().await {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => on_event.emit(StreamEvent::Error(e)),
-        Err(_) => on_event.emit(StreamEvent::Error("Something went wrong while writing this answer. Please try again.".into())),
-    }
-    Ok(())
+    (messages, generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family))
 }
 
 #[tauri::command]
-fn cancel_generation() {
-    generation::cancel_generation();
+fn cancel_generation(id: String) {
+    generation::cancel_generation(&id);
+}
+
+/// Push engine status changes to the UI as they happen.
+#[tauri::command]
+fn watch_engine(on_change: tauri::ipc::Channel<sidecar::EngineStatus>) {
+    sidecar::watch_status(on_change);
 }
 
 #[tauri::command]
@@ -513,6 +657,11 @@ fn delete_notebook(id: String) -> Result<(), String> {
 #[tauri::command]
 fn list_chat_threads(notebook_id: String) -> Result<Vec<ChatThreadRecord>, String> {
     get_state_store().list_chat_threads(&notebook_id)
+}
+
+#[tauri::command(async)]
+fn list_all_chats() -> Result<Vec<storage::state::ChatSummary>, String> {
+    get_state_store().list_all_chats()
 }
 
 #[tauri::command]
@@ -558,6 +707,79 @@ fn get_project_note(id: String) -> Result<Option<ProjectNoteRecord>, String> {
 #[tauri::command]
 fn delete_project_note(id: String) -> Result<(), String> {
     get_state_store().delete_project_note(&id)
+}
+
+/// Add a document to a notebook. The file is the raw request body; `x-notebook` and `x-filename`
+/// (percent-encoded) say what it is, and `x-replace: 1` updates a source of the same name.
+#[tauri::command]
+async fn add_user_source(request: tauri::ipc::Request<'_>) -> Result<sources::UserSource, String> {
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_default();
+    let (notebook, filename, replace) = (header("x-notebook"), header("x-filename"), header("x-replace") == "1");
+    let bytes: Vec<u8> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b.clone(),
+        // Webviews that can't send binary fall back to a JSON array of bytes.
+        tauri::ipc::InvokeBody::Json(v) => serde_json::from_value(v.clone()).map_err(|_| "The file couldn't be read.")?,
+    };
+    if notebook.is_empty() || filename.is_empty() {
+        return Err("The file couldn't be read.".into());
+    }
+    let added = tokio::task::spawn_blocking(move || sources::add(get_state_store(), &notebook, &filename, &bytes, replace))
+        .await
+        .map_err(|_| "That file couldn't be read.".to_string())??;
+    sources::start_indexing();
+    Ok(added)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tauri::command(async)]
+fn list_user_sources(notebook_id: String) -> Result<Vec<sources::UserSource>, String> {
+    sources::list(get_state_store(), &notebook_id)
+}
+
+#[tauri::command(async)]
+fn delete_user_source(id: String) -> Result<(), String> {
+    sources::remove(get_state_store(), &id)
+}
+
+/// An own source in full, in the same shape as a library article.
+#[tauri::command(async)]
+fn get_user_source(id: String) -> Result<FullArticleRecord, String> {
+    let (title, sections) = sources::get(get_state_store(), &id)?.unwrap_or_default();
+    let sections: Vec<FullArticleSection> =
+        sections.into_iter().map(|s| FullArticleSection { section_path: s.section, text: s.text }).collect();
+    let full_text = sections.iter().map(|s| format!("## {}\n\n{}", s.section_path, s.text)).collect::<Vec<_>>().join("\n\n");
+    Ok(FullArticleRecord { found: !sections.is_empty(), title, sections, full_text, attribution: None })
+}
+
+/// Text describing this installation and what it logged, for the user to read and send themselves.
+#[tauri::command(async)]
+fn get_problem_report() -> String {
+    logging::report()
+}
+
+/// Record an unexpected error in the interface.
+#[tauri::command]
+fn log_ui_error(message: String) {
+    log::error!("[UI] {}", logging::clip(&message, 300));
 }
 
 #[tauri::command]
@@ -747,7 +969,11 @@ async fn download_model(model_id: String) -> Result<(), String> {
     }
 
     let downloads = get_active_downloads();
-    let default_bytes = (model.size_gb * 1_000_000_000.0) as u64;
+    if model.sha256.is_empty() {
+        return Err(format!("{} is no longer available to download.", model.name));
+    }
+    let default_bytes = model.size;
+    let expected_sha = model.sha256.clone();
     let already = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     {
         let mut guard = downloads.write().await;
@@ -783,10 +1009,28 @@ async fn download_model(model_id: String) -> Result<(), String> {
         // times before giving up, and keep the partial file so "Get" picks up where it stopped.
         const MAX_ATTEMPTS: u32 = 8;
         let mut attempt = 0;
+        let mut mismatches = 0;
         loop {
             attempt += 1;
             match fetch_model_attempt(&client, &url, &part_path, default_bytes, &downloads_clone, &mid, &cancel_rx).await {
-                ModelFetch::Done => break,
+                ModelFetch::Done => {
+                    let file = part_path.clone();
+                    let sha = tokio::task::spawn_blocking(move || library::sha256_file(&file)).await;
+                    match sha.map_err(|e| e.to_string()).and_then(|r| r) {
+                        Ok((_, sha)) if sha == expected_sha => break,
+                        Ok(_) => {
+                            log::warn!("[Models] {} didn't match its published checksum", mid);
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            mismatches += 1;
+                            // Once can be a partial file left by an older version: start clean.
+                            if mismatches > 1 {
+                                let msg = "The download didn't match its published checksum, so it was deleted. Please try again.";
+                                return fail_download(&downloads_clone, &mid, msg.into(), None).await;
+                            }
+                        }
+                        Err(e) => return fail_download(&downloads_clone, &mid, e, None).await,
+                    }
+                }
                 ModelFetch::Cancelled => {
                     let _ = tokio::fs::remove_file(&part_path).await;
                     downloads_clone.write().await.remove(&mid);
@@ -832,7 +1076,7 @@ async fn download_model(model_id: String) -> Result<(), String> {
         let wanted = models::resolve_active_model().map(|m| m.id);
         let running = status.model_id.filter(|_| status.state == "ready" || status.state == "loading");
         if wanted.is_some() && wanted != running {
-            sidecar::restart_engine().await;
+            sidecar::switch_engine();
         }
     });
 
@@ -867,7 +1111,8 @@ async fn delete_model(model_id: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Persist the choice and reload the engine in the background. Poll `get_engine_status`.
+/// Use this model for every chat, old and new, from now on. Chats don't store a model, so there is
+/// nothing to update per chat; answers being written start over on the new model.
 #[tauri::command]
 async fn switch_active_model(model_id: String) -> Result<String, String> {
     let model = models::find(&model_id).ok_or_else(|| format!("Unknown model id: {}", model_id))?;
@@ -875,7 +1120,10 @@ async fn switch_active_model(model_id: String) -> Result<String, String> {
         return Err(format!("{} isn't downloaded yet.", model.name));
     }
     models::persist_active_model(&model_id)?;
-    tauri::async_runtime::spawn(sidecar::restart_engine());
+    let running = sidecar::engine_status();
+    if running.state != "ready" || running.model_id.as_deref() != Some(model_id.as_str()) {
+        sidecar::switch_engine();
+    }
     Ok(model.name)
 }
 
@@ -928,8 +1176,19 @@ pub fn run() {
                     Err(e) => log::warn!("[Storage] no app data directory ({}); using fallback", e),
                 }
             }
-            // Load the search encoders (if installed) so the first search doesn't pay for it.
-            tauri::async_runtime::spawn_blocking(retrieval::encoders::warm_up);
+            logging::init();
+            // Open the library and load the search encoders (if installed) so the first search doesn't pay for it.
+            tauri::async_runtime::spawn(async {
+                let lib = tokio::task::spawn_blocking(|| {
+                    let lib = library::active();
+                    retrieval::encoders::warm_up();
+                    lib
+                });
+                if let Ok(Some(lib)) = lib.await {
+                    let _ = lib.vectors.table().await;
+                }
+                sources::start_indexing();
+            });
             // Load the selected model in the background so the first question is fast.
             tauri::async_runtime::spawn(async {
                 if let Err(e) = sidecar::ensure_engine().await {
@@ -947,6 +1206,8 @@ pub fn run() {
             install_search_models,
             get_library_status,
             install_library,
+            select_library,
+            delete_library,
             cancel_library_install,
             open_external,
             export_markdown,
@@ -954,12 +1215,18 @@ pub fn run() {
             stream_chat,
             cancel_generation,
             get_engine_status,
+            watch_engine,
             save_notebook_state,
             load_notebook_state,
             list_notebooks,
             delete_notebook,
             list_chat_threads,
+            list_all_chats,
             save_chat_thread,
+            add_user_source,
+            list_user_sources,
+            delete_user_source,
+            get_user_source,
             delete_chat_thread,
             get_pinned_sources,
             add_pinned_source,
@@ -968,6 +1235,8 @@ pub fn run() {
             save_project_note,
             get_project_note,
             delete_project_note,
+            get_problem_report,
+            log_ui_error,
             get_setting,
             set_setting,
             list_available_models,
@@ -983,8 +1252,9 @@ pub fn run() {
 
     app.run(|_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            // Statics are never dropped, so the child process must be stopped explicitly.
-            tauri::async_runtime::block_on(sidecar::shutdown_engine());
+            // The normal way out. If we never get here (crash, SIGKILL), the leash in `sidecar`
+            // stops the engine instead. Everything else runs inside this process.
+            sidecar::shutdown_now();
         }
     });
 }
@@ -996,14 +1266,16 @@ mod article_tests {
     #[test]
     fn export_adds_title_and_sorted_sources() {
         let srcs = vec![
-            super::ExportSource { index: 2, article_title: "Zzz unknown".into(), section_path: "History".into() },
-            super::ExportSource { index: 1, article_title: "Yyy unknown".into(), section_path: "Lead Section".into() },
+            super::ExportSource { index: 2, article_title: "Zzz unknown".into(), section_path: "History".into(), own: false },
+            super::ExportSource { index: 1, article_title: "Yyy unknown".into(), section_path: "Lead Section".into(), own: false },
+            super::ExportSource { index: 3, article_title: "Report".into(), section_path: "Page 4".into(), own: true },
         ];
         let doc = super::export_document("My note", "Body [1] and [2].", &srcs);
         assert!(doc.starts_with("# My note\n\nBody"));
         let i1 = doc.find("[1] Wikipedia contributors, “Yyy unknown”.").unwrap();
         let i2 = doc.find("[2] Wikipedia contributors, “Zzz unknown”, section “History”").unwrap();
         assert!(i1 < i2);
+        assert!(doc.contains("[3] “Report”, section “Page 4”. Your own source."));
         assert!(doc.contains("CC BY-SA 4.0"));
         assert_eq!(super::safe_filename("a/b: c?"), "a b c");
         assert_eq!(super::safe_filename("..."), "Untitled");
@@ -1014,5 +1286,116 @@ mod article_tests {
         assert_eq!(merge_overlapping("a b c d e", "d e f g"), "a b c d e f g");
         assert_eq!(merge_overlapping("one two", "three four"), "one two\n\nthree four");
         assert_eq!(merge_overlapping("x y", "x y"), "x y");
+    }
+}
+
+/// Whole answers against the installed models. Slow; needs two downloaded models:
+/// `cargo test --lib answer_tests -- --ignored --nocapture`
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<(Instant, StreamEvent)>>>);
+    impl EventSink for Log {
+        fn emit(&self, ev: StreamEvent) {
+            self.0.lock().unwrap().push((Instant::now(), ev));
+        }
+    }
+    impl Log {
+        fn tokens(&self) -> usize {
+            self.0.lock().unwrap().iter().filter(|(_, e)| matches!(e, StreamEvent::Token(_))).count()
+        }
+        fn models(&self) -> Vec<String> {
+            self.0.lock().unwrap().iter().filter_map(|(_, e)| if let StreamEvent::Model(m) = e { Some(m.clone()) } else { None }).collect()
+        }
+        fn restarts(&self) -> Vec<String> {
+            self.0.lock().unwrap().iter().filter_map(|(_, e)| if let StreamEvent::Restart(r) = e { Some(r.clone()) } else { None }).collect()
+        }
+        async fn wait_for_tokens(&self, n: usize) {
+            for _ in 0..1200 {
+                if self.tokens() >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("no answer started");
+        }
+    }
+
+    fn ask(query: &str) -> ChatRequest {
+        ChatRequest { id: query.into(), query: query.into(), history: vec![], passages: None, referenced_note: None, think: false }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn answers_survive_model_switches_and_engine_crashes() {
+        let original = models::resolve_active_model().map(|m| m.id);
+        let other = models::catalog()
+            .into_iter()
+            .find(|m| Some(&m.id) != original.as_ref() && models::is_installed(m))
+            .expect("needs a second downloaded model");
+        sidecar::ensure_engine().await.unwrap();
+
+        // Switching mid-answer: starts over on the new model instead of failing.
+        let log = Log::default();
+        let (l, started) = (log.clone(), Instant::now());
+        let task = tokio::spawn(async move { answer(&ask("Describe the city of Rome in three sentences."), &l).await });
+        log.wait_for_tokens(5).await;
+        println!("first words after {:?}", log.0.lock().unwrap().iter().find(|(_, e)| matches!(e, StreamEvent::Token(_))).unwrap().0 - started);
+        let switched = Instant::now();
+        switch_active_model(other.id.clone()).await.unwrap();
+        let result = task.await.unwrap();
+        println!("switch to finished answer: {:?}; models {:?}", switched.elapsed(), log.models());
+        if let Some(id) = &original {
+            models::persist_active_model(id).unwrap();
+        }
+        result.unwrap();
+        assert_eq!(log.restarts(), ["model"]);
+        assert_eq!(log.models().last(), Some(&other.name));
+
+        // The engine crashing mid-answer: restarted once, and the answer completes.
+        let log = Log::default();
+        let l = log.clone();
+        let task = tokio::spawn(async move { answer(&ask("Describe the city of Paris in three sentences."), &l).await });
+        log.wait_for_tokens(5).await;
+        sidecar::crash_for_test();
+        let result = task.await.unwrap();
+        println!("after crash: {:?} {:?}", log.restarts(), result);
+        result.unwrap();
+        assert_eq!(log.restarts(), ["engine"]);
+        sidecar::shutdown_now();
+    }
+}
+
+/// Needs the network and `ALEXANDRIA_DATA_DIR` pointing at a scratch folder whose `models/` holds
+/// a `.part` file for the model named in `DOWNLOAD_TEST_MODEL`:
+/// `cargo test --lib download_tests -- --ignored --nocapture`
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore]
+    async fn resumed_download_is_verified() {
+        let id = std::env::var("DOWNLOAD_TEST_MODEL").unwrap();
+        let model = models::find(&id).unwrap();
+        let part = models::models_dir().join(format!("{}.part", model.filename));
+        let before = std::fs::metadata(&part).unwrap().len();
+        let started = std::time::Instant::now();
+        download_model(id.clone()).await.unwrap();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let st = get_active_downloads().read().await.get(&id).cloned().unwrap();
+            let now = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            if st.is_complete || st.error.is_some() || now + 1_000_000 < before {
+                println!("after {:?}: complete={} error={:?} installed={} part {} -> {}", started.elapsed(), st.is_complete, st.error, models::is_installed(&model), before, now);
+                cancel_model_download(id).await.unwrap();
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 100, "stuck: {:?}", st);
+        }
     }
 }

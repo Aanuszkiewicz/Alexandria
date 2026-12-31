@@ -8,17 +8,17 @@ import { NotebookCanvas, ViewMode } from './components/editor/NotebookCanvas';
 import { ResearchChat } from './components/chat/ResearchChat';
 import { SourceNoteCanvas } from './components/evidence/SourceNoteCanvas';
 import { NotebooksModal } from './components/notebooks/NotebooksModal';
-import { ProfileModal } from './components/profile/ProfileModal';
+import { ProfileModal, SettingsTab } from './components/profile/ProfileModal';
 import { SetupScreen, loadSetupState, needsSetup } from './components/setup/SetupScreen';
 import { IconButton, Tip } from './components/common/Tooltip';
 import {
-  ChatAttachment, ChatMessage, ChatThread, CitationEvidence, EngineStatus, FullArticleRecord,
-  HardwareProfile, NotebookSummary, PinnedSource, ProjectNote, SourceScope,
+  ChatSummary, CitationEvidence, EngineStatus, FullArticleRecord,
+  HardwareProfile, NotebookSummary, PinnedSource, ProjectNote, SourceScope, UserSource,
 } from './types';
 import { api } from './services/tauri';
 import { useTheme } from './lib/theme';
 import { DragPayload } from './lib/dnd';
-import { registerPassages, remapCitations, titleFromQuestion } from './lib/citations';
+import { chatStore, draftKey, selectEvidence, uid, useChats } from './lib/chatStore';
 
 const WELCOME_MARKDOWN = `# My first notebook
 
@@ -30,7 +30,7 @@ Ask a question in the chat on the right. Answers cite your library like this [1]
 `;
 
 type DocRef = { kind: 'notebook' | 'note'; id: string };
-type ActiveSource = { title: string; evidence?: CitationEvidence; article?: FullArticleRecord; mode: 'passage' | 'full' };
+type ActiveSource = { title: string; /** Set for the user's own sources. */ sourceId?: string; evidence?: CitationEvidence; article?: FullArticleRecord; mode: 'passage' | 'full' };
 type SaveState = 'saved' | 'saving' | 'unsaved';
 
 const LS = {
@@ -45,8 +45,6 @@ const LS = {
   order: (kind: 'notes' | 'pins', nb: string) => `alexandria_order_${kind}_${nb}`,
 };
 
-const nowTime = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const uid = (p: string) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 function applyOrder<T extends { id: string }>(items: T[], key: string): T[] {
   try {
@@ -63,19 +61,6 @@ function saveOrder(items: { id: string }[], key: string) {
   localStorage.setItem(key, JSON.stringify(items.map((i) => i.id)));
 }
 
-/** Follow-ups like "what about its causes?" retrieve badly on their own. */
-function retrievalQuery(query: string, history: ChatMessage[]): string {
-  const prevUser = [...history].reverse().find((m) => m.role === 'user')?.content;
-  if (!prevUser) return query;
-  const tokens = query.trim().split(/\s+/);
-  // A follow-up that names its own subject ("Next stop is the Colosseum. What happened there?")
-  // stands alone: prepending the previous question would drown that subject out of the search.
-  const namesSubject = tokens.slice(1).some((w) => /^[A-Z][a-z]/.test(w.replace(/^[^A-Za-z]+/, '')));
-  if (namesSubject) return query;
-  const anaphoric = /\b(it|its|they|them|their|this|that|these|those|he|she|his|her|there|then)\b/i.test(query);
-  return tokens.length <= 8 || anaphoric ? `${prevUser} ${query}` : query;
-}
-
 export const App: React.FC = () => {
   const theme = useTheme();
 
@@ -85,9 +70,9 @@ export const App: React.FC = () => {
   const [notebookId, setNotebookId] = useState<string>('');
   const [notes, setNotes] = useState<ProjectNote[]>([]);
   const [pins, setPins] = useState<PinnedSource[]>([]);
-  const [threads, setThreads] = useState<ChatThread[]>([]);
-  const [threadId, setThreadId] = useState<string | null>(null);
-  const [evidence, setEvidence] = useState<Record<number, CitationEvidence>>({});
+  const [userSources, setUserSources] = useState<UserSource[]>([]);
+  const threadId = useChats((s) => s.activeId);
+  const evidence = useChats(selectEvidence(notebookId));
 
   const [doc, setDoc] = useState<DocRef>({ kind: 'notebook', id: '' });
   const [docContent, setDocContent] = useState('');
@@ -100,35 +85,41 @@ export const App: React.FC = () => {
   const [grounded, setGrounded] = useState(() => localStorage.getItem(LS.grounded) !== 'false');
   const [think, setThink] = useState(() => localStorage.getItem(LS.think) === 'true');
   const [scope, setScope] = useState<SourceScope>('all');
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [isGenerating, setIsGenerating] = useState(false);
 
   const [chatCollapsed, setChatCollapsed] = useState(() => localStorage.getItem(LS.chatCollapsed) === 'true');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(LS.sidebarCollapsed) === 'true');
   const [notebooksOpen, setNotebooksOpen] = useState(false);
-  const [modelsOpen, setModelsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [chatListOpen, setChatListOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
 
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [engine, setEngine] = useState<EngineStatus>({ state: 'idle' });
   const [corpusPassages, setCorpusPassages] = useState(0);
+  const [libraryTitle, setLibraryTitle] = useState<string>();
   const [toast, setToast] = useState<string | null>(null);
 
   // Refs mirror state for async callbacks that must not see stale values.
   const docRef = useRef(doc);
-  const evidenceRef = useRef(evidence);
-  const threadsRef = useRef(threads);
   const pendingSave = useRef<{ doc: DocRef; content: string } | null>(null);
   const saveTimer = useRef<number | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const notebookIdRef = useRef(notebookId);
   useEffect(() => { docRef.current = doc; }, [doc]);
-  useEffect(() => { evidenceRef.current = evidence; }, [evidence]);
-  useEffect(() => { threadsRef.current = threads; }, [threads]);
+  useEffect(() => { notebookIdRef.current = notebookId; }, [notebookId]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  useEffect(() => { api.onSaveFailure(showToast); }, [showToast]);
+
+  const refreshLibrary = useCallback(async () => {
+    const st = await api.getLibraryStatus();
+    setCorpusPassages(st.passages);
+    setLibraryTitle(st.title);
   }, []);
 
   // Persist small UI preferences
@@ -138,7 +129,10 @@ export const App: React.FC = () => {
   useEffect(() => { localStorage.setItem(LS.sidebarCollapsed, String(sidebarCollapsed)); }, [sidebarCollapsed]);
   useEffect(() => { localStorage.setItem(LS.viewMode, viewMode); }, [viewMode]);
   useEffect(() => { if (notebookId) localStorage.setItem(LS.scope(notebookId), scope); }, [scope, notebookId]);
-  useEffect(() => { if (notebookId && threadId) localStorage.setItem(LS.thread(notebookId), threadId); }, [threadId, notebookId]);
+  useEffect(() => {
+    const t = threadId ? chatStore.get().threads[threadId] : undefined;
+    if (t) localStorage.setItem(LS.thread(t.notebookId), t.id);
+  }, [threadId]);
 
   // ------------------------------------------------------------------ saving
   const notebooksRef = useRef(notebooks);
@@ -157,20 +151,23 @@ export const App: React.FC = () => {
     pendingSave.current = null;
     setSaveState('saving');
     const ts = Date.now();
+    let ok = true;
     if (pending.doc.kind === 'notebook') {
       const nb = notebooksRef.current.find((n) => n.id === pending.doc.id);
       if (nb) {
-        await api.saveNotebook({ id: nb.id, title: nb.title, content: pending.content, created_at: nb.createdAt, updated_at: ts });
+        ok = await api.saveNotebook({ id: nb.id, title: nb.title, content: pending.content, created_at: nb.createdAt, updated_at: ts });
         setNotebooks((prev) => prev.map((n) => (n.id === nb.id ? { ...n, content: pending.content, updatedAt: ts } : n)));
       }
     } else {
       const note = notesRef.current.find((n) => n.id === pending.doc.id);
       if (note) {
         const updated = { ...note, content: pending.content, updatedAt: new Date(ts).toISOString() };
-        await api.saveNote(updated);
+        ok = await api.saveNote(updated);
         setNotes((prev) => prev.map((n) => (n.id === note.id ? updated : n)));
       }
     }
+    // Not saved: keep the edit so the next save (typing, ⌘S, leaving the page) retries it.
+    if (!ok && !pendingSave.current) pendingSave.current = pending;
     setSaveState(pendingSave.current ? 'unsaved' : 'saved');
   }, []);
 
@@ -179,55 +176,40 @@ export const App: React.FC = () => {
     pendingSave.current = { doc: docRef.current, content };
     setSaveState('unsaved');
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => { flushSave(); }, 700);
+    saveTimer.current = window.setTimeout(() => { flushSave(); }, 250);
   }, [flushSave]);
 
   // Flush on window close / reload
   useEffect(() => {
     const onUnload = () => { flushSave(); };
     window.addEventListener('beforeunload', onUnload);
-    return () => window.removeEventListener('beforeunload', onUnload);
+    window.addEventListener('blur', onUnload);
+    return () => { window.removeEventListener('beforeunload', onUnload); window.removeEventListener('blur', onUnload); };
   }, [flushSave]);
 
-  // Evidence registry is per notebook and persisted, so citations in notes survive restarts.
-  const evidenceSaveTimer = useRef<number | null>(null);
-  useEffect(() => {
-    if (!notebookId || booting) return;
-    if (evidenceSaveTimer.current) window.clearTimeout(evidenceSaveTimer.current);
-    evidenceSaveTimer.current = window.setTimeout(() => {
-      api.setSetting(`evidence:${notebookId}`, JSON.stringify(evidence));
-    }, 500);
-  }, [evidence, notebookId, booting]);
-
   // ------------------------------------------------------------------ loading a notebook
-  const loadNotebook = useCallback(async (id: string, list: NotebookSummary[]) => {
+  const loadSeq = useRef(0);
+  const loadNotebook = useCallback(async (id: string, list: NotebookSummary[], openChatId?: string) => {
     const nb = list.find((n) => n.id === id) ?? list[0];
     if (!nb) return;
-    const [record, nbNotes, nbPins, nbThreads, evRaw] = await Promise.all([
+    const seq = ++loadSeq.current;
+    const [record, nbNotes, nbPins, nbSources] = await Promise.all([
       api.loadNotebook(nb.id),
       api.listNotes(nb.id),
       api.listPins(nb.id),
-      api.listThreads(nb.id),
-      api.getSetting(`evidence:${nb.id}`),
+      api.listUserSources(nb.id),
+      chatStore.loadNotebook(nb.id),
     ]);
-
-    let registry: Record<number, CitationEvidence> = {};
-    try { registry = evRaw ? JSON.parse(evRaw) : {}; } catch { registry = {}; }
-    // Older threads carried their sources inline; fold them in so their citations resolve.
-    for (const t of nbThreads) for (const m of t.messages) for (const s of m.sources ?? []) {
-      if (!registry[s.index]) registry[s.index] = s;
-    }
+    if (seq !== loadSeq.current) return; // another notebook was opened meanwhile
 
     const savedThread = localStorage.getItem(LS.thread(nb.id));
     setNotebookId(nb.id);
     localStorage.setItem(LS.lastNotebook, nb.id);
     setNotes(applyOrder(nbNotes, LS.order('notes', nb.id)));
     setPins(applyOrder(nbPins, LS.order('pins', nb.id)));
-    setThreads(nbThreads);
-    setThreadId(nbThreads.find((t) => t.id === savedThread)?.id ?? nbThreads[0]?.id ?? null);
-    setEvidence(registry);
+    setUserSources(nbSources);
+    chatStore.open(chatStore.latestIn(nb.id, openChatId ?? savedThread));
     setScope((localStorage.getItem(LS.scope(nb.id)) as SourceScope) || 'all');
-    setAttachments([]);
     setActiveSource(null);
     setDoc({ kind: 'notebook', id: nb.id });
     setDocContent(record?.content ?? nb.content ?? '');
@@ -237,9 +219,10 @@ export const App: React.FC = () => {
   // ------------------------------------------------------------------ boot
   useEffect(() => {
     (async () => {
-      const [prof, stats] = await Promise.all([api.getHardwareProfile(), api.getCorpusStats()]);
-      setProfile(prof);
-      setCorpusPassages(stats.passages);
+      // None of these hold up the window: notebooks open first.
+      api.getHardwareProfile().then(setProfile);
+      refreshLibrary();
+      chatStore.refreshSummaries();
       // First run (or something was removed): offer the one-time downloads. "Not now" lasts
       // for this session only.
       loadSetupState().then((st) => {
@@ -257,28 +240,28 @@ export const App: React.FC = () => {
       await loadNotebook(localStorage.getItem(LS.lastNotebook) || list[0].id, list);
       setBooting(false);
     })();
-  }, [loadNotebook]);
+  }, [loadNotebook, refreshLibrary]);
 
-  // Engine status: poll quickly while loading, slowly otherwise.
+  // Engine status is pushed as it changes; the slow poll is a safety net.
   useEffect(() => {
     let cancelled = false;
     let timer: number;
+    api.watchEngine((st) => { if (!cancelled) setEngine(st); });
     const tick = async () => {
       const st = await api.getEngineStatus();
       if (cancelled) return;
       setEngine(st);
-      timer = window.setTimeout(tick, st.state === 'loading' || st.state === 'idle' ? 1500 : 8000);
+      timer = window.setTimeout(tick, 8000);
     };
     tick();
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, []);
 
   // ------------------------------------------------------------------ notebooks
-  const switchNotebook = async (id: string) => {
+  const switchNotebook = async (id: string, openChatId?: string) => {
     if (id === notebookId) return;
-    if (isGenerating) await api.cancelGeneration();
     await flushSave();
-    await loadNotebook(id, notebooksRef.current);
+    await loadNotebook(id, notebooksRef.current, openChatId);
   };
 
   const createNotebook = async (title: string) => {
@@ -303,6 +286,7 @@ export const App: React.FC = () => {
 
   const deleteNotebook = async (id: string) => {
     if (id === notebookId) return; // the modal never offers this
+    await chatStore.forgetNotebook(id);
     await api.deleteNotebook(id);
     localStorage.removeItem(LS.order('notes', id));
     localStorage.removeItem(LS.order('pins', id));
@@ -387,7 +371,7 @@ export const App: React.FC = () => {
     }
     await api.deleteNote(id);
     setNotes((prev) => prev.filter((n) => n.id !== id));
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    chatStore.dropAttachment(id);
     if (doc.kind === 'note' && doc.id === id) {
       const content = (await api.loadNotebook(notebookId))?.content ?? '';
       setDoc({ kind: 'notebook', id: notebookId });
@@ -419,6 +403,59 @@ export const App: React.FC = () => {
     }
     if (last) await openDoc({ kind: 'note', id: last.id });
     showToast(readable.length === 1 ? `Imported ${readable[0].name}` : `Imported ${readable.length} files`);
+  };
+
+  // ------------------------------------------------------------------ the user's own sources
+  const refreshSources = useCallback(async () => {
+    const list = await api.listUserSources(notebookId);
+    if (notebookIdRef.current === notebookId) setUserSources(list);
+  }, [notebookId]);
+
+  // Follow background indexing while there's some left to do.
+  const indexing = userSources.some((s) => s.embedded < s.passages);
+  useEffect(() => {
+    if (!indexing) return;
+    const t = window.setInterval(refreshSources, 2000);
+    return () => window.clearInterval(t);
+  }, [indexing, refreshSources]);
+
+  const addSources = async (files: File[]) => {
+    const readable = files.filter((f) => /\.(pdf|md|markdown|txt)$/i.test(f.name));
+    if (!readable.length) {
+      showToast('Sources can be .pdf, .md or .txt files');
+      return;
+    }
+    let added = 0;
+    for (const f of readable) {
+      try {
+        await api.addUserSource(notebookId, f.name, new Uint8Array(await f.arrayBuffer()));
+        added += 1;
+        await refreshSources();
+      } catch (e) {
+        showToast(String(e));
+      }
+    }
+    if (added === readable.length) showToast(added === 1 ? `Added ${readable[0].name}` : `Added ${added} sources`);
+  };
+
+  /** Make a note searchable as a source (a copy; doing it again updates the copy). */
+  const noteToSource = async (id: string) => {
+    const note = notesRef.current.find((n) => n.id === id);
+    if (!note) return;
+    const content = doc.id === id ? docContent : note.content ?? '';
+    try {
+      await api.addUserSource(notebookId, `${note.title}.md`, new TextEncoder().encode(content), true);
+      await refreshSources();
+      showToast(`“${note.title}” is now a source`);
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const removeSource = async (id: string) => {
+    await api.deleteUserSource(id);
+    setActiveSource((s) => (s?.sourceId === id ? null : s));
+    await refreshSources();
   };
 
   // ------------------------------------------------------------------ pinned sources
@@ -461,13 +498,22 @@ export const App: React.FC = () => {
     setActiveSource({ title: article.title || title, evidence: ev, article, mode: ev ? 'passage' : 'full' });
   }, []);
 
-  const openCitation = useCallback((ev: CitationEvidence) => openSource(ev.articleTitle, ev), [openSource]);
+  const openUserSource = useCallback(async (id: string, title: string, ev?: CitationEvidence) => {
+    const article = await api.getUserSource(id);
+    setActiveSource({ title: article.title || title, sourceId: id, evidence: ev, article, mode: ev ? 'passage' : 'full' });
+  }, []);
+
+  const openCitation = useCallback(
+    (ev: CitationEvidence) => (ev.sourceId ? openUserSource(ev.sourceId, ev.articleTitle, ev) : openSource(ev.articleTitle, ev)),
+    [openSource, openUserSource]
+  );
   const openWikiLink = useCallback((title: string) => openSource(title), [openSource]);
 
   // ------------------------------------------------------------------ attachments
   const attach = async (payload: DragPayload) => {
     setChatCollapsed(false);
-    if (attachments.some((a) => a.id === payload.id)) return;
+    const key = draftKey(threadId, notebookId);
+    if (chatStore.get().attachments[key]?.some((a) => a.id === payload.id)) return;
     let content = '';
     let title = payload.title;
     if (payload.kind === 'note') {
@@ -475,7 +521,7 @@ export const App: React.FC = () => {
       else if (payload.id === notebookId) content = (await api.loadNotebook(notebookId))?.content ?? '';
       else content = notesRef.current.find((n) => n.id === payload.id)?.content ?? (await api.getNote(payload.id))?.content ?? '';
     } else {
-      const article = await api.getFullArticle(payload.title);
+      const article = await (payload.sourceId ? api.getUserSource(payload.sourceId) : api.getFullArticle(payload.title));
       if (!article.found) {
         showToast(`"${payload.title}" isn't in your library`);
         return;
@@ -483,145 +529,28 @@ export const App: React.FC = () => {
       title = article.title;
       content = article.fullText;
     }
-    setAttachments((prev) => [...prev, { id: payload.id, kind: payload.kind, title, content }]);
+    chatStore.setAttachments(key, (prev) => [...prev, { id: payload.id, kind: payload.kind, title, content }]);
   };
 
   // ------------------------------------------------------------------ chat
-  const activeThread = threads.find((t) => t.id === threadId) ?? null;
-
-  const updateThread = (id: string, fn: (t: ChatThread) => ChatThread) => {
-    setThreads((prev) => prev.map((t) => (t.id === id ? fn(t) : t)));
+  /** Open a chat from any notebook; moves to its notebook if needed. Answers elsewhere carry on. */
+  const openChat = async (chat: ChatSummary) => {
+    setChatCollapsed(false);
+    if (chat.notebookId === notebookId) chatStore.open(chat.id);
+    else await switchNotebook(chat.notebookId, chat.id);
   };
 
-  const newThread = () => {
-    setThreadId(null); // created lazily on first message
+  /** Next/previous chat in this notebook, in the order the chat list shows. */
+  const stepChat = (by: 1 | -1) => {
+    const mine = chatStore.get().summaries.filter((s) => s.notebookId === notebookId);
+    if (!mine.length) return;
+    const at = mine.findIndex((s) => s.id === threadId);
+    chatStore.open(mine[at === -1 ? 0 : (at + by + mine.length) % mine.length].id);
   };
 
-  const deleteThread = async (id: string) => {
-    await api.deleteThread(id);
-    setThreads((prev) => prev.filter((t) => t.id !== id));
-    if (threadId === id) setThreadId(threadsRef.current.find((t) => t.id !== id)?.id ?? null);
-  };
-
-  const send = async (query: string, opts?: { regenerate?: boolean }) => {
-    if (isGenerating || !query.trim()) return;
-    const pinTitles = pins.map((p) => p.title);
-
-    // 1. Thread + user message
-    let thread = activeThread;
-    if (!thread) {
-      thread = { id: uid('thread'), notebookId, title: titleFromQuestion(query), messages: [], createdAt: Date.now(), updatedAt: Date.now() };
-      setThreads((prev) => [thread!, ...prev]);
-      setThreadId(thread.id);
-    }
-    const threadIdLocal = thread.id;
-
-    let baseMessages = thread.messages;
-    if (opts?.regenerate) {
-      // Drop the last answer; keep the question that produced it.
-      const lastUser = baseMessages.map((m) => m.role).lastIndexOf('user');
-      baseMessages = baseMessages.slice(0, lastUser + 1);
-    } else {
-      const userMsg: ChatMessage = {
-        id: uid('m'),
-        role: 'user',
-        content: query.trim(),
-        timestamp: nowTime(),
-        attachments: attachments.length ? attachments.map((a) => a.title) : undefined,
-      };
-      baseMessages = [...baseMessages, userMsg];
-    }
-    const history = baseMessages
-      .slice(0, -1)
-      .filter((m) => !m.error && m.content.trim())
-      .map((m) => ({ role: m.role, content: m.content }));
-
-    const attachment = attachments.length
-      ? {
-          title: attachments.length === 1 ? attachments[0].title : `${attachments.length} attachments`,
-          content: attachments.map((a) => (attachments.length === 1 ? a.content : `## ${a.title}\n\n${a.content}`)).join('\n\n---\n\n'),
-        }
-      : undefined;
-
-    const assistantId = uid('m');
-    const placeholder: ChatMessage = {
-      id: assistantId,
-      role: 'assistant',
-      content: '',
-      timestamp: nowTime(),
-      mode: grounded ? 'grounded' : 'direct',
-      isStreaming: true,
-    };
-    updateThread(threadIdLocal, (t) => ({ ...t, messages: [...baseMessages, placeholder], updatedAt: Date.now() }));
-    setIsGenerating(true);
-
-    // 2. Retrieve
-    let passages: CitationEvidence[] | null = null;
-    let registered: CitationEvidence[] = [];
-    if (grounded) {
-      passages = await api.searchCorpus(retrievalQuery(query, baseMessages.slice(0, -1)), 6, pinTitles, scope === 'pinned');
-      const { numbered, added } = registerPassages(evidenceRef.current, passages);
-      registered = numbered;
-      if (added.length) {
-        const next = { ...evidenceRef.current };
-        added.forEach((r) => { next[r.index] = r; });
-        evidenceRef.current = next;
-        setEvidence(next);
-      }
-      updateThread(threadIdLocal, (t) => ({
-        ...t,
-        messages: t.messages.map((m) => (m.id === assistantId ? { ...m, sources: registered, noMatches: registered.length === 0 } : m)),
-      }));
-    }
-
-    // 3. Stream (batched to one render per frame)
-    let raw = '';
-    let reasoning = '';
-    let frame = 0;
-    const citeMap = registered.map((r) => r.index);
-    const flush = () => {
-      frame = 0;
-      const content = remapCitations(raw, citeMap);
-      updateThread(threadIdLocal, (t) => ({
-        ...t,
-        messages: t.messages.map((m) => (m.id === assistantId ? { ...m, content, reasoning } : m)),
-      }));
-    };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(flush); };
-
-    const result = await api.streamChat(
-      { query: query.trim(), history, passages, attachment, think },
-      {
-        onToken: (t) => { raw += t; schedule(); },
-        onReasoning: (t) => { reasoning += t; schedule(); },
-      }
-    );
-    if (frame) cancelAnimationFrame(frame);
-
-    const final: ChatMessage = {
-      ...placeholder,
-      content: remapCitations(result.answer || raw, citeMap).trim(),
-      reasoning: (result.reasoning || reasoning).trim() || undefined,
-      sources: grounded ? registered : undefined,
-      noMatches: grounded && registered.length === 0,
-      error: result.error && !(result.answer || raw).trim() ? result.error : undefined,
-      isStreaming: false,
-    };
-    const finalMessages = [...baseMessages, final];
-    const latest = threadsRef.current.find((t) => t.id === threadIdLocal) ?? thread;
-    const saved: ChatThread = { ...latest, messages: finalMessages, updatedAt: Date.now() };
-    setThreads((prev) => prev.map((t) => (t.id === threadIdLocal ? saved : t)));
-    setIsGenerating(false);
-    if (!opts?.regenerate) setAttachments([]);
-    await api.saveThread(saved);
-  };
-
-  const stop = () => { api.cancelGeneration(); };
-
-  const regenerate = () => {
-    const lastUser = [...(activeThread?.messages ?? [])].reverse().find((m) => m.role === 'user');
-    if (lastUser) send(lastUser.content, { regenerate: true });
-  };
+  const ask = (query: string, regenerate = false) => chatStore.send({
+    notebookId, query, grounded, think, pinTitles: pins.map((p) => p.title), onlyMySources: scope === 'pinned', regenerate,
+  });
 
   const insertIntoDoc = (text: string) => {
     setActiveSource(null);
@@ -632,10 +561,15 @@ export const App: React.FC = () => {
   };
 
   // ------------------------------------------------------------------ keyboard shortcuts
+  const stepChatRef = useRef(stepChat);
+  stepChatRef.current = stepChat;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'j') { e.preventDefault(); setChatCollapsed((c) => !c); }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); setChatCollapsed(false); setChatListOpen((o) => !o); }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); setChatCollapsed(false); chatStore.open(null); }
+      if (mod && e.shiftKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) { e.preventDefault(); stepChatRef.current(e.code === 'BracketRight' ? 1 : -1); }
       if (mod && e.key === '\\') { e.preventDefault(); setSidebarCollapsed((c) => !c); }
       if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); flushSave(); }
     };
@@ -652,7 +586,7 @@ export const App: React.FC = () => {
     const cited = new Set([...docContent.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])));
     const sources = Object.values(evidence)
       .filter((e) => cited.has(e.index))
-      .map((e) => ({ index: e.index, articleTitle: e.articleTitle, sectionPath: e.sectionPath }));
+      .map((e) => ({ index: e.index, articleTitle: e.articleTitle, sectionPath: e.sectionPath, own: !!e.sourceId }));
     try {
       const path = await api.exportMarkdown(docTitle, docContent, sources);
       showToast(`Saved to ${path.replace(/^.*\/Downloads\//, 'Downloads/')}`);
@@ -695,11 +629,11 @@ export const App: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1">
-          <EnginePill engine={engine} onClick={() => setModelsOpen(true)} />
+          <EnginePill engine={engine} onClick={() => setSettingsTab('models')} />
           <IconButton label={theme.isDark ? 'Light mode' : 'Dark mode'} onClick={theme.toggle}>
             {theme.isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </IconButton>
-          <IconButton label="Models & system" onClick={() => setModelsOpen(true)}>
+          <IconButton label="Models & system" onClick={() => setSettingsTab('models')}>
             <Settings2 className="h-4 w-4" />
           </IconButton>
         </div>
@@ -729,6 +663,14 @@ export const App: React.FC = () => {
             scope={scope}
             onScopeChange={setScope}
             corpusPassages={corpusPassages}
+            libraryTitle={libraryTitle}
+            onChooseLibrary={() => setSettingsTab('library')}
+            userSources={userSources}
+            activeSourceId={activeSource?.sourceId}
+            onAddSources={addSources}
+            onOpenUserSource={openUserSource}
+            onRemoveSource={removeSource}
+            onNoteToSource={noteToSource}
           />
         )}
 
@@ -771,17 +713,17 @@ export const App: React.FC = () => {
                   )}
                   <IconButton
                     label="Use in chat"
-                    onClick={() => attach({ kind: 'article', id: `article:${activeSource.title}`, title: activeSource.title })}
+                    onClick={() => attach({ kind: 'article', id: activeSource.sourceId ?? `article:${activeSource.title}`, title: activeSource.title, sourceId: activeSource.sourceId })}
                   >
                     <MessageSquarePlus className="h-4 w-4" />
                   </IconButton>
-                  <IconButton
+                  {!activeSource.sourceId && <IconButton
                     label={isPinned(activeSource.title) ? 'Unpin source' : 'Pin source'}
                     active={isPinned(activeSource.title)}
                     onClick={() => togglePin(activeSource.title)}
                   >
                     {isPinned(activeSource.title) ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
-                  </IconButton>
+                  </IconButton>}
                 </>
               ) : (
                 <>
@@ -814,6 +756,7 @@ export const App: React.FC = () => {
               onInsertQuote={(text) => insertIntoDoc(text)}
               onPin={() => pinArticle(activeSource.title)}
               isPinned={isPinned(activeSource.title)}
+              own={!!activeSource.sourceId}
             />
           ) : (
             <NotebookCanvas
@@ -828,44 +771,33 @@ export const App: React.FC = () => {
               onWikiLinkClick={openWikiLink}
               onPinArticle={pinArticle}
               pinTitles={pins.map((p) => p.title)}
-              onRegisterEvidence={(ev) => {
-                const { numbered, added } = registerPassages(evidenceRef.current, [ev]);
-                if (added.length) {
-                  const next = { ...evidenceRef.current, [added[0].index]: added[0] };
-                  evidenceRef.current = next;
-                  setEvidence(next);
-                }
-                return numbered[0].index;
-              }}
+              onRegisterEvidence={(ev) => chatStore.register(notebookId, [ev])[0].index}
+              notebookId={notebookId}
             />
           )}
         </main>
 
         <ResearchChat
-          threads={threads}
-          activeThreadId={threadId}
-          onSelectThread={setThreadId}
-          onNewThread={newThread}
-          onDeleteThread={deleteThread}
-          messages={activeThread?.messages ?? []}
-          onSend={send}
-          onStop={stop}
-          onRegenerate={regenerate}
+          notebookId={notebookId}
+          notebooks={notebooks}
+          listOpen={chatListOpen}
+          onListOpenChange={setChatListOpen}
+          onOpenChat={openChat}
+          onSend={ask}
+          onAddSources={addSources}
           onInsert={insertIntoDoc}
           onCitationClick={openCitation}
+          hasOwnSources={userSources.length > 0}
           evidenceRegistry={evidence}
-          isGenerating={isGenerating}
           grounded={grounded}
           onGroundedChange={setGrounded}
           think={think}
           onThinkChange={setThink}
           engine={engine}
-          onOpenModels={() => setModelsOpen(true)}
+          onOpenModels={() => setSettingsTab('models')}
           scope={scope}
           pins={pins}
-          attachments={attachments}
           onAttach={attach}
-          onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
           openDoc={{ id: doc.kind === 'notebook' ? notebookId : doc.id, title: docTitle }}
           collapsed={chatCollapsed}
           onCollapsedChange={setChatCollapsed}
@@ -887,14 +819,16 @@ export const App: React.FC = () => {
         <SetupScreen
           profile={profile}
           onClose={() => { sessionStorage.setItem('setupDismissed', '1'); setSetupOpen(false); }}
-          onChooseModel={() => setModelsOpen(true)}
-          onReady={async () => setCorpusPassages((await api.getCorpusStats()).passages)}
+          onChooseModel={() => setSettingsTab('models')}
+          onReady={refreshLibrary}
         />
       )}
 
       <ProfileModal
-        isOpen={modelsOpen}
-        onClose={() => setModelsOpen(false)}
+        tab={settingsTab}
+        onTabChange={setSettingsTab}
+        onLibraryChanged={refreshLibrary}
+        onClose={() => setSettingsTab(null)}
         profile={profile}
         engine={engine}
         onEngineChange={setEngine}

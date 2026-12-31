@@ -3,11 +3,13 @@
 
 pub mod prompt;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
+use tokio::sync::watch;
 
 use crate::models::ReasoningMode;
 
@@ -23,20 +25,57 @@ pub struct ReferencedNotePayload {
     pub content: String,
 }
 
-/// Monotonic generation counter. A stream stops as soon as the counter moves past its own id,
-/// which happens when a new request starts or `cancel_generation` is called.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Answers in progress, by request id. Each chat has its own request, so stopping one never
+/// touches another.
+static REQUESTS: Mutex<Option<HashMap<String, watch::Sender<bool>>>> = Mutex::new(None);
 
-pub fn begin_generation() -> u64 {
-    GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+/// The engine answers one question at a time; others wait here in order.
+static TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Registered for as long as its answer is being written.
+pub struct Request {
+    id: String,
+    cancelled: watch::Receiver<bool>,
 }
 
-pub fn cancel_generation() {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
+impl Request {
+    pub fn begin(id: &str) -> Self {
+        let (tx, rx) = watch::channel(false);
+        let mut g = REQUESTS.lock().unwrap_or_else(|p| p.into_inner());
+        g.get_or_insert_with(HashMap::new).insert(id.to_string(), tx);
+        Self { id: id.to_string(), cancelled: rx }
+    }
+
+    /// Resolves when the user presses Stop.
+    pub async fn cancelled(&self) {
+        let mut rx = self.cancelled.clone();
+        if rx.wait_for(|c| *c).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
-fn is_current(id: u64) -> bool {
-    GENERATION.load(Ordering::SeqCst) == id
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Some(m) = REQUESTS.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            m.remove(&self.id);
+        }
+    }
+}
+
+pub fn cancel_generation(id: &str) {
+    if let Some(tx) = REQUESTS.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(id)) {
+        let _ = tx.send(true);
+    }
+}
+
+/// Wait for this request's turn, telling the UI if it isn't immediate.
+pub async fn take_turn(sink: &dyn EventSink) -> Option<tokio::sync::SemaphorePermit<'static>> {
+    if let Ok(p) = TURN.try_acquire() {
+        return Some(p);
+    }
+    sink.emit(StreamEvent::Status("queued".into()));
+    TURN.acquire().await.ok()
 }
 
 /// Events sent to the UI over the Tauri channel, serialized as `{"t": "...", "v": "..."}`.
@@ -46,6 +85,18 @@ pub enum StreamEvent {
     Token(String),
     Reasoning(String),
     Error(String),
+    /// What an answer without text yet is waiting for: "queued" | "loading" | "writing".
+    Status(String),
+    /// Name of the model writing this answer.
+    Model(String),
+    /// Discard what was streamed so far: the answer starts over (model switched, engine restarted).
+    Restart(String),
+}
+
+/// Whether an error means the prompt didn't fit the model's context window.
+pub fn is_context_overflow(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("exceed_context_size") || (e.contains("context") && (e.contains("exceed") || e.contains("too long") || e.contains("larger than")))
 }
 
 pub trait EventSink: Send + Sync {
@@ -259,11 +310,11 @@ impl LlamaClient {
     }
 
     /// Stream a completion to `sink`. Returns the final answer text (reasoning excluded).
+    /// To stop early, drop the future: that closes the connection and llama-server stops decoding.
     pub async fn stream_chat(
         &self,
         messages: &[ChatTurnMessage],
         opts: &GenerationOptions,
-        generation_id: u64,
         sink: &dyn EventSink,
     ) -> Result<String, String> {
         let url = format!("{}/v1/chat/completions", self.base_url);
@@ -285,6 +336,7 @@ impl LlamaClient {
         let mut buffer: Vec<u8> = Vec::new();
         let mut answer = String::new();
         let mut filter = ThinkFilter::default();
+        let mut finished = false;
         let emit = |ev: StreamEvent, answer: &mut String| {
             if let StreamEvent::Token(t) = &ev {
                 answer.push_str(t);
@@ -293,10 +345,6 @@ impl LlamaClient {
         };
 
         loop {
-            if !is_current(generation_id) {
-                // Dropping the stream closes the connection, which stops llama-server decoding.
-                return Ok(answer);
-            }
             // Prompt processing on a long context can take a while before the first token.
             let next = tokio::time::timeout(Duration::from_secs(300), stream.next())
                 .await
@@ -321,6 +369,7 @@ impl LlamaClient {
                 if let Some(err) = val.get("error") {
                     return Err(format!("Model error: {}", err));
                 }
+                finished |= val.pointer("/choices/0/finish_reason").map(|r| !r.is_null()).unwrap_or(false);
                 let delta = val.pointer("/choices/0/delta");
                 // llama-server uses `reasoning_content`; Ollama's compat layer uses `reasoning`.
                 for key in ["reasoning_content", "reasoning"] {
@@ -339,6 +388,9 @@ impl LlamaClient {
         }
         for ev in filter.finish() {
             emit(ev, &mut answer);
+        }
+        if !finished {
+            return Err("The model stopped before finishing the answer.".into());
         }
         Ok(answer)
     }
@@ -401,15 +453,14 @@ mod tests {
         assert_eq!(json, r#"{"t":"reasoning","v":"x"}"#);
     }
 
-    #[test]
-    fn generation_ids_invalidate_previous_streams() {
-        let a = begin_generation();
-        assert!(is_current(a));
-        let b = begin_generation();
-        assert!(!is_current(a));
-        assert!(is_current(b));
-        cancel_generation();
-        assert!(!is_current(b));
+    #[tokio::test]
+    async fn stopping_one_chat_leaves_the_others_running() {
+        let (a, b) = (Request::begin("t-a"), Request::begin("t-b"));
+        cancel_generation("t-a");
+        tokio::time::timeout(Duration::from_secs(1), a.cancelled()).await.expect("a was stopped");
+        assert!(tokio::time::timeout(Duration::from_millis(50), b.cancelled()).await.is_err());
+        drop(a);
+        cancel_generation("t-a"); // unknown ids are ignored
     }
 
     #[test]

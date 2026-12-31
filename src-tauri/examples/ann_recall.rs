@@ -2,7 +2,7 @@
 //! `cargo run --release --example ann_recall`.
 use std::time::Instant;
 use alexandria_lib::retrieval::encoders;
-use alexandria_lib::storage::{lance::{KnnMode, LanceStorage}, resolve_data_dir};
+use alexandria_lib::storage::lance::{KnnMode, LanceStorage};
 
 const QUESTIONS: &[&str] = &[
     "why do continents slowly drift apart over millions of years",
@@ -25,7 +25,7 @@ const QUESTIONS: &[&str] = &[
 
 #[tokio::main]
 async fn main() {
-    let lance = LanceStorage::new(resolve_data_dir().join("corpus.lance"));
+    let lance = LanceStorage::new(alexandria_lib::library::active().expect("no library installed").dir.join("corpus.lance"));
     let k = 30;
     let vecs: Vec<Vec<f32>> = QUESTIONS.iter().map(|q| encoders::embed_query(q).unwrap()).collect();
     let mut exact = Vec::new();

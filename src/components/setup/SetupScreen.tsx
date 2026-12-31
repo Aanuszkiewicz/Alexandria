@@ -35,9 +35,11 @@ interface SetupScreenProps {
   onReady: () => void;
 }
 
-export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel, onReady }) => {
+export const SetupScreen: React.FC<SetupScreenProps> = ({ profile, onClose, onChooseModel, onReady }) => {
   const [state, setState] = useState<SetupState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [chosenModel, setChosenModel] = useState<string | null>(null);
+  const [chosenLibrary, setChosenLibrary] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const s = await loadSetupState();
@@ -67,12 +69,20 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel
 
   const { library, search, models } = state;
   const installedModel = models.find((m) => m.isActive && m.isDownloaded) ?? models.find((m) => m.isDownloaded);
-  const model = installedModel ?? models.find((m) => m.isRecommended && !m.legacy) ?? models.find((m) => !m.legacy);
+  const downloading = models.find((m) => m.isDownloading);
+  const model = installedModel ?? downloading ?? models.find((m) => m.id === chosenModel) ?? models.find((m) => m.isRecommended && !m.legacy) ?? models.find((m) => !m.legacy);
   const searchReady = search.embedderInstalled && search.rerankerInstalled;
 
+  const totalRam = profile?.totalRamGb ?? 16;
+  const modelChoices = models.filter((m) => !m.legacy && m.minRamGb <= totalRam);
+  const libraryChoices = library.options.filter((l) => l.isAvailable);
+  const lib = libraryChoices.find((l) => l.id === chosenLibrary) ?? libraryChoices.find((l) => l.id === library.availableId) ?? libraryChoices[0];
+  const bundled = library.availableBundled && (!lib || lib.id === library.availableId);
+  const libSize = lib?.bytes ?? library.availableBytes;
+
   // A library shipped inside the app installs without downloading.
-  const libBytes = library.installed || library.availableBundled ? 0 : library.availableBytes;
-  const libUnpack = library.installed ? 0 : library.availableBytes;
+  const libBytes = library.installed || bundled ? 0 : libSize;
+  const libUnpack = library.installed ? 0 : libSize;
   const searchBytes = searchReady ? 0 : search.totalBytes;
   const modelBytes = model && !model.isDownloaded ? model.sizeGb * GB : 0;
   const totalBytes = libBytes + searchBytes + modelBytes;
@@ -80,12 +90,12 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel
   const needBytes = totalBytes + libUnpack;
   const lowDisk = library.freeDiskBytes !== undefined && library.freeDiskBytes < needBytes + GB;
   const ready = !needsSetup(state);
-  const canStart = !busy && !ready && !lowDisk && (library.installed || library.availableDownloadable);
+  const canStart = !busy && !ready && !lowDisk && (library.installed || !!lib);
 
   const startAll = async () => {
     setError(null);
     try {
-      if (!library.installed && !libraryBusy(library)) await api.installLibrary();
+      if (!library.installed && !libraryBusy(library)) await api.installLibrary(lib?.id);
       if (!searchReady && !search.isInstalling) await api.installSearchModels();
       if (model && !model.isDownloaded && !model.isDownloading) await api.downloadModel(model.id);
     } catch (e) {
@@ -112,21 +122,20 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel
       <ul className="mt-5 divide-y divide-studio-border-subtle rounded-xl border border-studio-border">
         <Step
           icon={<Library className="h-4 w-4" />}
-          title={library.info?.title ?? library.availableTitle ?? 'Library'}
+          title={library.info?.title ?? library.title ?? lib?.title ?? library.availableTitle ?? 'Library'}
           detail={
             library.installed
               ? `${(library.info?.articleCount ?? 0) > 0 ? `${library.info!.articleCount.toLocaleString()} articles · ` : ''}${library.passages.toLocaleString()} passages`
-              : library.availableBundled
-                ? 'Included with Alexandria · Wikipedia’s ~10,000 most essential articles'
-                : library.availableDownloadable
-                  ? 'Wikipedia’s ~10,000 most essential articles, in full'
-                  : 'Not available for download yet'
+              : lib ? `${bundled ? 'Included with Alexandria · ' : ''}${lib.description}` : 'Not available for download yet'
           }
           bytes={libBytes}
           done={library.installed}
           progress={libraryBusy(library) ? (library.stage === 'downloading' && library.bytesTotal ? (library.bytesDone / library.bytesTotal) * 100 : undefined) : undefined}
           stageLabel={library.stage === 'verifying' ? 'Checking…' : library.stage === 'unpacking' ? 'Installing…' : undefined}
           error={library.stage === 'error' ? library.error : library.damaged ? `${library.damaged} It will be reinstalled.` : undefined}
+          action={!library.installed && !libraryBusy(library) && libraryChoices.length > 1 ? (
+            <Choice label="Library" value={lib!.id} onChange={setChosenLibrary} options={libraryChoices.map((l) => ({ id: l.id, name: `${l.title} · ${fmtGb(l.bytes)}` }))} />
+          ) : undefined}
         />
         <Step
           icon={<Search className="h-4 w-4" />}
@@ -140,13 +149,16 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ onClose, onChooseModel
         <Step
           icon={<Brain className="h-4 w-4" />}
           title={model ? model.name : 'Language model'}
-          detail={model ? (installedModel ? 'Writes answers from your sources' : `${model.bestFor} · recommended for this Mac`) : 'No model available'}
+          detail={model ? (installedModel ? 'Writes answers from your sources' : `${model.bestFor}${model.isRecommended ? ' · recommended for this Mac' : ''}`) : 'No model available'}
           bytes={modelBytes}
           done={!!installedModel}
           progress={model?.isDownloading ? model.downloadProgressPct ?? 0 : undefined}
           error={model?.downloadError}
           action={!installedModel && !model?.isDownloading ? (
-            <button onClick={onChooseModel} className="text-2xs text-studio-accent-fg hover:underline">Choose another</button>
+            <span className="flex items-center gap-2">
+              <Choice label="Model" value={model?.id ?? ''} onChange={setChosenModel} options={modelChoices.map((m) => ({ id: m.id, name: `${m.name} · ${fmtGb(m.sizeGb * GB)}` }))} />
+              <button onClick={onChooseModel} className="text-2xs text-studio-accent-fg hover:underline">Compare</button>
+            </span>
           ) : undefined}
         />
       </ul>
@@ -201,6 +213,17 @@ const Shell: React.FC<{ onClose: () => void; children: React.ReactNode }> = ({ o
       {children}
     </div>
   </div>
+);
+
+const Choice: React.FC<{ label: string; value: string; onChange: (id: string) => void; options: { id: string; name: string }[] }> = ({ label, value, onChange, options }) => (
+  <select
+    aria-label={label}
+    value={value}
+    onChange={(e) => onChange(e.target.value)}
+    className="max-w-[230px] rounded-md border border-studio-border bg-studio-bg px-1.5 py-0.5 text-2xs text-studio-text outline-none"
+  >
+    {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+  </select>
 );
 
 const Step: React.FC<{

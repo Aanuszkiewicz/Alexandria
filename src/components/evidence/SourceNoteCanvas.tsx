@@ -14,6 +14,8 @@ interface SourceNoteCanvasProps {
   onInsertQuote: (markdown: string) => void;
   onPin: () => void;
   isPinned: boolean;
+  /** One of the user's own documents, not a Wikipedia article. */
+  own?: boolean;
 }
 
 export function formatSectionPath(path?: string): string {
@@ -25,7 +27,7 @@ const quote = (text: string, title: string, section: string) =>
   `> ${text.trim().replace(/\n+/g, '\n> ')}\n>\n> — [[${title}]], ${formatSectionPath(section)}`;
 
 export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
-  title, evidence, article, mode, onModeChange, onInsertQuote, onPin, isPinned,
+  title, evidence, article, mode, onModeChange, onInsertQuote, onPin, isPinned, own,
 }) => {
   const sections = article?.sections ?? [];
   const highlightRef = useRef<HTMLElement | null>(null);
@@ -47,8 +49,9 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
           {evidence && mode === 'passage' && (
             <p className="mt-1 text-xs text-studio-muted">{formatSectionPath(evidence.sectionPath)}</p>
           )}
-          {!notFound && <Attribution title={title} attribution={article?.attribution} />}
-          {!isPinned && !notFound && (
+          {!notFound && own && <p className="mt-1 text-2xs text-studio-muted">Your source</p>}
+          {!notFound && !own && <Attribution title={title} attribution={article?.attribution} />}
+          {!isPinned && !notFound && !own && (
             <button
               onClick={onPin}
               className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-studio-border px-2 py-1 text-xs text-studio-muted hover:border-studio-accent/40 hover:text-studio-strong"
@@ -60,7 +63,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
 
         {notFound && (
           <div className="rounded-xl border border-dashed border-studio-border p-6 text-sm text-studio-muted">
-            This article isn't in your local library.
+            {own ? 'This source was removed from the notebook.' : "This article isn't in the library you're using."}
           </div>
         )}
 
@@ -69,7 +72,7 @@ export const SourceNoteCanvas: React.FC<SourceNoteCanvasProps> = ({
             <Passage text={evidence.text} onInsert={() => onInsertQuote(quote(evidence.text, title, evidence.sectionPath))} highlighted />
             {sections.length > 1 && (
               <button onClick={() => onModeChange('full')} className="mt-4 text-xs font-medium text-studio-accent-fg hover:underline">
-                Read the full article · {sections.length} sections
+                Read the full {own ? 'document' : 'article'} · {sections.length} sections
               </button>
             )}
           </>

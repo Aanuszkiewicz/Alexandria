@@ -1,9 +1,12 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp, BookOpen, Brain, Check, ChevronDown, ChevronRight, Copy, FileInput, FileText, Library,
-  Loader2, MessageSquare, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCcw, Sparkles, Square, Trash2, X,
+  Loader2, MessageSquare, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCcw, Sparkles, Square, Upload, X,
 } from 'lucide-react';
-import { ChatAttachment, ChatMessage, ChatThread, CitationEvidence, EngineStatus, PinnedSource, SourceScope } from '../../types';
+import { ChatMessage, ChatSummary, CitationEvidence, EngineStatus, NotebookSummary, PinnedSource, SourceScope } from '../../types';
+import { chatStore, draftKey, selectAttachments, useChats } from '../../lib/chatStore';
+import { ChatSwitcher } from './ChatSwitcher';
+import { ModelMenu } from './ModelMenu';
 import { MarkdownMathView } from '../common/MarkdownMathView';
 import { IconButton, Tip } from '../common/Tooltip';
 import { DragPayload, endDrag, hasFiles, isInternalDrag, readDrop } from '../../lib/dnd';
@@ -11,19 +14,16 @@ import { citedIndices, splitThinking } from '../../lib/citations';
 import { formatSectionPath } from '../evidence/SourceNoteCanvas';
 
 interface ResearchChatProps {
-  threads: ChatThread[];
-  activeThreadId: string | null;
-  onSelectThread: (id: string) => void;
-  onNewThread: () => void;
-  onDeleteThread: (id: string) => void;
-  messages: ChatMessage[];
-  onSend: (query: string) => void;
-  onStop: () => void;
-  onRegenerate: () => void;
+  notebookId: string;
+  notebooks: NotebookSummary[];
+  listOpen: boolean;
+  onListOpenChange: (open: boolean) => void;
+  onOpenChat: (chat: ChatSummary) => void;
+  onSend: (query: string, regenerate?: boolean) => void;
+  onAddSources: (files: File[]) => void;
   onInsert: (markdown: string) => void;
   onCitationClick: (evidence: CitationEvidence) => void;
   evidenceRegistry: Record<number, CitationEvidence>;
-  isGenerating: boolean;
   grounded: boolean;
   onGroundedChange: (v: boolean) => void;
   think: boolean;
@@ -32,37 +32,72 @@ interface ResearchChatProps {
   onOpenModels: () => void;
   scope: SourceScope;
   pins: PinnedSource[];
-  attachments: ChatAttachment[];
+  hasOwnSources: boolean;
   onAttach: (payload: DragPayload) => void;
-  onRemoveAttachment: (id: string) => void;
   openDoc: { id: string; title: string };
   collapsed: boolean;
   onCollapsedChange: (v: boolean) => void;
 }
 
+const NO_MESSAGES: ChatMessage[] = [];
+
+/** A function whose identity never changes but always runs the latest version, so memoized
+ *  messages don't re-render with every streamed token. */
+function useStable<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const latest = useRef(fn);
+  latest.current = fn;
+  return useCallback((...args: A) => latest.current(...args), []);
+}
+
 export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
   const {
-    threads, activeThreadId, onSelectThread, onNewThread, onDeleteThread, messages, onSend, onStop, onRegenerate,
-    onInsert, onCitationClick, evidenceRegistry, isGenerating, grounded, onGroundedChange, think, onThinkChange,
-    engine, onOpenModels, scope, pins, attachments, onAttach, onRemoveAttachment, openDoc, collapsed, onCollapsedChange,
+    notebookId, notebooks, listOpen, onListOpenChange, onOpenChat, onSend, onAddSources, evidenceRegistry, grounded, onGroundedChange,
+    think, onThinkChange, engine, scope, pins, hasOwnSources, onAttach, openDoc, collapsed, onCollapsedChange,
   } = props;
 
-  const [input, setInput] = useState('');
-  const [dragOver, setDragOver] = useState(false);
-  const [threadMenu, setThreadMenu] = useState(false);
+  const activeThreadId = useChats((s) => s.activeId);
+  const activeThread = useChats((s) => (s.activeId ? s.threads[s.activeId] : undefined));
+  const isGenerating = useChats((s) => !!s.activeId && !!s.running[s.activeId]);
+  const othersBusy = useChats((s) => Object.keys(s.running).some((id) => id !== s.activeId));
+  const othersUnread = useChats((s) => Object.keys(s.unread).length > 0);
+  const messages = activeThread?.messages ?? NO_MESSAGES;
+
+  // Each chat keeps its own unsent text and attachments.
+  const key = draftKey(activeThreadId, notebookId);
+  const input = useChats((s) => s.drafts[key] ?? '');
+  const attachments = useChats(selectAttachments(key));
+  const setInput = (text: string) => chatStore.setDraft(key, text);
+
+  const onInsert = useStable(props.onInsert);
+  const onCitationClick = useStable(props.onCitationClick);
+  const onOpenModels = useStable(props.onOpenModels);
+  const onNewThread = () => { chatStore.open(null); inputRef.current?.focus(); };
+  const onRegenerate = useStable(() => {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    if (lastUser) onSend(lastUser.content, true);
+  });
+
+  const [dragOver, setDragOver] = useState<'context' | 'files' | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const stickToBottom = useRef(true);
   const dragDepth = useRef(0);
+  /** Where each chat was left: a scroll offset, or absent for the end. */
+  const scrollPositions = useRef(new Map<string, number>());
+  const shownChat = useRef<string | null>(null);
 
-  // Follow the stream only while the user is at the bottom.
+  // Return to where this chat was left; then follow the stream only while the user is at the end.
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
-  useEffect(() => {
-    stickToBottom.current = true;
-  }, [activeThreadId]);
+    if (!el) return;
+    if (shownChat.current !== activeThreadId) {
+      shownChat.current = activeThreadId;
+      const left = activeThreadId ? scrollPositions.current.get(activeThreadId) : undefined;
+      stickToBottom.current = left === undefined;
+      if (left !== undefined) el.scrollTop = left;
+    }
+    if (stickToBottom.current) el.scrollTop = el.scrollHeight;
+  }, [messages, activeThreadId, collapsed]);
 
   // Auto-grow the composer.
   useLayoutEffect(() => {
@@ -77,29 +112,31 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
     if (!q || isGenerating) return;
     stickToBottom.current = true;
     onSend(q);
-    setInput('');
   };
 
   // ------------------------------------------------------------------ drag & drop
   const onDragEnter = (e: React.DragEvent) => {
-    if (hasFiles(e)) return;
     e.preventDefault();
     dragDepth.current += 1;
-    if (isInternalDrag(e)) setDragOver(true);
+    if (hasFiles(e)) setDragOver('files');
+    else if (isInternalDrag(e)) setDragOver('context');
   };
   const onDragOver = (e: React.DragEvent) => {
-    if (hasFiles(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
   };
   const onDragLeave = () => {
     dragDepth.current = Math.max(0, dragDepth.current - 1);
-    if (dragDepth.current === 0) setDragOver(false);
+    if (dragDepth.current === 0) setDragOver(null);
   };
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     dragDepth.current = 0;
-    setDragOver(false);
+    setDragOver(null);
+    if (hasFiles(e)) {
+      onAddSources(Array.from(e.dataTransfer.files));
+      return;
+    }
     const payload = readDrop(e);
     endDrag();
     if (payload) {
@@ -109,12 +146,11 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
     // Plain text (e.g. a selection dragged from the note) goes into the composer.
     const text = e.dataTransfer.getData('text/plain');
     if (text) {
-      setInput((cur) => (cur ? `${cur} ${text}` : text));
+      setInput(input ? `${input} ${text}` : text);
       inputRef.current?.focus();
     }
   };
 
-  const activeThread = threads.find((t) => t.id === activeThreadId);
   const canThink = engine.reasoning === 'toggle';
   const alwaysThinks = engine.reasoning === 'always';
   const noModel = engine.state === 'no_model' || engine.state === 'error';
@@ -137,9 +173,9 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
 
   const placeholder = !grounded
     ? 'Ask the model…'
-    : scope === 'pinned' && pins.length
-      ? `Ask your ${pins.length} pinned source${pins.length === 1 ? '' : 's'}…`
-      : 'Ask your library…';
+    : scope === 'pinned' && (pins.length || hasOwnSources)
+      ? 'Ask your sources…'
+      : hasOwnSources ? 'Ask your library and sources…' : 'Ask your library…';
 
   return (
     <aside
@@ -153,25 +189,30 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
       <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-studio-border px-2">
         <div className="relative min-w-0">
           <button
-            onClick={() => setThreadMenu((o) => !o)}
+            // The list closes on any outside mousedown, which would make this click reopen it.
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseDownCapture={(e) => e.nativeEvent.stopImmediatePropagation()}
+            onClick={() => onListOpenChange(!listOpen)}
+            title="All chats (⌘K)"
             className="flex min-w-0 max-w-[260px] items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-studio-strong hover:bg-studio-card"
           >
             <MessageSquare className="h-3.5 w-3.5 shrink-0 text-studio-muted" />
             <span className="truncate">{activeThread?.title ?? 'New chat'}</span>
-            {threads.length > 0 && <ChevronDown className="h-3 w-3 shrink-0 text-studio-muted" />}
+            <ChevronDown className="h-3 w-3 shrink-0 text-studio-muted" />
+            {othersBusy ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-studio-muted" aria-label="Another chat is answering" />
+              : othersUnread ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-studio-accent" aria-label="New answer in another chat" /> : null}
           </button>
-          {threadMenu && threads.length > 0 && (
-            <ThreadMenu
-              threads={threads}
-              activeId={activeThreadId}
-              onSelect={(id) => { onSelectThread(id); setThreadMenu(false); }}
-              onDelete={onDeleteThread}
-              onClose={() => setThreadMenu(false)}
+          {listOpen && (
+            <ChatSwitcher
+              notebookId={notebookId}
+              notebooks={notebooks}
+              onSelect={(c) => { onListOpenChange(false); onOpenChat(c); }}
+              onClose={() => onListOpenChange(false)}
             />
           )}
         </div>
         <div className="flex items-center">
-          <IconButton label="New chat" onClick={onNewThread} disabled={!activeThreadId}>
+          <IconButton label="New chat" kbd="⌘N" onClick={onNewThread} disabled={!activeThreadId}>
             <Plus className="h-4 w-4" />
           </IconButton>
           <IconButton label="Hide chat" kbd="⌘J" onClick={() => onCollapsedChange(true)}>
@@ -186,6 +227,9 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
         onScroll={(e) => {
           const el = e.currentTarget;
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          if (!activeThreadId) return;
+          if (stickToBottom.current) scrollPositions.current.delete(activeThreadId);
+          else scrollPositions.current.set(activeThreadId, el.scrollTop);
         }}
         className="flex-1 overflow-y-auto px-4 py-4"
       >
@@ -193,6 +237,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
           <EmptyState
             grounded={grounded}
             pins={pins}
+            hasOwnSources={hasOwnSources}
             noModel={noModel}
             onOpenModels={onOpenModels}
             onPick={(q) => submit(q)}
@@ -207,7 +252,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
                   key={m.id}
                   message={m}
                   isLast={i === messages.length - 1}
-                  isGenerating={isGenerating}
+                  isGenerating={isGenerating && i === messages.length - 1}
                   evidenceRegistry={evidenceRegistry}
                   onCitationClick={onCitationClick}
                   onInsert={onInsert}
@@ -229,7 +274,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
                 <span key={a.id} className="flex max-w-[200px] items-center gap-1 rounded-md bg-studio-card py-0.5 pl-1.5 pr-0.5 text-2xs text-studio-strong">
                   {a.kind === 'note' ? <FileText className="h-3 w-3 shrink-0 text-studio-muted" /> : <BookOpen className="h-3 w-3 shrink-0 text-studio-muted" />}
                   <span className="truncate">{a.title}</span>
-                  <button onClick={() => onRemoveAttachment(a.id)} className="rounded p-0.5 text-studio-muted hover:text-studio-strong" aria-label={`Remove ${a.title}`}>
+                  <button onClick={() => chatStore.setAttachments(key, (prev) => prev.filter((x) => x.id !== a.id))} className="rounded p-0.5 text-studio-muted hover:text-studio-strong" aria-label={`Remove ${a.title}`}>
                     <X className="h-3 w-3" />
                   </button>
                 </span>
@@ -264,9 +309,9 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
           />
 
           <div className="flex items-center justify-between px-1.5 pb-1.5">
-            <div className="flex items-center gap-0.5">
-              <div className="flex items-center rounded-md bg-studio-card/70 p-0.5">
-                <Tip label="Answer from your library, with citations" side="top">
+            <div className="flex min-w-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center rounded-md bg-studio-card/70 p-0.5">
+                <Tip label="Answer from your library and sources, with citations" side="top">
                   <button
                     onClick={() => onGroundedChange(true)}
                     className={`flex h-6 items-center gap-1 rounded px-1.5 text-2xs font-medium ${grounded ? 'bg-studio-panel text-studio-strong shadow-sm' : 'text-studio-muted hover:text-studio-text'}`}
@@ -295,9 +340,10 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
                   <Brain className="h-3.5 w-3.5" />
                 </IconButton>
               )}
+              <ModelMenu engine={engine} onOpenModels={onOpenModels} />
             </div>
             {isGenerating ? (
-              <IconButton label="Stop" side="top" onClick={onStop} className="!bg-studio-strong !text-studio-bg hover:!opacity-90">
+              <IconButton label="Stop" side="top" onClick={() => { if (activeThreadId) chatStore.stop(activeThreadId); }} className="!bg-studio-strong !text-studio-bg hover:!opacity-90">
                 <Square className="h-3 w-3 fill-current" />
               </IconButton>
             ) : (
@@ -318,8 +364,8 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
 
       {dragOver && (
         <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-studio-accent/60 bg-studio-panel/95">
-          <Paperclip className="h-6 w-6 text-studio-accent-fg" />
-          <span className="text-xs font-medium text-studio-strong">Drop to use as context</span>
+          {dragOver === 'files' ? <Upload className="h-6 w-6 text-studio-accent-fg" /> : <Paperclip className="h-6 w-6 text-studio-accent-fg" />}
+          <span className="text-xs font-medium text-studio-strong">{dragOver === 'files' ? 'Drop to add as sources' : 'Drop to use as context'}</span>
         </div>
       )}
     </aside>
@@ -328,50 +374,8 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
 
 // ---------------------------------------------------------------------------------------------
 
-const ThreadMenu: React.FC<{
-  threads: ChatThread[]; activeId: string | null; onSelect: (id: string) => void; onDelete: (id: string) => void; onClose: () => void;
-}> = ({ threads, activeId, onSelect, onDelete, onClose }) => {
-  const [armed, setArmed] = useState<string | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
-  }, [onClose]);
-  return (
-    <div ref={ref} className="absolute left-0 top-9 z-40 w-72 rounded-lg border border-studio-border bg-studio-panel p-1 shadow-pop animate-pop">
-      <div className="max-h-72 overflow-y-auto">
-        {threads.map((t) => (
-          <div
-            key={t.id}
-            onClick={() => onSelect(t.id)}
-            className={`group flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs ${t.id === activeId ? 'bg-studio-card text-studio-strong' : 'text-studio-text hover:bg-studio-card/70'}`}
-          >
-            <span className="min-w-0 flex-1 truncate">{t.title}</span>
-            <span className="shrink-0 text-2xs text-studio-muted group-hover:hidden">{relativeTime(t.updatedAt)}</span>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                if (armed === t.id) onDelete(t.id);
-                else { setArmed(t.id); window.setTimeout(() => setArmed((a) => (a === t.id ? null : a)), 3000); }
-              }}
-              className={`hidden shrink-0 rounded p-0.5 group-hover:block ${armed === t.id ? 'text-red-400' : 'text-studio-muted hover:text-red-400'}`}
-              aria-label="Delete chat"
-              title={armed === t.id ? 'Click again to delete' : 'Delete chat'}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-
-const EmptyState: React.FC<{ grounded: boolean; pins: PinnedSource[]; noModel: boolean; onOpenModels: () => void; onPick: (q: string) => void }> = ({
-  grounded, pins, noModel, onOpenModels, onPick,
+const EmptyState: React.FC<{ grounded: boolean; pins: PinnedSource[]; hasOwnSources: boolean; noModel: boolean; onOpenModels: () => void; onPick: (q: string) => void }> = ({
+  grounded, pins, hasOwnSources, noModel, onOpenModels, onPick,
 }) => {
   const suggestions = useMemo(() => {
     if (!grounded) return ['Explain this like I\'m new to the topic', 'What are the strongest counterarguments?'];
@@ -396,7 +400,7 @@ const EmptyState: React.FC<{ grounded: boolean; pins: PinnedSource[]; noModel: b
   return (
     <div className="flex h-full flex-col items-center justify-center text-center">
       {grounded ? <Library className="mb-3 h-6 w-6 text-studio-muted" /> : <Sparkles className="mb-3 h-6 w-6 text-studio-muted" />}
-      <p className="text-sm font-medium text-studio-strong">{grounded ? 'Ask your library' : 'Ask the model'}</p>
+      <p className="text-sm font-medium text-studio-strong">{!grounded ? 'Ask the model' : hasOwnSources ? 'Ask your library and sources' : 'Ask your library'}</p>
       <p className="mt-1 max-w-[260px] text-xs text-studio-muted">
         {grounded ? 'Answers cite the passages they come from.' : 'No sources. The model answers from what it knows.'}
       </p>
@@ -417,7 +421,7 @@ const EmptyState: React.FC<{ grounded: boolean; pins: PinnedSource[]; noModel: b
   );
 };
 
-const UserBubble: React.FC<{ message: ChatMessage }> = ({ message }) => {
+const UserBubble: React.FC<{ message: ChatMessage }> = memo(({ message }) => {
   const atts = message.attachments ?? (message.referencedNoteTitle ? [message.referencedNoteTitle] : []);
   return (
     <div className="flex flex-col items-end gap-1">
@@ -436,7 +440,7 @@ const UserBubble: React.FC<{ message: ChatMessage }> = ({ message }) => {
       </div>
     </div>
   );
-};
+});
 
 const AssistantMessage: React.FC<{
   message: ChatMessage;
@@ -447,7 +451,7 @@ const AssistantMessage: React.FC<{
   onInsert: (md: string) => void;
   onRegenerate: () => void;
   onOpenModels: () => void;
-}> = ({ message, isLast, isGenerating, evidenceRegistry, onCitationClick, onInsert, onRegenerate, onOpenModels }) => {
+}> = memo(({ message, isLast, isGenerating, evidenceRegistry, onCitationClick, onInsert, onRegenerate, onOpenModels }) => {
   const [showThinking, setShowThinking] = useState(false);
   const [showAllSources, setShowAllSources] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -487,7 +491,9 @@ const AssistantMessage: React.FC<{
       {streaming && !answer && !reasoning && (
         <div className="flex items-center gap-2 text-xs text-studio-muted">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          {message.mode === 'grounded' ? (sources.length ? `Reading ${sources.length} passages…` : 'Searching your library…') : 'Thinking…'}
+          {message.status === 'queued' ? 'Waiting for another chat’s answer to finish…'
+            : message.status === 'loading' ? 'Loading the model…'
+              : message.mode === 'grounded' ? (sources.length ? `Reading ${sources.length} passages…` : 'Searching…') : 'Thinking…'}
         </div>
       )}
 
@@ -508,7 +514,7 @@ const AssistantMessage: React.FC<{
         </div>
       )}
 
-      {!streaming && !answer && !reasoning && <p className="text-xs italic text-studio-muted">Stopped.</p>}
+      {!streaming && !answer && !reasoning && <p className="text-xs italic text-studio-muted">{message.interrupted ? 'Interrupted.' : 'Stopped.'}</p>}
 
       {message.noMatches && (
         <div className="mb-2 inline-flex items-center gap-1 rounded-md bg-studio-card px-1.5 py-0.5 text-2xs text-studio-muted">
@@ -521,6 +527,10 @@ const AssistantMessage: React.FC<{
           <MarkdownMathView content={answer} evidenceRegistry={registry} onCitationClick={onCitationClick} compact />
           {streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-studio-accent align-middle" />}
         </div>
+      )}
+
+      {!streaming && answer && message.interrupted && (
+        <p className="mt-1 text-2xs italic text-studio-muted">This answer was cut short.{isLast && <> <button onClick={onRegenerate} className="not-italic text-studio-accent-fg hover:underline">Try again</button></>}</p>
       )}
 
       {!streaming && shownSources.length > 0 && (
@@ -567,22 +577,15 @@ const AssistantMessage: React.FC<{
               <RotateCcw className="h-3.5 w-3.5" />
             </IconButton>
           )}
-          {message.mode === 'direct' && (
-            <Tip label="Answered from model knowledge, not your library" side="top">
-              <span className="ml-1 flex items-center gap-1 text-2xs text-studio-muted"><Sparkles className="h-3 w-3" /> Model</span>
+          {(message.mode === 'direct' || message.model) && (
+            <Tip label={message.mode === 'direct' ? 'Answered from model knowledge, not your library' : 'Model that wrote this answer'} side="top">
+              <span className="ml-1 flex items-center gap-1 text-2xs text-studio-muted">
+                {message.mode === 'direct' && <Sparkles className="h-3 w-3" />} {message.model ?? 'Model'}
+              </span>
             </Tip>
           )}
         </div>
       )}
     </div>
   );
-};
-
-function relativeTime(ts: number): string {
-  const s = (Date.now() - ts) / 1000;
-  if (s < 60) return 'now';
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  if (s < 604800) return `${Math.floor(s / 86400)}d`;
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
+});

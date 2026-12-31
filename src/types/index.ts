@@ -1,4 +1,4 @@
-// Type definitions for Alexandria (Own your intelligence)
+// Type definitions for Alexandria
 
 export type HardwareProfileTier = 'Tier1_Lean' | 'Tier2_Standard' | 'Tier3_MaxReasoning';
 
@@ -63,10 +63,42 @@ export interface LibraryInfo {
   license: string;
 }
 
+/** A library the user can use or install. One is in use at a time. */
+export interface LibraryOption {
+  id: string;
+  title: string;
+  description: string;
+  passages?: number;
+  isInstalled: boolean;
+  isActive: boolean;
+  isAvailable: boolean;
+  canDelete: boolean;
+  bytes: number;
+  /** Why an installed library can't be used, if it can't. */
+  problem?: string;
+}
+
+/** A document the user added to a notebook; searched together with the library. */
+export interface UserSource {
+  id: string;
+  title: string;
+  kind: 'pdf' | 'text';
+  passages: number;
+  /** Passages covered by search by meaning so far (keyword search covers all at once). */
+  embedded: number;
+}
+
 export interface LibraryStatus {
   installed: boolean;
   info?: LibraryInfo;
+  /** Title of the library in use. */
+  title?: string;
+  options: LibraryOption[];
+  /** Which library `stage` is about. */
+  installingId?: string;
   passages: number;
+  /** Id of the library offered first. */
+  availableId?: string;
   availableTitle: string;
   availableBytes: number;
   /** Installable: shipped inside the app, or a download location is configured. */
@@ -119,6 +151,8 @@ export interface CitationEvidence {
   text: string;
   score: number;
   stratum: 0 | 1;
+  /** Set for passages from the user's own sources. */
+  sourceId?: string;
 }
 
 export interface PinnedSource {
@@ -164,6 +198,19 @@ export interface ChatMessage {
   /** Legacy single-attachment field from older saved threads. */
   referencedNoteTitle?: string;
   isStreaming?: boolean;
+  /** What an answer without text yet is waiting for. */
+  status?: 'queued' | 'loading' | 'writing';
+  /** The answer was cut short (app closed, engine failed). */
+  interrupted?: boolean;
+  /** Model that wrote this answer. */
+  model?: string;
+}
+
+export interface ChatSummary {
+  id: string;
+  notebookId: string;
+  title: string;
+  updatedAt: number;
 }
 
 export interface ChatThread {

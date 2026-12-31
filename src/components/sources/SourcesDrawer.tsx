@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen, BookText, ChevronRight, FilePlus2, FileText, Folder, FolderPlus, Library,
+  BookMarked, BookOpen, BookText, ChevronRight, FilePlus2, FileText, FileType, Folder, FolderPlus, Library,
   MessageSquarePlus, Pin, Plus, Search, Trash2, Upload, X,
 } from 'lucide-react';
-import { PinnedSource, ProjectNote, SourceScope } from '../../types';
+import { PinnedSource, ProjectNote, SourceScope, UserSource } from '../../types';
 import { api } from '../../services/tauri';
 import { IconButton, Tip } from '../common/Tooltip';
 import { activeDrag, DragPayload, endDrag, hasFiles, readDrop, startDrag } from '../../lib/dnd';
@@ -32,6 +32,14 @@ interface SidebarProps {
   scope: SourceScope;
   onScopeChange: (s: SourceScope) => void;
   corpusPassages: number;
+  libraryTitle?: string;
+  onChooseLibrary: () => void;
+  userSources: UserSource[];
+  activeSourceId?: string;
+  onAddSources: (files: File[]) => void;
+  onOpenUserSource: (id: string, title: string) => void;
+  onRemoveSource: (id: string) => void;
+  onNoteToSource: (noteId: string) => void;
 }
 
 type DropMark = { id: string; pos: 'before' | 'after' } | null;
@@ -66,10 +74,17 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const {
     notebookId, notebookTitle, notes, activeDoc, onOpenDoc, onNewNote, onRenameNote, onMoveNote, onDeleteNote,
     onReorderNotes, onImportFiles, pins, activeSourceTitle, onOpenArticle, onPin, onUnpin, onReorderPins,
-    onAttach, scope, onScopeChange, corpusPassages,
+    onAttach, scope, onScopeChange, corpusPassages, libraryTitle, onChooseLibrary, userSources, activeSourceId, onAddSources,
+    onOpenUserSource, onRemoveSource, onNoteToSource,
   } = props;
 
-  const [fileOver, setFileOver] = useState(false);
+  /** Files dragged over the sidebar become sources in its upper half, notes in the lower. */
+  const [fileOver, setFileOver] = useState<'source' | 'note' | null>(null);
+  const half = (e: React.DragEvent) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return e.clientY < r.top + r.height / 2 ? 'source' : 'note';
+  };
+  const sourceInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileDepth = useRef(0);
 
@@ -80,25 +95,28 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         if (!hasFiles(e)) return;
         e.preventDefault();
         fileDepth.current += 1;
-        setFileOver(true);
+        setFileOver(half(e));
       }}
       onDragOver={(e) => {
         if (hasFiles(e)) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'copy';
+          setFileOver(half(e));
         }
       }}
       onDragLeave={(e) => {
         if (!hasFiles(e)) return;
         fileDepth.current = Math.max(0, fileDepth.current - 1);
-        if (fileDepth.current === 0) setFileOver(false);
+        if (fileDepth.current === 0) setFileOver(null);
       }}
       onDrop={(e) => {
         if (!hasFiles(e)) return;
         e.preventDefault();
         fileDepth.current = 0;
-        setFileOver(false);
-        onImportFiles(Array.from(e.dataTransfer.files));
+        setFileOver(null);
+        const files = Array.from(e.dataTransfer.files);
+        if (half(e) === 'source') onAddSources(files);
+        else onImportFiles(files);
       }}
     >
       <div className="flex-1 overflow-y-auto px-2 pb-3 pt-2">
@@ -114,6 +132,13 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           scope={scope}
           onScopeChange={onScopeChange}
           corpusPassages={corpusPassages}
+          libraryTitle={libraryTitle}
+          onChooseLibrary={onChooseLibrary}
+          userSources={userSources}
+          activeSourceId={activeSourceId}
+          onOpenUserSource={onOpenUserSource}
+          onRemoveSource={onRemoveSource}
+          onAddFilesClick={() => sourceInput.current?.click()}
         />
         <NotesSection
           notebookId={notebookId}
@@ -127,6 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           onDeleteNote={onDeleteNote}
           onReorderNotes={onReorderNotes}
           onAttach={onAttach}
+          onNoteToSource={onNoteToSource}
           onImportClick={() => fileInput.current?.click()}
         />
       </div>
@@ -144,11 +170,33 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         }}
       />
 
+      <input
+        ref={sourceInput}
+        type="file"
+        accept=".pdf,.md,.markdown,.txt,application/pdf,text/plain,text/markdown"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = '';
+          if (files.length) onAddSources(files);
+        }}
+      />
+
       {fileOver && (
-        <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-studio-accent/60 bg-studio-panel/95 text-center">
-          <Upload className="h-6 w-6 text-studio-accent-fg" />
-          <span className="text-xs font-medium text-studio-strong">Drop to import as notes</span>
-          <span className="text-2xs text-studio-muted">.md or .txt</span>
+        <div className="pointer-events-none absolute inset-2 z-20 flex flex-col gap-2">
+          {([['source', 'Add as sources', 'Searched in every answer · .pdf .md .txt'], ['note', 'Import as notes', 'Editable · .md .txt']] as const).map(([kind, title, hint]) => (
+            <div
+              key={kind}
+              className={`flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed bg-studio-panel/95 text-center ${
+                fileOver === kind ? 'border-studio-accent text-studio-accent-fg' : 'border-studio-border text-studio-muted'
+              }`}
+            >
+              {kind === 'source' ? <BookMarked className="h-6 w-6" /> : <Upload className="h-6 w-6" />}
+              <span className="text-xs font-medium text-studio-strong">{title}</span>
+              <span className="text-2xs text-studio-muted">{hint}</span>
+            </div>
+          ))}
         </div>
       )}
     </aside>
@@ -161,7 +209,12 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
 
 const SourcesSection: React.FC<Pick<SidebarProps,
   'pins' | 'activeSourceTitle' | 'onOpenArticle' | 'onPin' | 'onUnpin' | 'onReorderPins' | 'onAttach' | 'scope' | 'onScopeChange' | 'corpusPassages'
->> = ({ pins, activeSourceTitle, onOpenArticle, onPin, onUnpin, onReorderPins, onAttach, scope, onScopeChange, corpusPassages }) => {
+  | 'libraryTitle' | 'onChooseLibrary' | 'userSources' | 'activeSourceId' | 'onOpenUserSource' | 'onRemoveSource'
+> & { onAddFilesClick: () => void }> = ({
+  pins, activeSourceTitle, onOpenArticle, onPin, onUnpin, onReorderPins, onAttach, scope, onScopeChange, corpusPassages,
+  libraryTitle, onChooseLibrary, userSources, activeSourceId, onOpenUserSource, onRemoveSource, onAddFilesClick,
+}) => {
+  const { armed, ask } = useConfirm();
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<string[]>([]);
@@ -190,20 +243,23 @@ const SourcesSection: React.FC<Pick<SidebarProps,
 
   return (
     <section className="mb-4">
-      <SectionHeader icon={<Library className="h-3.5 w-3.5" />} title="Sources" count={pins.length}>
-        <Tip label={scope === 'pinned' ? 'Answers use pinned sources only' : 'Answers search the whole library'}>
+      <SectionHeader icon={<Library className="h-3.5 w-3.5" />} title="Sources" count={pins.length + userSources.length}>
+        <Tip label={scope === 'pinned' ? 'Answers use only the sources listed here' : 'Answers use the whole library and your documents'}>
           <button
             onClick={() => onScopeChange(scope === 'pinned' ? 'all' : 'pinned')}
-            disabled={pins.length === 0 && scope === 'all'}
+            disabled={pins.length + userSources.length === 0 && scope === 'all'}
             className={`flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs font-medium transition-colors disabled:opacity-40 ${
               scope === 'pinned' ? 'bg-studio-accent/15 text-studio-accent-fg' : 'text-studio-muted hover:bg-studio-card hover:text-studio-text'
             }`}
           >
             <Pin className="h-3 w-3" />
-            {scope === 'pinned' ? 'Pinned only' : 'All'}
+            {scope === 'pinned' ? 'Only these' : 'All'}
           </button>
         </Tip>
-        <IconButton label="Add source" onClick={() => setAdding((a) => !a)} active={adding}>
+        <IconButton label="Add your documents (.pdf, .md, .txt)" onClick={onAddFilesClick}>
+          <Upload className="h-3.5 w-3.5" />
+        </IconButton>
+        <IconButton label="Pin a library article" onClick={() => setAdding((a) => !a)} active={adding}>
           <Plus className="h-3.5 w-3.5" />
         </IconButton>
       </SectionHeader>
@@ -259,13 +315,48 @@ const SourcesSection: React.FC<Pick<SidebarProps,
         </div>
       )}
 
-      {pins.length === 0 && !adding ? (
+      {userSources.length > 0 && (
+        <ul className="mb-px space-y-px">
+          {userSources.map((s) => (
+            <li key={s.id}>
+              <Row
+                active={activeSourceId === s.id}
+                icon={s.kind === 'pdf' ? <FileType className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />}
+                label={s.embedded > 0 && s.embedded < s.passages ? `${s.title} · ${Math.floor((s.embedded / s.passages) * 100)}%` : s.title}
+                tooltip={s.embedded > 0 && s.embedded < s.passages ? 'Ready to use. Still learning its meaning for better matches.' : undefined}
+                onClick={() => onOpenUserSource(s.id, s.title)}
+                draggable
+                onDragStart={(e) => startDrag(e, { kind: 'article', id: s.id, title: s.title, sourceId: s.id })}
+                onDragEnd={endDrag}
+                armed={armed === s.id}
+                actions={
+                  <>
+                    <IconButton label="Use in chat" className="!h-6 !w-6" onClick={() => onAttach({ kind: 'article', id: s.id, title: s.title, sourceId: s.id })}>
+                      <MessageSquarePlus className="h-3.5 w-3.5" />
+                    </IconButton>
+                    <IconButton
+                      label={armed === s.id ? 'Click again to remove' : 'Remove source'}
+                      tone="danger"
+                      className={`!h-6 !w-6 ${armed === s.id ? '!bg-red-500/15 !text-red-400' : ''}`}
+                      onClick={() => ask(s.id, () => onRemoveSource(s.id))}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </IconButton>
+                  </>
+                }
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {pins.length === 0 && userSources.length === 0 && !adding ? (
         <button
-          onClick={() => setAdding(true)}
+          onClick={onAddFilesClick}
           className="flex w-full items-center gap-2 rounded-lg border border-dashed border-studio-border px-2.5 py-2 text-left text-xs text-studio-muted hover:border-studio-accent/40 hover:text-studio-text"
         >
           <Plus className="h-3.5 w-3.5" />
-          Pin articles to focus answers
+          Add documents to search with the library
         </button>
       ) : (
         <ul className="space-y-px">
@@ -313,11 +404,12 @@ const SourcesSection: React.FC<Pick<SidebarProps,
         </ul>
       )}
 
-      {corpusPassages > 0 && (
-        <p className="mt-2 px-2 text-2xs text-studio-muted">
-          Library: {corpusPassages.toLocaleString()} passages
-        </p>
-      )}
+      <Tip label={corpusPassages > 0 ? `${corpusPassages.toLocaleString()} passages. Click to choose a library.` : 'Choose a library'} side="right">
+        <button onClick={onChooseLibrary} className="mt-2 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-2xs text-studio-muted hover:bg-studio-card hover:text-studio-text">
+          <Library className="h-3 w-3 shrink-0" />
+          <span className="truncate">{libraryTitle ?? 'No library'}</span>
+        </button>
+      </Tip>
     </section>
   );
 };
@@ -327,9 +419,9 @@ const SourcesSection: React.FC<Pick<SidebarProps,
 // ---------------------------------------------------------------------------------------------
 
 const NotesSection: React.FC<Pick<SidebarProps,
-  'notebookId' | 'notebookTitle' | 'notes' | 'activeDoc' | 'onOpenDoc' | 'onNewNote' | 'onRenameNote' | 'onMoveNote' | 'onDeleteNote' | 'onReorderNotes' | 'onAttach'
+  'notebookId' | 'notebookTitle' | 'notes' | 'activeDoc' | 'onOpenDoc' | 'onNewNote' | 'onRenameNote' | 'onMoveNote' | 'onDeleteNote' | 'onReorderNotes' | 'onAttach' | 'onNoteToSource'
 > & { onImportClick: () => void }> = ({
-  notebookId, notebookTitle, notes, activeDoc, onOpenDoc, onNewNote, onRenameNote, onMoveNote, onDeleteNote, onReorderNotes, onAttach, onImportClick,
+  notebookId, notebookTitle, notes, activeDoc, onOpenDoc, onNewNote, onRenameNote, onMoveNote, onDeleteNote, onReorderNotes, onAttach, onNoteToSource, onImportClick,
 }) => {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState<string | null>(null);
@@ -392,6 +484,9 @@ const NotesSection: React.FC<Pick<SidebarProps,
             <>
               <IconButton label="Use in chat" className="!h-6 !w-6" onClick={() => onAttach({ kind: 'note', id: note.id, title: note.title })}>
                 <MessageSquarePlus className="h-3.5 w-3.5" />
+              </IconButton>
+              <IconButton label="Add to sources" className="!h-6 !w-6" onClick={() => onNoteToSource(note.id)}>
+                <BookMarked className="h-3.5 w-3.5" />
               </IconButton>
               <IconButton
                 label={armed === note.id ? 'Click again to delete' : 'Delete'}

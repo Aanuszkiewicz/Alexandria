@@ -41,14 +41,16 @@ export function registerPassages(
   registry: Record<number, CitationEvidence>,
   passages: CitationEvidence[]
 ): { numbered: CitationEvidence[]; added: CitationEvidence[] } {
-  const byChunk = new Map(Object.values(registry).map((e) => [e.chunkId, e.index]));
+  // Keyed by text as well: another library can hold a different passage under the same id.
+  const key = (e: CitationEvidence) => `${e.chunkId}\n${e.text}`;
+  const byChunk = new Map(Object.values(registry).map((e) => [key(e), e.index]));
   let next = nextCitationIndex(registry);
   const added: CitationEvidence[] = [];
   const numbered = passages.map((p) => {
-    const existing = byChunk.get(p.chunkId);
+    const existing = byChunk.get(key(p));
     if (existing !== undefined) return { ...p, index: existing };
     const entry = { ...p, index: next++ };
-    byChunk.set(p.chunkId, entry.index);
+    byChunk.set(key(p), entry.index);
     added.push(entry);
     return entry;
   });

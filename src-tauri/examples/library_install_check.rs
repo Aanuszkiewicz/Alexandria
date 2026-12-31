@@ -8,7 +8,7 @@ use std::time::Duration;
 #[tokio::main]
 async fn main() {
     let dir = alexandria_lib::storage::resolve_data_dir();
-    assert!(!library::is_installed(&dir), "start from a data dir without a library");
+    assert!(library::installed(&dir).is_empty(), "start from a data dir without a library");
     let lib = &library::DEFAULT_LIBRARY;
 
     if let Some(bundled) = library::bundled_archive(lib) {
@@ -44,9 +44,9 @@ async fn main() {
 }
 
 async fn check_installed(dir: &std::path::Path) {
-    assert!(library::is_installed(dir));
+    let lib = library::active().expect("library opens");
     assert!(!dir.join("downloads").exists(), "temporary files left behind");
-    let info = library::installed_info(dir).unwrap();
+    let info = lib.info.clone().unwrap();
     println!("installed: {} ({} passages)", info.title, info.passage_count);
 
     // 3. It works.

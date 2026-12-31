@@ -1,7 +1,7 @@
 [package]
 name = "alexandria"
 version = "0.1.0"
-description = "Alexandria — Own your intelligence"
+description = "A private research notebook that answers from a library on your Mac"
 authors = ["Alex Anuszkiewicz"]
 license = "MIT"
 edition = "2021"
@@ -34,12 +34,15 @@ arrow-schema = "58.4"
 futures = "0.3"
 rusqlite = { version = "0.32", features = ["bundled"] }
 fastembed = { version = "7.8", default-features = false, features = ["ort-download-binaries-rustls-tls", "onig"] }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["asm"] }  # asm: hardware SHA-256, so checking a 6 GB model takes seconds
 tar = "0.4"
 
 # Platform detection
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = "0.3.2"
+objc2-pdf-kit = "0.3.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
@@ -65,4 +68,7 @@ opt-level = 3
 [profile.dev.package.onig_sys]
 opt-level = 3
 [profile.dev.package.ort]
+opt-level = 3
+# Checking downloaded models: 12x slower unoptimised.
+[profile.dev.package.sha2]
 opt-level = 3

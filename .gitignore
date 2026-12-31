@@ -9,7 +9,6 @@ build/
 src-tauri/target/
 src-tauri/gen/
 **/*.rs.bk
-Cargo.lock
 
 # Embedded Data Stores, Binaries & Model Weights (Zero-commit for large binaries)
 models/
@@ -72,6 +71,7 @@ __pycache__/
 dist-alpha/
 
 # Installed library metadata (unpacked from the library archive)
+data/libraries/
 data/library.json
 data/attribution.tsv
 data/LICENSE
