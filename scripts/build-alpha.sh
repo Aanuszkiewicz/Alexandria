@@ -18,6 +18,10 @@ APP=src-tauri/target/release/bundle/macos/Alexandria.app
 echo "Verifying signature..."
 codesign --verify --deep --strict --verbose=1 "$APP"
 [ -f "$APP/Contents/Resources/library/vital-en-v1.tar" ] || { echo "Library missing from the app bundle"; exit 1; }
+# The engine must load its dylibs. Under hardened runtime, library validation rejects ad-hoc
+# signed dylibs ("different Team IDs"), which breaks chat for every tester.
+"$APP/Contents/MacOS/llama-server" --version >/dev/null 2>&1 \
+    || { echo "Bundled llama-server won't start:"; "$APP/Contents/MacOS/llama-server" --version 2>&1 | tail -3; exit 1; }
 
 VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
 OUT_DIR=dist-alpha

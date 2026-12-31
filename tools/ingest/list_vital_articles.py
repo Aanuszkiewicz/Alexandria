@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
 """
-Fetch Wikipedia's Vital Articles (levels 1-4, ~10,000 articles) as raw wikitext.
+List Wikipedia's Vital Articles (levels 1-4, ~10,000 articles) with their level and topic.
 
-This is the first, smaller Alexandria library: the articles Wikipedia editors rank as most
-essential, each indexed in full (Stratum A). The full-dump build stays the last step.
+The Vital Articles library is these articles, each indexed in full. Only the list comes from
+the MediaWiki API (a few hundred small requests); the article text comes from Wikimedia's
+Structured Wikipedia dataset via `structured_wikipedia.py`.
 
 Membership comes from the per-level, per-topic tracking categories on each article's talk page
-("Category:Wikipedia level-N vital articles in <Topic>"); article text from the MediaWiki API,
-50 pages per request, one request per second, backing off when rate limited.
+("Category:Wikipedia level-N vital articles in <Topic>").
 
-Output: JSON Lines, one article per line:
-    {"article_id", "article_title", "level", "topic", "revision_id", "text"}
-Re-running resumes: articles already in the output file are skipped.
+Output: JSON Lines, one article per line: {"article_title", "level", "topic"}
 
 Usage:
-    python3 tools/ingest/fetch_vital_articles.py [output.raw.jsonl] [--max-level 4]
+    python3 tools/ingest/list_vital_articles.py data/ingest/vital_articles.list.jsonl [--max-level 4]
 Then:
-    python3 tools/ingest/wikipedia_parser.py output.raw.jsonl chunks.jsonl --deep
-
-Wikipedia text is CC BY-SA 4.0; the app must attribute it.
+    python3 tools/ingest/structured_wikipedia.py data/ingest/structured-wikipedia \
+        data/ingest/vital_chunks.jsonl --only data/ingest/vital_articles.list.jsonl --deep \
+        --articles-out data/ingest/vital_articles.jsonl
 """
 
 import json
-import os
 import sys
 import time
 import urllib.parse
@@ -33,7 +30,6 @@ from typing import Dict, Iterator, List
 API = "https://en.wikipedia.org/w/api.php"
 # Wikimedia asks automated clients for a descriptive User-Agent.
 USER_AGENT = "AlexandriaCorpusBuilder/0.1 (offline research app; corpus build script)"
-PAGES_PER_REQUEST = 50
 PAUSE_SECONDS = 1.0
 
 
@@ -104,68 +100,19 @@ def vital_articles(max_level: int) -> Dict[str, dict]:
     return found
 
 
-def fetch_texts(titles: List[str]) -> Iterator[dict]:
-    data = api({
-        "action": "query", "prop": "revisions", "rvprop": "ids|content", "rvslots": "main",
-        "redirects": "1", "titles": "|".join(titles),
-    })
-    redirects = {r["to"]: r["from"] for r in data["query"].get("redirects", [])}
-    normalized = {n["to"]: n["from"] for n in data["query"].get("normalized", [])}
-    for page in data["query"]["pages"]:
-        if page.get("missing") or page.get("ns") != 0 or not page.get("revisions"):
-            continue
-        rev = page["revisions"][0]
-        requested = page["title"]
-        requested = redirects.get(requested, requested)
-        requested = normalized.get(requested, requested)
-        yield {
-            "article_id": page["pageid"],
-            "article_title": page["title"],
-            "requested_title": requested,
-            "revision_id": rev["revid"],
-            "text": rev["slots"]["main"]["content"],
-        }
-
-
 def main() -> None:
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("output", nargs="?", default="vital_articles.raw.jsonl")
+    ap.add_argument("output", nargs="?", default="vital_articles.list.jsonl")
     ap.add_argument("--max-level", type=int, default=4, choices=[1, 2, 3, 4, 5])
     opts = ap.parse_args()
-    out_path, max_level = opts.output, opts.max_level
-
-    done = set()
-    if os.path.exists(out_path):
-        with open(out_path, encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    rec = json.loads(line)
-                    done.add(rec.get("requested_title", rec["article_title"]))
-                    done.add(rec["article_title"])
-        print(f"Resuming: {len(done):,} titles already fetched", file=sys.stderr)
 
     print("Listing vital articles...", file=sys.stderr)
-    articles = vital_articles(max_level)
-    todo = sorted(t for t in articles if t not in done)
-    print(f"Fetching {len(todo):,} articles...", file=sys.stderr)
-
-    seen_ids = set()
-    with open(out_path, "a", encoding="utf-8") as out:
-        for i in range(0, len(todo), PAGES_PER_REQUEST):
-            batch = todo[i:i + PAGES_PER_REQUEST]
-            for rec in fetch_texts(batch):
-                if rec["article_id"] in seen_ids:
-                    continue
-                seen_ids.add(rec["article_id"])
-                meta = articles.get(rec["requested_title"]) or articles.get(rec["article_title"], {})
-                rec["level"] = meta.get("level")
-                rec["topic"] = meta.get("topic")
-                out.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            out.flush()
-            print(f"  {min(i + PAGES_PER_REQUEST, len(todo)):,}/{len(todo):,}", file=sys.stderr)
-            time.sleep(PAUSE_SECONDS)
-    print(f"Done -> {out_path}", file=sys.stderr)
+    articles = vital_articles(opts.max_level)
+    with open(opts.output, "w", encoding="utf-8") as out:
+        for title in sorted(articles):
+            out.write(json.dumps({"article_title": title, **articles[title]}, ensure_ascii=False) + "\n")
+    print(f"{len(articles):,} articles -> {opts.output}", file=sys.stderr)
 
 
 if __name__ == "__main__":

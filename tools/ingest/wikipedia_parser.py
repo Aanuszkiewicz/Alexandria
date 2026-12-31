@@ -401,7 +401,7 @@ class WikipediaDumpParser:
 
 
 def iter_chunks(parser: "WikipediaDumpParser", input_path: str, deep: bool = False):
-    """Articles from a sample JSON array, raw article JSONL (fetch_vital_articles.py), or an
+    """Articles from a sample JSON array, raw wikitext article JSONL, or an
     XML dump. `deep` indexes every article fully (Stratum A)."""
     force = 0 if deep else None
     if input_path.endswith(".json"):

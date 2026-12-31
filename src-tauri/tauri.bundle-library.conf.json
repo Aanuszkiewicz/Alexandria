@@ -5,7 +5,8 @@
       "../data/dist/vital-en-v1.tar": "library/vital-en-v1.tar"
     },
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "hardenedRuntime": false
     }
   }
 }

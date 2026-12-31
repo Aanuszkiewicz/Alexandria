@@ -1,6 +1,6 @@
 //! Corpus ingestion pipeline (Blueprint B).
 //!
-//! Reads parsed chunks (from `tools/ingest/wikipedia_parser.py`), embeds each one with
+//! Reads parsed chunks (from `tools/ingest/structured_wikipedia.py`), embeds each one with
 //! nomic-embed-text-v1.5, and builds:
 //! 1. `corpus.lance`: LanceDB table with 256-dim vectors and an IVF-SQ index.
 //! 2. `tantivy_index/`: BM25 index with field boosting.

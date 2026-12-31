@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release --example package_library -- \
-//!     --raw ../data/ingest/vital_articles.raw.jsonl --out ../data/dist \
+//!     --raw ../data/ingest/vital_articles.jsonl --out ../data/dist \
 //!     [--data-dir ../data] [--id vital-en-v1]
 //! ```
 //!
