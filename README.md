@@ -4,13 +4,15 @@
 
 <h1 align="center">Alexandria</h1>
 
+<p align="center"><strong>Own your library.</strong></p>
+
 <p align="center">
-  A private research notebook that answers from a library on your Mac,<br>
-  and shows you the exact passage behind every claim.
+  An open-source research notebook that runs entirely on your Mac.<br>
+  No account, no cloud, no subscription.
 </p>
 
 <p align="center">
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-d97706">
+  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-d97706">
   <img alt="macOS on Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-111827?logo=apple&logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-backend-B7410E?logo=rust&logoColor=white">
@@ -28,13 +30,15 @@
 ## Why Alexandria
 
 - **Every answer shows its work.** Answers cite numbered passages from your library. Hover a `[n]` to read the source text, or open the full article.
-- **It stays on your Mac.** The library, the search index and the language model all run locally. The only downloads are the models and search encoders you choose; there is no account and no telemetry, and your questions, notes and documents never leave the machine.
-- **A real library.** It ships with Wikipedia's 10,011 Vital Articles in full: 293,101 passages, each credited to the exact revision it came from.
+- **It stays on your Mac.** The library, the search index and the language model all run locally. It goes online only to download the library and models you choose and to check for a new version (which you can turn off). There is no account and no telemetry, and your questions, notes and documents never leave the machine.
+- **A real library.** It comes with Wikipedia's 10,011 Vital Articles in full: 293,101 passages, each credited to the exact revision it came from.
 - **Notes that keep their sources.** Send an answer to a note, select your own sentence and press **Cite** to find the passage that supports it, then export the note as Markdown with a Sources list.
 
-## Try the alpha
+## Try the beta
 
-Alexandria is in a private alpha for friends and testers. It needs a Mac with Apple Silicon (M1 or later) on macOS 13.3+, 16 GB of memory recommended, and about 10 GB of free disk space. Install notes and known limitations are in [TESTERS.md](TESTERS.md). To build it yourself, see [Quickstart & Setup](#quickstart--setup).
+You need a Mac with Apple Silicon (M1 or later) on macOS 13.3 or later. 16 GB of memory is recommended; 8 GB works with a smaller model. The beta is built on your own Mac with one script: see [Install on your Mac](#install-on-your-mac). A ready-made, notarized app will come with the full release.
+
+Found a problem? **Settings → System → Report a problem** prepares a report you can post as a [GitHub issue](https://github.com/Aanuszkiewicz/Alexandria/issues).
 
 ---
 
@@ -152,7 +156,7 @@ cd Alexandria
 
 The script asks before installing any missing build tool (Node.js, Rust, Protocol Buffers), downloads the model engine and checks it against its published checksum, builds the app and puts it in Applications. The first build can take 10 to 20 minutes. Because the app is built on your own Mac, macOS opens it without a security warning.
 
-On first launch, Alexandria downloads its Wikipedia library (1 GB), suggests a language model that suits your Mac and lets you pick another. 
+On first launch, Alexandria downloads its Wikipedia library (1 GB), suggests a language model that suits your Mac and lets you pick another.
 
 Once a day the app asks GitHub whether there's a new version and shows a notice if so (turn this off in **Settings → System**). To update, quit the app and run `git pull && ./install.sh`; your notes, chats and models are kept.
 

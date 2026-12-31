@@ -66,6 +66,6 @@ mkdir -p "$APP_DIR"
 ditto "$APP" "$DEST.new"
 rm -rf "$DEST"
 mv "$DEST.new" "$DEST"
-say "Alexandria is installed in $APP_DIR."
+say "Alexandria is installed in $APP_DIR. Own your library."
 echo "On first launch it offers to download a library and a model that suits this Mac."
 [ "$OPEN" = 1 ] && open "$DEST" || true

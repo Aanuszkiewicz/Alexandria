@@ -1,7 +1,7 @@
 [package]
 name = "alexandria"
 version = "0.1.0"
-description = "A private research notebook that answers from a library on your Mac"
+description = "Own your library: an open-source research notebook that runs entirely on your Mac"
 authors = ["Alex Anuszkiewicz"]
 license = "MIT"
 edition = "2021"

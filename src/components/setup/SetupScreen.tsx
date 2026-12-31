@@ -112,6 +112,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ profile, onClose, onCh
 
   return (
     <Shell onClose={onClose}>
+      <p className="mb-1 text-xs font-medium text-studio-accent">Own your library.</p>
       <h1 className="text-lg font-semibold text-studio-strong">{ready ? 'Alexandria is ready' : 'Set up Alexandria'}</h1>
       <p className="mt-1 text-xs text-studio-muted">
         {ready
