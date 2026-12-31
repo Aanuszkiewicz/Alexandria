@@ -618,6 +618,7 @@ fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -
                 title: &p.article_title,
                 section: &p.section_path,
                 text: &p.text,
+                own: p.source_id.is_some(),
             })
             .collect()
     });

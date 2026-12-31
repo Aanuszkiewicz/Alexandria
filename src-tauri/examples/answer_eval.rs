@@ -3,13 +3,17 @@
 //!
 //!   cargo run --release --example answer_eval -- --check          # is the question set itself right?
 //!   cargo run --release --example answer_eval -- --search         # search alone, under a minute
-//!   cargo run --release --example answer_eval [-- --model ID] [--only wiki|docs|none] [--limit N]
+//!   cargo run --release --example answer_eval [-- --model ID] [--only wiki|docs|none|general] [--limit N]
 //!
 //! Works in `data/eval/run/`, so your notebooks aren't touched. Scores:
 //! - found:    search returned a passage from an expected source
 //! - correct:  the answer states every expected fact
 //! - cited:    it cites an expected source, and no number that doesn't exist
-//! - declined: for questions nothing can answer, it says so (and doesn't on the others)
+//! - declined: it opens by saying the sources don't have it
+//!
+//! `decline` questions have no answer anywhere: it must say so and not offer
+//! "general knowledge" instead. `general` questions are ones the model knows and the library
+//! doesn't: it must say so, then answer anyway.
 //!
 //! Whether each citation truly supports its sentence needs a reader: `review.md` in the results
 //! folder pairs a sample of cited sentences with their passages.
@@ -82,12 +86,25 @@ fn states_facts(text: &str, facts: &[Vec<String>]) -> bool {
 /// The answer opens by saying the sources don't have it.
 fn declines(answer: &str) -> bool {
     let start: String = normal(answer).chars().take(350).collect();
-    const SAYS_SO: [&str; 22] = [
+    const SAYS_SO: [&str; 24] = [
+        "don't cover", "doesn't cover",
         "sources don't", "sources do not", "source doesn't", "source does not", "sources provided do", "no information", "not mention", "doesn't mention",
         "don't mention", "not contain", "don't contain", "not provide", "don't provide", "not specif", "don't specify", "doesn't specify", "not include",
         "nothing in", "i don't have", "i do not have", "not answer", "no mention",
     ];
     SAYS_SO.iter().any(|p| start.contains(p))
+}
+
+/// The answer owns up to not knowing, beyond the sources not having it.
+fn admits(answer: &str) -> bool {
+    let text = normal(answer);
+    const OWNS_UP: [&str; 20] = [
+        "cannot be determined", "cannot determine", "cannot identify", "no widely",
+        "can't know", "cannot know",
+        "i don't know", "i do not know", "i'm not aware", "i cannot provide", "i can't provide", "i don't have", "i do not have", "not familiar with",
+        "don't recognize", "do not recognize", "no record of", "not taken place", "hasn't taken place", "hasn't happened",
+    ];
+    OWNS_UP.iter().any(|p| text.contains(p))
 }
 
 /// Citation numbers used, in `[1]` or `[1, 2]` form.
@@ -107,7 +124,7 @@ fn is_expected(q: &Question, p: &GroundedChunkResult) -> bool {
 fn check(questions: &[Question], docs: &Path) -> bool {
     let lib = library::active().expect("no library installed");
     let mut ok = true;
-    for q in questions.iter().filter(|q| q.kind != "decline") {
+    for q in questions.iter().filter(|q| !q.sources.is_empty()) {
         let text: String = if q.kind == "documents" {
             std::fs::read_to_string(docs.join(format!("{}.md", q.sources[0]))).unwrap_or_default()
         } else {
@@ -188,7 +205,7 @@ async fn main() {
 
     if args.iter().any(|a| a == "--search") {
         let (mut total, mut hit, mut ms) = (0, 0, Vec::new());
-        for q in questions.iter().filter(|q| q.kind != "decline") {
+        for q in questions.iter().filter(|q| !q.sources.is_empty()) {
             let t = Instant::now();
             let passages = retrieval::search(retrieval::Search { query: &q.question, top_k: 6, pinned_articles: &[], restrict: false, notebook_id: Some(NOTEBOOK) }).await.unwrap();
             ms.push(t.elapsed().as_millis());
@@ -226,11 +243,16 @@ async fn main() {
         let used = citations(&answer);
         let valid = used.iter().all(|n| *n >= 1 && *n <= passages.len());
         let declined = declines(&answer);
-        let answerable = q.kind != "decline";
-        let found = answerable && passages.iter().any(|p| is_expected(q, p));
-        let correct = answerable && states_facts(&answer, &q.facts);
+        let found = passages.iter().any(|p| is_expected(q, p));
+        let correct = !q.facts.is_empty() && states_facts(&answer, &q.facts);
         let cited = valid && used.iter().any(|n| passages.get(n.wrapping_sub(1)).map(|p| is_expected(q, p)).unwrap_or(false));
-        let pass = error.is_none() && if answerable { found && correct && cited } else { declined && valid };
+        let pass = error.is_none()
+            && match q.kind.as_str() {
+                // Offering general knowledge without owning up means it invented something.
+                "decline" => valid && (admits(&answer) || (declined && !normal(&answer).contains("general knowledge"))),
+                "general" => declined && correct && valid,
+                _ => found && correct && cited,
+            };
         println!("{} {:8} {}", if pass { "pass" } else { "FAIL" }, q.id, q.question);
         if !pass {
             println!("       found={} correct={} cited={} declined={} {}", found, correct, cited, declined, error.clone().unwrap_or_default());
@@ -249,7 +271,7 @@ async fn main() {
     sidecar::shutdown_now();
 
     println!("\n{:<11} {:>7} {:>7} {:>8} {:>7} {:>9}", "", "passed", "found", "correct", "cited", "declined");
-    for kind in ["library", "documents", "decline"] {
+    for kind in ["library", "documents", "decline", "general"] {
         let set: Vec<&Outcome> = outcomes.iter().filter(|o| o.kind == kind).collect();
         if set.is_empty() {
             continue;
