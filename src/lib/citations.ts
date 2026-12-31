@@ -1,14 +1,25 @@
 import { CitationEvidence } from '../types';
 
+/** Code and math, where [1] is an index or an interval and not a citation. */
+const LITERAL = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`|\$\$[\s\S]*?(?:\$\$|$)|\$(?!\s)(?:\\.|[^\\$\n])+?(?<!\s)\$(?!\d))/;
+
+const outsideCode = (text: string, fn: (part: string) => string) => text.split(LITERAL).map((p, i) => (i % 2 ? p : fn(p))).join('');
+
+/** Remove citations, except the `known` ones. */
+export function stripCitations(text: string, known: number[] = []): string {
+  return outsideCode(text, (part) => part.replace(/ ?(?<!\[)\[(\d{1,3})\](?![\](])/g, (m, n: string) => (known.includes(Number(n)) ? m : '')));
+}
+
 /**
  * The model cites sources as [1]..[n] in the order they were given. The app keeps one
  * notebook-wide registry, so local number k is rewritten to `map[k - 1]`.
- * Also normalises "[1, 3]" and "[1-2]" into "[1][3]" / "[1][2]".
+ * Also normalises "[1, 3]" and "[1-2]" into "[1][3]" / "[1][2]". A number that isn't one of this
+ * answer's sources is removed: it would open some unrelated passage.
  */
 export function remapCitations(text: string, map: number[]): string {
   const count = map.length;
-  if (!text) return text;
-  return text.replace(/(?<!\[)\[(\d+(?:\s*[,–-]\s*\d+)*)\](?!\]|\()/g, (match, inner: string) => {
+  if (!text || !count) return text;
+  return outsideCode(text, (part) => part.replace(/( ?)(?<!\[)\[(\d+(?:\s*[,–-]\s*\d+)*)\](?!\]|\()/g, (match, space: string, inner: string) => {
     const nums: number[] = [];
     for (const part of inner.split(/\s*,\s*/)) {
       const range = part.split(/\s*[–-]\s*/).map((n) => parseInt(n, 10));
@@ -18,15 +29,17 @@ export function remapCitations(text: string, map: number[]): string {
         nums.push(range[0]);
       }
     }
-    if (nums.some((n) => !Number.isFinite(n) || n < 1 || n > count)) return match;
-    return [...new Set(nums.map((n) => map[n - 1]))].map((g) => `[${g}]`).join('');
-  });
+    if (nums.some((n) => !Number.isFinite(n) || n < 1 || n > 999)) return match; // "[0, 1]", "[1788]"
+    const real = nums.filter((n) => n <= count);
+    return real.length ? space + [...new Set(real.map((n) => map[n - 1]))].map((g) => `[${g}]`).join('') : '';
+  }));
 }
 
 /** Citation numbers used in a text, in order of first appearance. */
 export function citedIndices(text: string): number[] {
   const seen: number[] = [];
-  for (const m of text.matchAll(/(?<!\[)\[(\d+)\](?!\]|\()/g)) {
+  const prose = text.split(LITERAL).filter((_, i) => i % 2 === 0).join(' ');
+  for (const m of prose.matchAll(/(?<!\[)\[(\d+)\](?!\]|\()/g)) {
     const n = parseInt(m[1], 10);
     if (!seen.includes(n)) seen.push(n);
   }

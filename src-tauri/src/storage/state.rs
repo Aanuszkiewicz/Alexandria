@@ -53,7 +53,7 @@ pub struct ChatSummary {
 }
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// `(version, sql)` steps after the v1 baseline, applied in order. Append only; never edit a
 /// step that has shipped.
@@ -81,6 +81,8 @@ const MIGRATIONS: &[(u32, &str)] = &[
          CREATE INDEX user_source_chunks_by_source ON user_source_chunks(source_id);
          CREATE INDEX user_source_chunks_by_notebook ON user_source_chunks(notebook_id);
          CREATE VIRTUAL TABLE user_source_fts USING fts5(title, section, text, tokenize = 'porter unicode61');"),
+    // The note a source was copied from, so copying it again replaces that copy and nothing else.
+    (3, "ALTER TABLE user_sources ADD COLUMN note_id TEXT;"),
 ];
 
 /// v1 baseline. Idempotent, so it is safe on any pre-versioning database: creates missing

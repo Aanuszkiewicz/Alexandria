@@ -93,6 +93,7 @@ export const App: React.FC = () => {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [chatListOpen, setChatListOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
 
   const [profile, setProfile] = useState<HardwareProfile | null>(null);
   const [engine, setEngine] = useState<EngineStatus>({ state: 'idle' });
@@ -218,7 +219,8 @@ export const App: React.FC = () => {
   }, []);
 
   // ------------------------------------------------------------------ boot
-  useEffect(() => {
+  const boot = useCallback(() => {
+    setBootError(null);
     (async () => {
       // None of these hold up the window: notebooks open first.
       api.getHardwareProfile().then(setProfile);
@@ -240,8 +242,16 @@ export const App: React.FC = () => {
       setNotebooks(list);
       await loadNotebook(localStorage.getItem(LS.lastNotebook) || list[0].id, list);
       setBooting(false);
-    })();
+    })().catch((e) => setBootError(String(e)));
   }, [loadNotebook, refreshLibrary]);
+  useEffect(boot, [boot]);
+
+  // A library can finish installing after the setup screen was closed.
+  useEffect(() => {
+    if (corpusPassages > 0 || !api.isNative) return;
+    const t = window.setInterval(refreshLibrary, 5000);
+    return () => window.clearInterval(t);
+  }, [corpusPassages, refreshLibrary]);
 
   // Engine status is pushed as it changes; the slow poll is a safety net.
   useEffect(() => {
@@ -262,7 +272,11 @@ export const App: React.FC = () => {
   const switchNotebook = async (id: string, openChatId?: string) => {
     if (id === notebookId) return;
     await flushSave();
-    await loadNotebook(id, notebooksRef.current, openChatId);
+    try {
+      await loadNotebook(id, notebooksRef.current, openChatId);
+    } catch (e) {
+      showToast(`Couldn't open that notebook: ${e}`);
+    }
   };
 
   const createNotebook = async (title: string) => {
@@ -300,11 +314,17 @@ export const App: React.FC = () => {
     if (next.kind === doc.kind && next.id === doc.id) return;
     await flushSave();
     let content = '';
-    if (next.kind === 'notebook') {
-      content = (await api.loadNotebook(next.id))?.content ?? '';
-    } else {
-      const local = notesRef.current.find((n) => n.id === next.id);
-      content = local?.content ?? (await api.getNote(next.id))?.content ?? '';
+    try {
+      if (next.kind === 'notebook') {
+        content = (await api.loadNotebook(next.id))?.content ?? '';
+      } else {
+        const local = notesRef.current.find((n) => n.id === next.id);
+        content = local?.content ?? (await api.getNote(next.id))?.content ?? '';
+      }
+    } catch (e) {
+      // Opening it empty would let the next keystroke save it empty.
+      showToast(`Couldn't open that page: ${e}`);
+      return;
     }
     setDoc(next);
     setDocContent(content);
@@ -374,7 +394,7 @@ export const App: React.FC = () => {
     setNotes((prev) => prev.filter((n) => n.id !== id));
     chatStore.dropAttachment(id);
     if (doc.kind === 'note' && doc.id === id) {
-      const content = (await api.loadNotebook(notebookId))?.content ?? '';
+      const content = notebooksRef.current.find((n) => n.id === notebookId)?.content ?? '';
       setDoc({ kind: 'notebook', id: notebookId });
       setDocContent(content);
       setSaveState('saved');
@@ -445,7 +465,7 @@ export const App: React.FC = () => {
     if (!note) return;
     const content = doc.id === id ? docContent : note.content ?? '';
     try {
-      await api.addUserSource(notebookId, `${note.title}.md`, new TextEncoder().encode(content), true);
+      await api.addUserSource(notebookId, `${note.title}.md`, new TextEncoder().encode(content), note.id);
       await refreshSources();
       showToast(`“${note.title}” is now a source`);
     } catch (e) {
@@ -519,8 +539,8 @@ export const App: React.FC = () => {
     let title = payload.title;
     if (payload.kind === 'note') {
       if (payload.id === doc.id) content = docContent;
-      else if (payload.id === notebookId) content = (await api.loadNotebook(notebookId))?.content ?? '';
-      else content = notesRef.current.find((n) => n.id === payload.id)?.content ?? (await api.getNote(payload.id))?.content ?? '';
+      else if (payload.id === notebookId) content = notebooksRef.current.find((n) => n.id === notebookId)?.content ?? '';
+      else content = notesRef.current.find((n) => n.id === payload.id)?.content ?? '';
     } else {
       const article = await (payload.sourceId ? api.getUserSource(payload.sourceId) : api.getFullArticle(payload.title));
       if (!article.found) {
@@ -598,7 +618,14 @@ export const App: React.FC = () => {
   const isPinned = (title: string) => pins.some((p) => p.title.toLowerCase() === title.toLowerCase());
 
   if (booting) {
-    return (
+    return bootError ? (
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-studio-bg p-8 text-center">
+        <p className="text-sm font-medium text-studio-strong">Your notebooks couldn't be opened</p>
+        <p className="max-w-md select-text text-xs text-studio-muted">{bootError}</p>
+        <p className="max-w-md text-xs text-studio-muted">Nothing was changed. If another copy of Alexandria is open, close it first.</p>
+        <button onClick={boot} className="rounded-lg bg-studio-accent px-4 py-2 text-xs font-medium text-white hover:opacity-90">Try again</button>
+      </div>
+    ) : (
       <div className="flex h-screen w-screen items-center justify-center bg-studio-bg text-studio-muted">
         <Loader2 className="h-5 w-5 animate-spin" />
       </div>

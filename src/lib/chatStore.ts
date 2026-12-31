@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence } from '../types';
 import { api } from '../services/tauri';
-import { registerPassages, remapCitations, titleFromQuestion } from './citations';
+import { registerPassages, remapCitations, stripCitations, titleFromQuestion } from './citations';
 
 /**
  * Every chat session, across notebooks. Lives outside React, so an answer keeps being written (and
@@ -42,6 +42,8 @@ interface Run { requestId: string; cancelled: boolean }
 
 const DRAFTS_KEY = 'alexandria_drafts';
 const SAVE_WHILE_STREAMING_MS = 1500;
+/** More than any model's prompt has room for. */
+const ATTACHMENT_CHARS = 60_000;
 const NO_EVIDENCE: Registry = {};
 const NO_ATTACHMENTS: ChatAttachment[] = [];
 
@@ -101,7 +103,7 @@ class ChatStore {
 
   /** Load a notebook's chats and citations. Chats already in memory are newer than disk: kept. */
   async loadNotebook(notebookId: string) {
-    const [threads, rawEvidence] = await Promise.all([api.listThreads(notebookId), api.getSetting(`evidence:${notebookId}`)]);
+    const [threads, rawEvidence] = await Promise.all([api.listThreads(notebookId), api.loadEvidence(notebookId)]);
     const merged = { ...this.state.threads };
     for (const t of threads) if (!merged[t.id] && !this.deleted.has(t.id)) merged[t.id] = t;
     let registry = this.state.evidence[notebookId];
@@ -238,7 +240,7 @@ class ChatStore {
     if (!query || (activeId && this.runs.has(activeId))) return;
     const { notebookId, grounded } = opts;
     const key = draftKey(activeId, notebookId);
-    const attachments = this.state.attachments[key] ?? NO_ATTACHMENTS;
+    const draft = this.state.attachments[key] ?? NO_ATTACHMENTS;
     const existing = activeId ? this.state.threads[activeId] : undefined;
     const thread: ChatThread = existing
       ?? { id: uid('thread'), notebookId, title: titleFromQuestion(query), messages: [], createdAt: Date.now(), updatedAt: Date.now() };
@@ -249,8 +251,14 @@ class ChatStore {
       // Drop the last answer; keep the question that produced it.
       base = base.slice(0, base.map((m) => m.role).lastIndexOf('user') + 1);
     } else {
-      base = [...base, { id: uid('m'), role: 'user', content: query, timestamp: nowTime(), attachments: attachments.length ? attachments.map((a) => a.title) : undefined }];
+      const attached = draft.map((a) => ({ ...a, content: a.content.slice(0, ATTACHMENT_CHARS) }));
+      base = [...base, {
+        id: uid('m'), role: 'user', content: query, timestamp: nowTime(),
+        ...(attached.length ? { attachments: attached.map((a) => a.title), attached } : {}),
+      }];
     }
+    // From the question itself, so trying again sends what was attached to it.
+    const attachments = base[base.length - 1]?.attached ?? NO_ATTACHMENTS;
     const earlier = base.slice(0, -1);
     const answerId = uid('m');
     const placeholder: ChatMessage = { id: answerId, role: 'assistant', content: '', timestamp: nowTime(), mode: grounded ? 'grounded' : 'direct', isStreaming: true };
@@ -270,6 +278,7 @@ class ChatStore {
     let frame = 0;
     let citeMap: number[] = [];
     let error: string | undefined;
+    let cutShort = false;
     const saver = window.setInterval(() => { if (raw) this.save(id); }, SAVE_WHILE_STREAMING_MS);
     const flush = () => { frame = 0; this.patchMessage(id, answerId, { content: remapCitations(raw, citeMap), reasoning }); };
     // One render per frame. Frames stop while the window is hidden, so fall back to a timer there.
@@ -288,7 +297,7 @@ class ChatStore {
           {
             id: run.requestId,
             query,
-            history: earlier.filter((m) => !m.error && m.content.trim()).map((m) => ({ role: m.role, content: m.content })),
+            history: earlier.filter((m) => !m.error && m.content.trim()).map((m) => ({ role: m.role, content: m.role === 'assistant' ? stripCitations(m.content) : m.content })),
             passages,
             attachment: attachments.length
               ? {
@@ -306,7 +315,8 @@ class ChatStore {
               this.patchMessage(id, answerId, { status });
             },
             onModel: (model) => this.patchMessage(id, answerId, { model }),
-            onRestart: () => { raw = ''; reasoning = ''; schedule(); },
+            onCutShort: () => { cutShort = true; },
+            onRestart: () => { raw = ''; reasoning = ''; cutShort = false; schedule(); },
           }
         );
         error = result.error;
@@ -323,7 +333,7 @@ class ChatStore {
       reasoning: reasoning.trim() || undefined,
       // Whatever was written is kept; the error then shows as an interruption.
       error: error && !content ? error : undefined,
-      interrupted: (!!error && !!content) || undefined,
+      interrupted: cutShort || (!!error && !!content) || undefined,
       isStreaming: false,
       status: undefined,
     });

@@ -170,9 +170,13 @@ async fn main() {
     store.init_schema().unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let _ = store.save_notebook(&storage::state::NotebookRecord { id: NOTEBOOK.into(), title: "Evaluation".into(), content: String::new(), created_at: now, updated_at: now });
+    // Start from the documents as they are now, without copies from earlier runs.
+    for old in sources::list(&store, NOTEBOOK).unwrap() {
+        sources::remove(&store, &old.id).unwrap();
+    }
     for doc in std::fs::read_dir(eval.join("docs")).unwrap().flatten() {
         let name = doc.file_name().to_string_lossy().into_owned();
-        sources::add(&store, NOTEBOOK, &name, &std::fs::read(doc.path()).unwrap(), true).unwrap();
+        sources::add(&store, NOTEBOOK, &name, &std::fs::read(doc.path()).unwrap(), None).unwrap();
     }
     sources::start_indexing();
     for _ in 0..240 {

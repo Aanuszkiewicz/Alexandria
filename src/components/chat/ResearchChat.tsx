@@ -10,7 +10,7 @@ import { ModelMenu } from './ModelMenu';
 import { MarkdownMathView } from '../common/MarkdownMathView';
 import { IconButton, Tip } from '../common/Tooltip';
 import { DragPayload, endDrag, hasFiles, isInternalDrag, readDrop } from '../../lib/dnd';
-import { citedIndices, splitThinking } from '../../lib/citations';
+import { citedIndices, splitThinking, stripCitations } from '../../lib/citations';
 import { formatSectionPath } from '../evidence/SourceNoteCanvas';
 
 interface ResearchChatProps {
@@ -461,10 +461,11 @@ const AssistantMessage: React.FC<{
   const reasoning = message.reasoning || inlineReasoning;
   const streaming = !!message.isStreaming && isLast && isGenerating;
   const registry = useMemo(() => {
-    const r = { ...evidenceRegistry };
-    for (const s of message.sources ?? []) r[s.index] = s;
-    return r;
-  }, [evidenceRegistry, message.sources]);
+    // Only this answer's own sources: any other number would open an unrelated passage.
+    // Messages from before sources were stored fall back to the notebook's.
+    if (!message.sources) return message.mode === 'direct' ? {} : evidenceRegistry;
+    return Object.fromEntries(message.sources.map((s) => [s.index, s]));
+  }, [evidenceRegistry, message.sources, message.mode]);
 
   const sources = message.sources ?? [];
   const cited = citedIndices(answer);
@@ -514,7 +515,7 @@ const AssistantMessage: React.FC<{
         </div>
       )}
 
-      {!streaming && !answer && !reasoning && <p className="text-xs italic text-studio-muted">{message.interrupted ? 'Interrupted.' : 'Stopped.'}</p>}
+      {!streaming && !answer && (!reasoning || message.interrupted) && <p className="text-xs italic text-studio-muted">{message.interrupted ? 'This answer was cut short.' : 'Stopped.'}{isLast && <> <button onClick={onRegenerate} className="not-italic text-studio-accent-fg hover:underline">Try again</button></>}</p>}
 
       {message.noMatches && (
         <div className="mb-2 inline-flex items-center gap-1 rounded-md bg-studio-card px-1.5 py-0.5 text-2xs text-studio-muted">
@@ -557,7 +558,7 @@ const AssistantMessage: React.FC<{
 
       {!streaming && answer && (
         <div className={`mt-1.5 flex items-center gap-0.5 ${isLast ? '' : 'opacity-0 group-hover:opacity-100'}`}>
-          <IconButton label="Add to note" side="top" className="!h-6 !w-6" onClick={() => onInsert(answer)}>
+          <IconButton label="Add to note" side="top" className="!h-6 !w-6" onClick={() => onInsert(stripCitations(answer, Object.keys(registry).map(Number)))}>
             <FileInput className="h-3.5 w-3.5" />
           </IconButton>
           <IconButton

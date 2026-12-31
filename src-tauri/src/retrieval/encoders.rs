@@ -341,9 +341,16 @@ fn file_url(spec: &EncoderSpec, file: &EncoderFile) -> String {
     format!("https://huggingface.co/{}/resolve/{}/{}", spec.repo, spec.revision, file.remote)
 }
 
-/// Download any missing or incomplete files for `spec`. `on_progress(done_bytes, total_bytes)`
-/// is called as data arrives.
-pub async fn install(spec: &EncoderSpec, on_progress: impl Fn(u64, u64)) -> Result<(), String> {
+/// Resolves when a download is told to stop; never, if nobody can tell it to.
+pub async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
+    if stop.wait_for(|s| *s).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Download any missing or incomplete files for `spec`, resuming partial ones.
+/// `on_progress(done_bytes, total_bytes)` is called as data arrives. False if `stop` ended it early.
+pub async fn install(spec: &EncoderSpec, mut stop: tokio::sync::watch::Receiver<bool>, on_progress: impl Fn(u64, u64)) -> Result<bool, String> {
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
 
@@ -364,26 +371,69 @@ pub async fn install(spec: &EncoderSpec, on_progress: impl Fn(u64, u64)) -> Resu
             continue;
         }
         let part = dir.join(format!("{}.part", file.local));
-        let res = client.get(file_url(spec, file)).send().await.map_err(|e| format!("Download failed: {}", e))?;
-        if !res.status().is_success() {
-            return Err(format!("Download failed (HTTP {}) for {}", res.status(), file.remote));
+        let mut written = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        if written > file.size {
+            let _ = tokio::fs::remove_file(&part).await;
+            written = 0;
         }
-        let mut out = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
-        let mut stream = res.bytes_stream();
-        let mut written: u64 = 0;
-        loop {
-            let next = tokio::time::timeout(std::time::Duration::from_secs(60), stream.next())
+        if written < file.size {
+            let mut req = client.get(file_url(spec, file));
+            if written > 0 {
+                req = req.header(reqwest::header::RANGE, format!("bytes={}-", written));
+            }
+            let res = tokio::select! {
+                r = req.send() => r.map_err(|e| format!("Download failed: {}", e))?,
+                _ = stopped(&mut stop) => return Ok(false),
+            };
+            if !res.status().is_success() {
+                return Err(format!("Download failed (HTTP {}) for {}", res.status(), file.remote));
+            }
+            let resumed = res.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            if !resumed {
+                written = 0;
+            }
+            let mut out = tokio::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(resumed)
+                .truncate(!resumed)
+                .open(&part)
                 .await
-                .map_err(|_| "Download stalled (no data for 60s)".to_string())?;
-            let Some(chunk) = next else { break };
-            let chunk = chunk.map_err(|e| format!("Download interrupted: {}", e))?;
-            out.write_all(&chunk).await.map_err(|e| e.to_string())?;
-            written += chunk.len() as u64;
-            on_progress(done + written, total);
+                .map_err(|e| e.to_string())?;
+            let mut stream = res.bytes_stream();
+            loop {
+                let next = tokio::select! {
+                    n = tokio::time::timeout(std::time::Duration::from_secs(60), stream.next()) => n,
+                    _ = stopped(&mut stop) => {
+                        out.flush().await.map_err(|e| e.to_string())?;
+                        return Ok(false);
+                    }
+                };
+                let next = match next {
+                    Ok(Some(Ok(chunk))) => Ok(Some(chunk)),
+                    Ok(None) => Ok(None),
+                    Ok(Some(Err(e))) => Err(format!("Download interrupted: {}", e)),
+                    Err(_) => Err("Download stalled (no data for 60s)".to_string()),
+                };
+                match next {
+                    Ok(Some(chunk)) => {
+                        out.write_all(&chunk).await.map_err(|e| e.to_string())?;
+                        written += chunk.len() as u64;
+                        on_progress(done + written, total);
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = out.flush().await; // trying again resumes from here
+                        return Err(e);
+                    }
+                }
+            }
+            out.flush().await.map_err(|e| e.to_string())?;
         }
-        out.flush().await.map_err(|e| e.to_string())?;
-        drop(out);
-        if written != file.size {
+        if written < file.size {
+            return Err("The download ended early. Try again to resume it.".into());
+        }
+        if written > file.size {
             let _ = tokio::fs::remove_file(&part).await;
             return Err(format!("{} is {} bytes, expected {}", file.remote, written, file.size));
         }
@@ -397,7 +447,7 @@ pub async fn install(spec: &EncoderSpec, on_progress: impl Fn(u64, u64)) -> Resu
         done += file.size;
     }
     unload();
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -63,6 +63,7 @@ if [ -e "$DEST" ]; then
     if pgrep -f "$DEST/Contents/MacOS/Alexandria" >/dev/null; then fail "Quit Alexandria, then run ./install.sh again."; fi
 fi
 mkdir -p "$APP_DIR"
+rm -rf "$DEST.new" # left by an interrupted install
 ditto "$APP" "$DEST.new"
 rm -rf "$DEST"
 mv "$DEST.new" "$DEST"

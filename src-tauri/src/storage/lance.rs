@@ -237,6 +237,19 @@ impl LanceStorage {
 
     /// Nearest-neighbour search with explicit index settings (exact, or ANN with given probes).
     pub async fn search_knn_with(&self, query_vector: &[f32], top_k: usize, mode: KnnMode) -> Result<Vec<(u64, f32)>, String> {
+        self.knn(query_vector, top_k, mode, None).await
+    }
+
+    /// Nearest neighbours within some articles only: exact, as there are few rows to compare.
+    pub async fn search_knn_in(&self, query_vector: &[f32], top_k: usize, articles: &[u32]) -> Result<Vec<(u64, f32)>, String> {
+        if articles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = articles.iter().map(u32::to_string).collect();
+        self.knn(query_vector, top_k, KnnMode::Exact, Some(format!("article_id IN ({})", ids.join(", ")))).await
+    }
+
+    async fn knn(&self, query_vector: &[f32], top_k: usize, mode: KnnMode, filter: Option<String>) -> Result<Vec<(u64, f32)>, String> {
         if query_vector.is_empty() {
             return Ok(Vec::new());
         }
@@ -255,6 +268,9 @@ impl LanceStorage {
             .limit(top_k.max(1))
             .nearest_to(q_vec)
             .map_err(|e| format!("Vector query setup error: {}", e))?;
+        if let Some(f) = filter {
+            query = query.only_if(f);
+        }
         query = match mode {
             KnnMode::Exact => query.bypass_vector_index(),
             KnnMode::Ann { nprobes, refine_factor } => {

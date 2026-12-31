@@ -156,33 +156,38 @@ fn windows(text: &str) -> Vec<&str> {
 // Storage
 // ---------------------------------------------------------------------------------------------
 
-/// Add a document to a notebook. With `replace`, an existing source of the same title is updated;
-/// otherwise a second one gets a numbered title.
-pub fn add(store: &AppStateStore, notebook_id: &str, filename: &str, bytes: &[u8], replace: bool) -> Result<UserSource, String> {
+/// Add a document to a notebook. A copy of a note (`note_id`) takes the place of that note's last
+/// copy. A title already in use gets a number.
+pub fn add(store: &AppStateStore, notebook_id: &str, filename: &str, bytes: &[u8], note_id: Option<&str>) -> Result<UserSource, String> {
+    use rusqlite::OptionalExtension;
     let (kind, sections) = read_document(filename, bytes)?;
     let stem = filename.rsplit_once('.').map(|(s, _)| s).filter(|s| !s.is_empty()).unwrap_or(filename).trim();
+    let old: Option<String> = match note_id {
+        Some(note) => store.with_conn(|c| {
+            c.query_row("SELECT id FROM user_sources WHERE notebook_id = ?1 AND note_id = ?2", params![notebook_id, note], |r| r.get(0)).optional()
+        })?,
+        None => None,
+    };
     let existing = list(store, notebook_id)?;
-    let same = |t: &str| existing.iter().find(|s| s.title.eq_ignore_ascii_case(t));
+    let taken = |t: &str| existing.iter().any(|s| Some(&s.id) != old.as_ref() && s.title.eq_ignore_ascii_case(t));
     let mut title = stem.to_string();
-    if replace {
-        if let Some(old) = same(stem) {
-            remove(store, &old.id)?;
-        }
-    } else {
-        let mut n = 2;
-        while same(&title).is_some() {
-            title = format!("{} ({})", stem, n);
-            n += 1;
-        }
+    let mut n = 2;
+    while taken(&title) {
+        title = format!("{} ({})", stem, n);
+        n += 1;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let id = format!("src_{}", now.as_nanos());
     let json = serde_json::to_string(&sections).map_err(|e| e.to_string())?;
     let passages = store.with_conn(|conn| {
+        // One transaction: the old copy only goes if the new one is in.
         let tx = conn.unchecked_transaction()?;
+        if let Some(old) = &old {
+            delete_rows(&tx, old)?;
+        }
         tx.execute(
-            "INSERT INTO user_sources (id, notebook_id, title, kind, sections_json, added_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, notebook_id, title, kind, json, now.as_millis() as i64],
+            "INSERT INTO user_sources (id, notebook_id, title, kind, sections_json, added_at, note_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, notebook_id, title, kind, json, now.as_millis() as i64, note_id],
         )?;
         let mut n = 0;
         {
@@ -225,12 +230,17 @@ pub fn get(store: &AppStateStore, id: &str) -> Result<Option<(String, Vec<Sectio
     row.map(|(title, json)| Ok((title, serde_json::from_str(&json).map_err(|e| e.to_string())?))).transpose()
 }
 
+fn delete_rows(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM user_source_fts WHERE rowid IN (SELECT id FROM user_source_chunks WHERE source_id = ?1)", params![id])?;
+    conn.execute("DELETE FROM user_source_chunks WHERE source_id = ?1", params![id])?;
+    conn.execute("DELETE FROM user_sources WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 pub fn remove(store: &AppStateStore, id: &str) -> Result<(), String> {
     store.with_conn(|conn| {
         let tx = conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM user_source_fts WHERE rowid IN (SELECT id FROM user_source_chunks WHERE source_id = ?1)", params![id])?;
-        tx.execute("DELETE FROM user_source_chunks WHERE source_id = ?1", params![id])?;
-        tx.execute("DELETE FROM user_sources WHERE id = ?1", params![id])?;
+        delete_rows(&tx, id)?;
         tx.commit()
     })
 }
@@ -393,7 +403,7 @@ mod tests {
     fn added_sources_are_searchable_only_in_their_notebook() {
         let (_d, s) = store();
         let md = b"# Field notes\nintro\n## Soil\nThe loam near the creek drains poorly.\n## Birds\nSaw two herons.";
-        let src = add(&s, "nb", "Field notes.md", md, false).unwrap();
+        let src = add(&s, "nb", "Field notes.md", md, None).unwrap();
         assert_eq!((src.title.as_str(), src.passages), ("Field notes", 3));
 
         // Punctuation and FTS operators in a question are harmless.
@@ -410,10 +420,25 @@ mod tests {
     }
 
     #[test]
+    fn copying_a_note_again_replaces_only_its_own_copy() {
+        let (_d, s) = store();
+        let paper = add(&s, "nb", "Report.md", b"the published paper", None).unwrap();
+        let first = add(&s, "nb", "Report.md", b"my first draft", Some("note1")).unwrap();
+        assert_eq!(first.title, "Report (2)");
+        let second = add(&s, "nb", "Renamed.md", b"my second draft", Some("note1")).unwrap();
+        let ids: Vec<String> = list(&s, "nb").unwrap().into_iter().map(|x| x.id).collect();
+        assert_eq!(ids, [paper.id, second.id]);
+        assert!(search(&s, "nb", "first", None, 5).unwrap().is_empty());
+        // A copy that can't be read leaves the last one in place.
+        assert!(add(&s, "nb", "Renamed.md", b"", Some("note1")).is_err());
+        assert_eq!(list(&s, "nb").unwrap().len(), 2);
+    }
+
+    #[test]
     fn search_by_meaning_finds_passages_without_shared_words() {
         let (_d, s) = store();
-        add(&s, "nb", "a.txt", b"alpha", false).unwrap();
-        add(&s, "nb", "b.txt", b"beta", false).unwrap();
+        add(&s, "nb", "a.txt", b"alpha", None).unwrap();
+        add(&s, "nb", "b.txt", b"beta", None).unwrap();
         let v: Vec<u8> = [0.0f32, 1.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         s.with_conn(|c| c.execute("UPDATE user_source_chunks SET vector = ?1, vector_model = ?2 WHERE text = 'beta'", params![v, encoders::EMBEDDER.id])).unwrap();
         let hits = search(&s, "nb", "unrelated", Some(&[0.0, 1.0]), 5).unwrap();
@@ -425,12 +450,11 @@ mod tests {
     #[test]
     fn same_title_is_numbered_or_replaced_and_empty_files_are_refused() {
         let (_d, s) = store();
-        add(&s, "nb", "n.md", b"one", false).unwrap();
-        assert_eq!(add(&s, "nb", "n.md", b"two", false).unwrap().title, "n (2)");
-        add(&s, "nb", "n.md", b"three", true).unwrap();
+        add(&s, "nb", "n.md", b"one", None).unwrap();
+        assert_eq!(add(&s, "nb", "n.md", b"two", None).unwrap().title, "n (2)");
         assert_eq!(list(&s, "nb").unwrap().len(), 2);
-        assert!(add(&s, "nb", "e.md", b"  \n", false).unwrap_err().contains("empty"));
-        assert!(add(&s, "nb", "bad.pdf", b"%PDF-nope", false).is_err());
+        assert!(add(&s, "nb", "e.md", b"  \n", None).unwrap_err().contains("empty"));
+        assert!(add(&s, "nb", "bad.pdf", b"%PDF-nope", None).is_err());
         s.delete_notebook("nb").unwrap();
         assert!(list(&s, "nb").unwrap().is_empty());
     }

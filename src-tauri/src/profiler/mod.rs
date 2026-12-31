@@ -10,7 +10,6 @@ pub enum ProfileTier {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareProfile {
     pub tier: ProfileTier,
-    pub available_ram_gb: f32,
     pub total_ram_gb: f32,
     pub cpu_cores: u32,
     pub accelerator: String,
@@ -29,7 +28,7 @@ impl HardwareProfile {
 }
 
 pub fn probe_system_profile() -> Result<HardwareProfile, String> {
-    let (total_ram_gb, available_ram_gb) = detect_ram();
+    let (total_ram_gb, _) = detect_ram();
     let cpu_cores = detect_cpu_cores();
     let (accelerator, chip_name) = detect_accelerator();
 
@@ -38,7 +37,6 @@ pub fn probe_system_profile() -> Result<HardwareProfile, String> {
 
     Ok(HardwareProfile {
         tier,
-        available_ram_gb,
         total_ram_gb,
         cpu_cores,
         accelerator,
@@ -215,7 +213,6 @@ mod tests {
     fn test_system_probe() {
         let profile = probe_system_profile().expect("probe_system_profile failed");
         assert!(profile.total_ram_gb > 0.0);
-        assert!(profile.available_ram_gb > 0.0);
         assert!(profile.cpu_cores > 0);
         assert!(!profile.accelerator.is_empty());
         assert!(!profile.chip_name.is_empty());

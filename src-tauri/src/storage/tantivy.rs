@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
-use tantivy::collector::TopDocs;
+use tantivy::collector::{DocSetCollector, TopDocs};
 use tantivy::query::QueryParser;
 use tantivy::schema::*;
 use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument};
@@ -55,6 +55,11 @@ fn clean_heading(raw: &str) -> String {
     }
     let s = s.replace("&nbsp;", " ").replace("&ndash;", "–").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Lowercase words, split as the index splits them ("Newton's" is "newton" and "s").
+fn plain_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
 impl TantivySearcher {
@@ -175,8 +180,15 @@ impl TantivySearcher {
     /// - section_path: 1.5x
     /// - chunk_text: 1.0x
     pub fn search_bm25(&self, query_str: &str, top_k: usize) -> Result<Vec<TantivyHit>, String> {
-        let trimmed = query_str.trim();
-        if trimmed.is_empty() {
+        self.search_bm25_in(query_str, top_k, None)
+    }
+
+    /// [`Self::search_bm25`] within some articles only.
+    pub fn search_bm25_in(&self, query_str: &str, top_k: usize, articles: Option<&[u32]>) -> Result<Vec<TantivyHit>, String> {
+        // A question is words, not query syntax: "-40 degrees" excludes nothing. Lowercase because
+        // AND, OR, NOT and IN are operators in capitals.
+        let words = plain_words(query_str).join(" ");
+        if words.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -195,20 +207,18 @@ impl TantivySearcher {
         query_parser.set_field_boost(self.section_path_field, 1.5);
         query_parser.set_field_boost(self.chunk_text_field, 1.0);
 
-        let query = match query_parser.parse_query(trimmed) {
-            Ok(q) => q,
-            Err(_) => {
-                // If query has syntax errors (e.g. unescaped punctuation), sanitize and retry
-                let sanitized: String = trimmed
-                    .chars()
-                    .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
-                    .collect::<String>()
-                    .to_lowercase(); // AND/OR/NOT are operators only in capitals
-                query_parser
-                    .parse_query(sanitized.trim())
-                    .map_err(|e| format!("Query parse error: {}", e))?
-            }
-        };
+        let mut query = query_parser.parse_query(&words).map_err(|e| format!("Query parse error: {}", e))?;
+        if let Some(ids) = articles {
+            use tantivy::query::{BooleanQuery, Occur, Query, TermQuery};
+            let ids = ids
+                .iter()
+                .map(|id| {
+                    let term = tantivy::Term::from_field_u64(self.article_id_field, *id as u64);
+                    (Occur::Should, Box::new(TermQuery::new(term, IndexRecordOption::Basic)) as Box<dyn Query>)
+                })
+                .collect();
+            query = Box::new(BooleanQuery::new(vec![(Occur::Must, query), (Occur::Must, Box::new(BooleanQuery::new(ids)))]));
+        }
 
         let top_docs = searcher
             .search(&query, &TopDocs::with_limit(top_k.max(1)))
@@ -359,34 +369,37 @@ impl TantivySearcher {
         Ok(None)
     }
 
+    /// The article with exactly this title (ignoring case).
+    pub fn article_id_by_title(&self, title: &str) -> Result<Option<u32>, String> {
+        let searcher = self.reader.searcher();
+        let words = plain_words(title);
+        if words.is_empty() {
+            return Ok(None);
+        }
+        let query = QueryParser::for_index(&self.index, vec![self.article_title_field])
+            .parse_query(&format!("\"{}\"", words.join(" ")))
+            .map_err(|e| format!("Failed parsing title query: {}", e))?;
+        // The phrase also matches longer titles ("Rome" -> "Ancient Rome"); shorter ones score higher.
+        let candidates = searcher
+            .search(&query, &TopDocs::with_limit(500))
+            .map_err(|e| format!("Error looking up the title: {}", e))?;
+        for (_score, addr) in &candidates {
+            let doc: TantivyDocument = searcher.doc(*addr).map_err(|e| format!("Error retrieving doc: {}", e))?;
+            if let (Some(OwnedValue::Str(t)), Some(OwnedValue::U64(id))) = (doc.get_first(self.article_title_field), doc.get_first(self.article_id_field)) {
+                if t.eq_ignore_ascii_case(title) {
+                    return Ok(Some(*id as u32));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Retrieve all chunk records belonging to an article by exact/case-insensitive title.
     pub fn get_article_chunks_by_title(&self, title: &str) -> Result<Vec<TantivyHit>, String> {
         let searcher = self.reader.searcher();
-        let query_parser = QueryParser::for_index(&self.index, vec![self.article_title_field]);
-        let safe_title = title.replace('"', "").replace(':', " ");
-        let query_str = format!("\"{}\"", safe_title);
-        let parsed_query = query_parser
-            .parse_query(&query_str)
-            .or_else(|_| query_parser.parse_query(&safe_title))
-            .map_err(|e| format!("Failed parsing title query: {}", e))?;
-
-        // The phrase also matches longer titles ("Rome" -> "Ancient Rome"), so find the exact
-        // title among the best matches, then fetch every chunk of that article by id.
-        let candidates = searcher
-            .search(&parsed_query, &TopDocs::with_limit(500))
-            .map_err(|e| format!("Error querying tantivy for article chunks: {}", e))?;
-        let mut article_id: Option<u64> = None;
-        for (_score, addr) in &candidates {
-            let doc: TantivyDocument = searcher.doc(*addr).map_err(|e| format!("Error retrieving doc: {}", e))?;
-            let t = doc.get_first(self.article_title_field).and_then(|v| match v { OwnedValue::Str(s) => Some(s.clone()), _ => None });
-            if t.map(|t| t.eq_ignore_ascii_case(title)).unwrap_or(false) {
-                article_id = doc.get_first(self.article_id_field).and_then(|v| match v { OwnedValue::U64(n) => Some(*n), _ => None });
-                break;
-            }
-        }
-        let Some(article_id) = article_id else { return Ok(Vec::new()) };
+        let Some(article_id) = self.article_id_by_title(title)? else { return Ok(Vec::new()) };
         let by_id = tantivy::query::TermQuery::new(
-            tantivy::Term::from_field_u64(self.article_id_field, article_id),
+            tantivy::Term::from_field_u64(self.article_id_field, article_id as u64),
             IndexRecordOption::Basic,
         );
         let top_docs = searcher
@@ -452,11 +465,7 @@ impl TantivySearcher {
         use tantivy::query::{AllQuery, BooleanQuery, Occur, Query, RegexQuery};
 
         let searcher = self.reader.searcher();
-        let words: Vec<String> = query
-            .split_whitespace()
-            .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
-            .filter(|w| !w.is_empty())
-            .collect();
+        let words = plain_words(query);
 
         let boxed: Box<dyn Query> = if words.is_empty() {
             Box::new(AllQuery)
@@ -476,26 +485,59 @@ impl TantivySearcher {
             Box::new(BooleanQuery::new(clauses))
         };
 
-        // Over-fetch passages, then collapse to distinct titles.
-        let top_docs = searcher
-            .search(boxed.as_ref(), &TopDocs::with_limit((limit * 20).max(50)))
-            .map_err(|e| format!("Title search error: {}", e))?;
-
         let mut titles: Vec<String> = Vec::new();
-        for (_score, addr) in top_docs {
+        let mut add = |addr: tantivy::DocAddress| -> Result<(), String> {
             let doc: TantivyDocument = searcher.doc(addr).map_err(|e| format!("Error retrieving doc: {}", e))?;
             if let Some(OwnedValue::Str(t)) = doc.get_first(self.article_title_field) {
                 if !titles.iter().any(|x| x.eq_ignore_ascii_case(t)) {
                     titles.push(t.clone());
-                    if titles.len() >= limit {
-                        break;
-                    }
                 }
             }
+            Ok(())
+        };
+        // Whole-word matches score highest for the shortest title, so this finds "Art" itself among
+        // everything that starts with "art".
+        if !words.is_empty() {
+            let exact = words
+                .iter()
+                .map(|w| {
+                    let term = tantivy::Term::from_field_text(self.article_title_field, w);
+                    (Occur::Must, Box::new(tantivy::query::TermQuery::new(term, IndexRecordOption::WithFreqs)) as Box<dyn Query>)
+                })
+                .collect();
+            let top = searcher
+                .search(&BooleanQuery::new(exact), &TopDocs::with_limit(300))
+                .map_err(|e| format!("Title search error: {}", e))?;
+            for (_score, addr) in top {
+                add(addr)?;
+            }
         }
-        if words.is_empty() {
-            titles.sort_by_key(|t| t.to_lowercase());
+        // Then one passage per article, so one long article can't fill the list.
+        let found = searcher.search(boxed.as_ref(), &DocSetCollector).map_err(|e| format!("Title search error: {}", e))?;
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_unstable();
+        let mut articles = std::collections::HashSet::new();
+        let mut segment: Option<(u32, tantivy::columnar::Column<u64>)> = None;
+        for addr in found {
+            if segment.as_ref().map(|(ord, _)| *ord) != Some(addr.segment_ord) {
+                let ids = searcher.segment_reader(addr.segment_ord).fast_fields().u64("article_id").map_err(|e| e.to_string())?;
+                segment = Some((addr.segment_ord, ids));
+            }
+            let id = segment.as_ref().and_then(|(_, ids)| ids.first(addr.doc_id));
+            if articles.insert(id) {
+                add(addr)?;
+            }
+            if articles.len() >= 200 {
+                break;
+            }
         }
+        // The title typed, then titles that start with it, then the rest; shorter first.
+        let typed = words.join(" ");
+        titles.sort_by_cached_key(|t| {
+            let t = plain_words(t).join(" ");
+            (t != typed, !t.starts_with(&typed), if typed.is_empty() { 0 } else { t.len() }, t)
+        });
+        titles.truncate(limit);
         Ok(titles)
     }
 
@@ -537,6 +579,51 @@ mod tests {
         }
     }
     use tempfile::tempdir;
+
+    fn titled(titles: &[(&str, usize)]) -> (tempfile::TempDir, TantivySearcher) {
+        let dir = tempdir().unwrap();
+        let index = TantivySearcher::open_or_create(dir.path()).unwrap();
+        let mut chunks = Vec::new();
+        for (a, (title, passages)) in titles.iter().enumerate() {
+            for p in 0..*passages {
+                chunks.push(WikiChunkRecord {
+                    chunk_id: (a * 10_000 + p) as u64,
+                    article_id: a as u32,
+                    article_title: title.to_string(),
+                    section_path: "Lead Section".into(),
+                    stratum: 0,
+                    text: format!("water freezes at 40 degrees, passage {}", p),
+                    vector: vec![0.0; 256],
+                });
+            }
+        }
+        index.index_chunks(&chunks).unwrap();
+        (dir, index)
+    }
+
+    #[test]
+    fn title_search_finds_the_exact_title_and_ignores_punctuation() {
+        // Long articles come first in the index and would fill the list.
+        let (_d, s) = titled(&[("Artificial intelligence", 400), ("Artery", 400), ("Islamic art", 5), ("Newton's laws of motion", 3), ("Spider-Man", 2), ("Art", 1)]);
+        assert_eq!(s.search_titles("art", 3).unwrap(), ["Art", "Artery", "Artificial intelligence"]);
+        assert_eq!(s.search_titles("newton's l", 5).unwrap(), ["Newton's laws of motion"]);
+        assert_eq!(s.search_titles("Spider-Man", 5).unwrap(), ["Spider-Man"]);
+        assert_eq!(s.search_titles("", 10).unwrap().len(), 6);
+        assert_eq!(s.article_id_by_title("newton's laws of motion").unwrap(), Some(3));
+        assert_eq!(s.article_id_by_title("Newton").unwrap(), None);
+    }
+
+    #[test]
+    fn questions_are_words_not_query_syntax() {
+        let (_d, s) = titled(&[("Ice", 2), ("Water", 2)]);
+        for q in ["does water freeze at -40 degrees", "water AND NOT degrees", "degrees title:(", "\"degrees"] {
+            assert!(!s.search_bm25(q, 5).unwrap().is_empty(), "{}", q);
+        }
+        assert!(s.search_bm25("?!", 5).unwrap().is_empty());
+        let only = s.search_bm25_in("water degrees", 10, Some(&[0])).unwrap();
+        assert!(only.len() == 2 && only.iter().all(|h| h.article_id == 0));
+        assert!(s.search_bm25_in("water", 10, Some(&[])).unwrap().is_empty());
+    }
 
     fn sample_chunks() -> Vec<WikiChunkRecord> {
         vec![

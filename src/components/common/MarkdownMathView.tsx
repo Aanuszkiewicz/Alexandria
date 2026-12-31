@@ -164,7 +164,7 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
             </button>
           );
         case 'html':
-          return <React.Fragment key={k}>{any.text}</React.Fragment>;
+          return /^<br\s*\/?>$/i.test(any.text) ? <br key={k} /> : <React.Fragment key={k}>{any.text}</React.Fragment>;
         default:
           return <React.Fragment key={k}>{any.raw}</React.Fragment>;
       }
@@ -190,7 +190,7 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
           return (
             <L key={k} start={any.ordered && any.start !== 1 ? any.start : undefined}>
               {(any as Tokens.List).items.map((item, j) => (
-                <li key={`${k}-${j}`}>{item.loose ? block(item.tokens, `${k}-${j}`) : listItemInline(item.tokens, `${k}-${j}`)}</li>
+                <li key={`${k}-${j}`} className={item.task ? 'list-none' : undefined}>{item.task && <input type="checkbox" checked={!!item.checked} readOnly className="mr-1.5 accent-studio-accent" />}{item.loose ? block(item.tokens, `${k}-${j}`) : listItemInline(item.tokens, `${k}-${j}`)}</li>
               ))}
             </L>
           );

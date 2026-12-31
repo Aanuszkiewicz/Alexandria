@@ -99,14 +99,23 @@ pub struct CorpusStats {
     pub passages: u64,
 }
 
+/// What a model download has been told to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stop {
+    No,
+    /// Keep the partial file, so downloading again resumes.
+    Pause,
+    Cancel,
+}
+
 static ACTIVE_DOWNLOADS: OnceLock<std::sync::Arc<tokio::sync::RwLock<HashMap<String, DownloadStatus>>>> = OnceLock::new();
-static CANCEL_CHANNELS: OnceLock<std::sync::Arc<tokio::sync::RwLock<HashMap<String, tokio::sync::watch::Sender<bool>>>>> = OnceLock::new();
+static CANCEL_CHANNELS: OnceLock<std::sync::Arc<tokio::sync::RwLock<HashMap<String, tokio::sync::watch::Sender<Stop>>>>> = OnceLock::new();
 
 fn get_active_downloads() -> &'static std::sync::Arc<tokio::sync::RwLock<HashMap<String, DownloadStatus>>> {
     ACTIVE_DOWNLOADS.get_or_init(|| std::sync::Arc::new(tokio::sync::RwLock::new(HashMap::new())))
 }
 
-fn get_cancel_channels() -> &'static std::sync::Arc<tokio::sync::RwLock<HashMap<String, tokio::sync::watch::Sender<bool>>>> {
+fn get_cancel_channels() -> &'static std::sync::Arc<tokio::sync::RwLock<HashMap<String, tokio::sync::watch::Sender<Stop>>>> {
     CANCEL_CHANNELS.get_or_init(|| std::sync::Arc::new(tokio::sync::RwLock::new(HashMap::new())))
 }
 
@@ -192,37 +201,52 @@ fn get_search_models_status() -> SearchModelsStatus {
     }
 }
 
+/// Tells the running search-model download to stop. Closed when none is running.
+static SEARCH_MODELS_STOP: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>> = std::sync::Mutex::new(None);
+
 /// Download the embedder and reranker in the background. Poll `get_search_models_status`.
 #[tauri::command]
 fn install_search_models() {
     use retrieval::encoders::{self, EMBEDDER, RERANKER};
-    let set = |v: (bool, f32, Option<String>)| {
-        if let Ok(mut g) = SEARCH_MODELS_INSTALL.lock() {
-            *g = Some(v);
+    let set = |v: (bool, f32, Option<String>)| *SEARCH_MODELS_INSTALL.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
+    let (stop, stop_rx) = tokio::sync::watch::channel(false);
+    {
+        let mut state = SEARCH_MODELS_INSTALL.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(*state, Some((true, _, _))) {
+            return;
         }
-    };
-    if SEARCH_MODELS_INSTALL.lock().map(|g| matches!(*g, Some((true, _, _)))).unwrap_or(false) {
-        return;
+        *state = Some((true, 0.0, None));
+        *SEARCH_MODELS_STOP.lock().unwrap_or_else(|p| p.into_inner()) = Some(stop);
     }
-    set((true, 0.0, None));
     tauri::async_runtime::spawn(async move {
         let grand_total = (encoders::total_bytes(&EMBEDDER) + encoders::total_bytes(&RERANKER)).max(1);
         let mut offset = 0u64;
         for spec in [&EMBEDDER, &RERANKER] {
             let base = offset;
-            let res = encoders::install(spec, |done, _| {
+            let res = encoders::install(spec, stop_rx.clone(), |done, _| {
                 set((true, ((base + done) as f32 / grand_total as f32 * 100.0).min(100.0), None));
             })
             .await;
-            if let Err(e) = res {
-                set((false, 0.0, Some(e)));
-                return;
+            match res {
+                Ok(true) => {}
+                Ok(false) => return set((false, 0.0, None)),
+                Err(e) => return set((false, 0.0, Some(e))),
             }
             offset += encoders::total_bytes(spec);
         }
         set((false, 100.0, None));
         sources::start_indexing();
     });
+}
+
+/// Stop the search-model download, keeping what's there. Returns once it has stopped.
+#[tauri::command]
+async fn pause_search_models() {
+    let stop = SEARCH_MODELS_STOP.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some(stop) = stop {
+        let _ = stop.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), stop.closed()).await;
+    }
 }
 
 /// Join two consecutive windows of one section, dropping the words they share (the parser
@@ -711,11 +735,11 @@ fn delete_project_note(id: String) -> Result<(), String> {
 }
 
 /// Add a document to a notebook. The file is the raw request body; `x-notebook` and `x-filename`
-/// (percent-encoded) say what it is, and `x-replace: 1` updates a source of the same name.
+/// (percent-encoded) say what it is; `x-note` is the note it's a copy of, if it is one.
 #[tauri::command]
 async fn add_user_source(request: tauri::ipc::Request<'_>) -> Result<sources::UserSource, String> {
     let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_default();
-    let (notebook, filename, replace) = (header("x-notebook"), header("x-filename"), header("x-replace") == "1");
+    let (notebook, filename, note) = (header("x-notebook"), header("x-filename"), Some(header("x-note")).filter(|n| !n.is_empty()));
     let bytes: Vec<u8> = match request.body() {
         tauri::ipc::InvokeBody::Raw(b) => b.clone(),
         // Webviews that can't send binary fall back to a JSON array of bytes.
@@ -724,7 +748,7 @@ async fn add_user_source(request: tauri::ipc::Request<'_>) -> Result<sources::Us
     if notebook.is_empty() || filename.is_empty() {
         return Err("The file couldn't be read.".into());
     }
-    let added = tokio::task::spawn_blocking(move || sources::add(get_state_store(), &notebook, &filename, &bytes, replace))
+    let added = tokio::task::spawn_blocking(move || sources::add(get_state_store(), &notebook, &filename, &bytes, note.as_deref()))
         .await
         .map_err(|_| "That file couldn't be read.".to_string())??;
     sources::start_indexing();
@@ -832,10 +856,9 @@ async fn list_available_models() -> Result<Vec<ModelOption>, String> {
         .collect())
 }
 
-async fn fail_download(downloads: &tokio::sync::RwLock<HashMap<String, DownloadStatus>>, id: &str, err: String, part: Option<&std::path::Path>) {
-    if let Some(part) = part {
-        let _ = tokio::fs::remove_file(part).await;
-    }
+/// Report a failed download. The partial file stays: gigabytes aren't thrown away over a full disk
+/// or a server error.
+async fn fail_download(downloads: &tokio::sync::RwLock<HashMap<String, DownloadStatus>>, id: &str, err: String) {
     let mut guard = downloads.write().await;
     if let Some(st) = guard.get_mut(id) {
         st.is_downloading = false;
@@ -853,6 +876,12 @@ enum ModelFetch {
     Fatal(String),
 }
 
+async fn told_to_stop(stop: &mut tokio::sync::watch::Receiver<Stop>) {
+    if stop.wait_for(|s| *s != Stop::No).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// One attempt at downloading `url` into `part`, resuming from whatever `part` already holds.
 async fn fetch_model_attempt(
     client: &reqwest::Client,
@@ -861,17 +890,25 @@ async fn fetch_model_attempt(
     fallback_total: u64,
     downloads: &tokio::sync::RwLock<HashMap<String, DownloadStatus>>,
     id: &str,
-    cancel_rx: &tokio::sync::watch::Receiver<bool>,
+    stop: &tokio::sync::watch::Receiver<Stop>,
 ) -> ModelFetch {
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
 
+    let mut stop = stop.clone();
     let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
     let mut req = client.get(url);
     if have > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={}-", have));
     }
-    let res = match req.send().await {
+    if fallback_total > 0 && have == fallback_total {
+        return ModelFetch::Done; // stopped after the last byte, before it was checked
+    }
+    let res = tokio::select! {
+        r = req.send() => r,
+        _ = told_to_stop(&mut stop) => return ModelFetch::Cancelled,
+    };
+    let res = match res {
         Ok(r) => r,
         Err(e) => return ModelFetch::Retry(format!("Download failed: {}", e)),
     };
@@ -911,11 +948,15 @@ async fn fetch_model_attempt(
     let mut last_update = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
     loop {
-        if *cancel_rx.borrow() {
-            return ModelFetch::Cancelled;
-        }
-        // Stalled connections would otherwise hang forever.
-        let next = match tokio::time::timeout(std::time::Duration::from_secs(60), stream.next()).await {
+        let next = tokio::select! {
+            // Stalled connections would otherwise hang forever.
+            n = tokio::time::timeout(std::time::Duration::from_secs(60), stream.next()) => n,
+            _ = told_to_stop(&mut stop) => {
+                let _ = file.flush().await;
+                return ModelFetch::Cancelled;
+            }
+        };
+        let next = match next {
             Ok(n) => n,
             Err(_) => {
                 let _ = file.flush().await;
@@ -983,6 +1024,16 @@ async fn download_model(model_id: String) -> Result<(), String> {
     let default_bytes = model.size;
     let expected_sha = model.sha256.clone();
     let already = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let needed = default_bytes.saturating_sub(already) + 500_000_000;
+    if let Some(free) = library::free_disk_bytes(&models_dir).filter(|f| *f < needed) {
+        return Err(format!(
+            "Not enough disk space for {}: it needs {:.1} GB free and this Mac has {:.1} GB.",
+            model.name,
+            needed as f64 / 1e9,
+            free as f64 / 1e9
+        ));
+    }
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(Stop::No);
     {
         let mut guard = downloads.write().await;
         if guard.get(&model_id).map(|st| st.is_downloading).unwrap_or(false) {
@@ -998,10 +1049,8 @@ async fn download_model(model_id: String) -> Result<(), String> {
             is_complete: false,
             error: None,
         });
+        get_cancel_channels().write().await.insert(model_id.clone(), stop_tx);
     }
-
-    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    get_cancel_channels().write().await.insert(model_id.clone(), cancel_tx);
 
     let mid = model_id.clone();
     let url = model.download_url.clone();
@@ -1020,12 +1069,14 @@ async fn download_model(model_id: String) -> Result<(), String> {
         let mut mismatches = 0;
         loop {
             attempt += 1;
-            match fetch_model_attempt(&client, &url, &part_path, default_bytes, &downloads_clone, &mid, &cancel_rx).await {
+            match fetch_model_attempt(&client, &url, &part_path, default_bytes, &downloads_clone, &mid, &stop_rx).await {
                 ModelFetch::Done => {
                     let file = part_path.clone();
                     let sha = tokio::task::spawn_blocking(move || library::sha256_file(&file)).await;
                     match sha.map_err(|e| e.to_string()).and_then(|r| r) {
-                        Ok((_, sha)) if sha == expected_sha => break,
+                        // Cancelled while it was being checked.
+                        Ok((_, sha)) if sha == expected_sha && *stop_rx.borrow() == Stop::No => break,
+                        Ok((_, sha)) if sha == expected_sha => {}
                         Ok(_) => {
                             log::warn!("[Models] {} didn't match its published checksum", mid);
                             let _ = tokio::fs::remove_file(&part_path).await;
@@ -1033,33 +1084,35 @@ async fn download_model(model_id: String) -> Result<(), String> {
                             // Once can be a partial file left by an older version: start clean.
                             if mismatches > 1 {
                                 let msg = "The download didn't match its published checksum, so it was deleted. Please try again.";
-                                return fail_download(&downloads_clone, &mid, msg.into(), None).await;
+                                return fail_download(&downloads_clone, &mid, msg.into()).await;
                             }
                         }
-                        Err(e) => return fail_download(&downloads_clone, &mid, e, None).await,
+                        Err(e) => return fail_download(&downloads_clone, &mid, e).await,
                     }
                 }
                 ModelFetch::Cancelled => {
-                    let _ = tokio::fs::remove_file(&part_path).await;
+                    if *stop_rx.borrow() == Stop::Cancel {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                    }
                     downloads_clone.write().await.remove(&mid);
                     return;
                 }
-                ModelFetch::Fatal(e) => return fail_download(&downloads_clone, &mid, e, Some(&part_path)).await,
+                ModelFetch::Fatal(e) => return fail_download(&downloads_clone, &mid, e).await,
                 ModelFetch::Retry(e) => {
                     if attempt >= MAX_ATTEMPTS {
                         let msg = format!("{}. Click Get to resume where it left off.", e);
-                        return fail_download(&downloads_clone, &mid, msg, None).await;
+                        return fail_download(&downloads_clone, &mid, msg).await;
                     }
                     log::warn!("[Models] {} (attempt {}/{}), retrying", e, attempt, MAX_ATTEMPTS);
                     let wait = std::time::Duration::from_secs((2u64 << attempt.min(4)).min(30));
-                    let mut rx = cancel_rx.clone();
-                    let _ = tokio::time::timeout(wait, rx.wait_for(|c| *c)).await;
+                    let mut rx = stop_rx.clone();
+                    let _ = tokio::time::timeout(wait, told_to_stop(&mut rx)).await;
                 }
             }
         }
 
         if let Err(e) = tokio::fs::rename(&part_path, &target_path).await {
-            return fail_download(&downloads_clone, &mid, e.to_string(), Some(&part_path)).await;
+            return fail_download(&downloads_clone, &mid, e.to_string()).await;
         }
 
         {
@@ -1091,12 +1144,21 @@ async fn download_model(model_id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Stop a download; with `keep`, downloading it again resumes. Returns once it has stopped, so a new
+/// download never writes to the same file as the old one.
 #[tauri::command]
-async fn cancel_model_download(model_id: String) -> Result<(), String> {
-    if let Some(sender) = get_cancel_channels().write().await.remove(&model_id) {
-        let _ = sender.send(true);
+async fn cancel_model_download(model_id: String, keep: bool) -> Result<(), String> {
+    let sender = get_cancel_channels().write().await.remove(&model_id);
+    let running = sender.as_ref().map(|s| !s.is_closed()).unwrap_or(false);
+    if let Some(sender) = sender.filter(|_| running) {
+        let _ = sender.send(if keep { Stop::Pause } else { Stop::Cancel });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(15), sender.closed()).await;
+        return Ok(());
     }
     get_active_downloads().write().await.remove(&model_id);
+    if let Some(model) = models::find(&model_id).filter(|_| !keep) {
+        let _ = tokio::fs::remove_file(models::models_dir().join(format!("{}.part", model.filename))).await;
+    }
     Ok(())
 }
 
@@ -1161,10 +1223,18 @@ async fn check_inference_runners() -> Result<Vec<RunnerInfo>, String> {
     Ok(results)
 }
 
+fn is_app_url(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri"
+        || url.host_str() == Some("tauri.localhost")
+        || (cfg!(debug_assertions) && url.host_str() == Some("localhost") && url.port() == Some(1420))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        // The window only ever shows the app. Links open in the browser (see `open_external`).
+        .plugin(tauri::plugin::Builder::<tauri::Wry>::new("stay").on_navigation(|_, url| is_app_url(url)).build())
         .setup(|app| {
             {
                 use tauri::Manager;
@@ -1212,6 +1282,7 @@ pub fn run() {
             get_corpus_stats,
             get_search_models_status,
             install_search_models,
+            pause_search_models,
             get_library_status,
             install_library,
             select_library,
@@ -1271,6 +1342,13 @@ pub fn run() {
 #[cfg(test)]
 mod article_tests {
     use super::merge_overlapping;
+
+    #[test]
+    fn the_window_stays_on_the_app() {
+        let ok = |u: &str| super::is_app_url(&u.parse().unwrap());
+        assert!(ok("tauri://localhost/index.html"));
+        assert!(!ok("https://example.com/") && !ok("file:///Users/x/report.pdf") && !ok("http://localhost:8080/"));
+    }
 
     #[test]
     fn export_adds_title_and_sorted_sources() {
@@ -1386,6 +1464,57 @@ mod answer_tests {
 mod download_tests {
     use super::*;
 
+    async fn until(mut done: impl FnMut() -> bool) {
+        for _ in 0..600 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("nothing happened for 30 s");
+    }
+
+    /// Downloads a few MB. Needs only an empty `ALEXANDRIA_DATA_DIR`.
+    #[tokio::test]
+    #[ignore]
+    async fn pausing_keeps_the_partial_file_and_cancelling_removes_it() {
+        const MB: u64 = 1_000_000;
+        let model = models::find("qwen3.5-4b").unwrap();
+        let part = models::models_dir().join(format!("{}.part", model.filename));
+        let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+
+        download_model(model.id.clone()).await.unwrap();
+        until(|| size(&part) > 3 * MB).await;
+        cancel_model_download(model.id.clone(), true).await.unwrap();
+        let paused = size(&part);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(paused > 3 * MB && size(&part) == paused, "still writing after pause");
+
+        download_model(model.id.clone()).await.unwrap();
+        until(|| size(&part) > paused + MB).await;
+        // Cancel and start again at once: one writer, from nothing.
+        cancel_model_download(model.id.clone(), false).await.unwrap();
+        assert!(!part.exists());
+        download_model(model.id.clone()).await.unwrap();
+        until(|| size(&part) > MB).await;
+        cancel_model_download(model.id.clone(), false).await.unwrap();
+        assert!(!part.exists() && get_active_downloads().read().await.is_empty());
+
+        use retrieval::encoders::{self, EMBEDDER};
+        let partial = || {
+            let files = std::fs::read_dir(encoders::spec_dir(&EMBEDDER)).map(|d| d.flatten().collect::<Vec<_>>()).unwrap_or_default();
+            files.iter().filter(|f| f.path().extension().map(|e| e == "part").unwrap_or(false)).map(|f| size(&f.path())).sum::<u64>()
+        };
+        install_search_models();
+        until(|| partial() > 3 * MB).await;
+        pause_search_models().await;
+        let paused = partial();
+        assert!(paused > 3 * MB && !get_search_models_status().is_installing);
+        install_search_models();
+        until(|| partial() > paused + MB).await;
+        pause_search_models().await;
+    }
+
     #[tokio::test]
     #[ignore]
     async fn resumed_download_is_verified() {
@@ -1401,7 +1530,7 @@ mod download_tests {
             let now = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
             if st.is_complete || st.error.is_some() || now + 1_000_000 < before {
                 println!("after {:?}: complete={} error={:?} installed={} part {} -> {}", started.elapsed(), st.is_complete, st.error, models::is_installed(&model), before, now);
-                cancel_model_download(id).await.unwrap();
+                cancel_model_download(id, false).await.unwrap();
                 break;
             }
             assert!(started.elapsed().as_secs() < 100, "stuck: {:?}", st);

@@ -4,7 +4,6 @@ export type HardwareProfileTier = 'Tier1_Lean' | 'Tier2_Standard' | 'Tier3_MaxRe
 
 export interface HardwareProfile {
   tier: HardwareProfileTier;
-  availableRamGb: number;
   totalRamGb: number;
   cpuCores: number;
   accelerator: string;
@@ -195,6 +194,8 @@ export interface ChatMessage {
   error?: string;
   /** Titles of attachments sent with a user message. */
   attachments?: string[];
+  /** Those attachments, kept so the question can be asked again. */
+  attached?: ChatAttachment[];
   /** Legacy single-attachment field from older saved threads. */
   referencedNoteTitle?: string;
   isStreaming?: boolean;

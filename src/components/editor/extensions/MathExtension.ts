@@ -2,6 +2,35 @@ import { Node, mergeAttributes } from '@tiptap/core';
 import katex from 'katex';
 import { cleanTexForKatex } from '../../common/MarkdownMathView';
 
+/** A small box under the formula for its LaTeX. Enter or clicking away saves; Esc cancels. */
+function editTex(anchor: HTMLElement, tex: string, onSave: (tex: string) => void) {
+  const box = document.createElement('textarea');
+  box.value = tex;
+  box.rows = Math.min(8, tex.split('\n').length + 1);
+  box.setAttribute('aria-label', 'LaTeX formula');
+  box.className = 'fixed z-[60] w-80 rounded-lg border border-studio-border bg-studio-panel p-2 font-mono text-xs text-studio-strong shadow-pop outline-none';
+  const r = anchor.getBoundingClientRect();
+  box.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 336))}px`;
+  box.style.top = `${Math.max(8, Math.min(r.bottom + 6, window.innerHeight - 160))}px`;
+  let open = true;
+  const close = (save: boolean) => {
+    if (!open) return;
+    open = false;
+    const next = box.value.trim();
+    box.remove();
+    if (save && next && next !== tex) onSave(next);
+  };
+  box.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') close(false);
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); close(true); }
+  };
+  box.onblur = () => close(true);
+  document.body.append(box);
+  box.focus();
+  box.select();
+}
+
 export const MathBlock = Node.create({
   name: 'mathBlock',
   group: 'block',
@@ -35,7 +64,7 @@ export const MathBlock = Node.create({
   },
 
   addNodeView() {
-    return ({ node, editor }) => {
+    return ({ node, editor, getPos }) => {
       const dom = document.createElement('div');
       dom.className = 'math-block-container my-3 text-center cursor-pointer select-all group relative';
       dom.setAttribute('data-type', 'math-block');
@@ -59,15 +88,14 @@ export const MathBlock = Node.create({
       dom.ondblclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const currentTex = node.attrs.tex || '';
-        const newTex = window.prompt('Edit LaTeX equation:', currentTex);
-        if (newTex !== null && newTex !== currentTex) {
-          const pos = editor.view.posAtDOM(dom, 0);
+        editTex(dom, dom.getAttribute('data-tex') || '', (tex) => {
+          const pos = getPos();
+          if (typeof pos !== 'number') return;
           editor.commands.command(({ tr }) => {
-            tr.setNodeMarkup(pos, undefined, { tex: newTex });
+            tr.setNodeMarkup(pos, undefined, { tex });
             return true;
           });
-        }
+        });
       };
 
       return {
@@ -116,7 +144,7 @@ export const MathInline = Node.create({
   },
 
   addNodeView() {
-    return ({ node, editor }) => {
+    return ({ node, editor, getPos }) => {
       const dom = document.createElement('span');
       dom.className = 'inline-math px-0.5 rounded cursor-pointer hover:bg-studio-card select-all';
       dom.setAttribute('data-type', 'math-inline');
@@ -140,15 +168,14 @@ export const MathInline = Node.create({
       dom.ondblclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const currentTex = node.attrs.tex || '';
-        const newTex = window.prompt('Edit inline LaTeX equation:', currentTex);
-        if (newTex !== null && newTex !== currentTex) {
-          const pos = editor.view.posAtDOM(dom, 0);
+        editTex(dom, dom.getAttribute('data-tex') || '', (tex) => {
+          const pos = getPos();
+          if (typeof pos !== 'number') return;
           editor.commands.command(({ tr }) => {
-            tr.setNodeMarkup(pos, undefined, { tex: newTex });
+            tr.setNodeMarkup(pos, undefined, { tex });
             return true;
           });
-        }
+        });
       };
 
       return {

@@ -106,7 +106,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ profile, onClose, onCh
 
   const pauseAll = async () => {
     await api.cancelLibraryInstall();
-    if (model?.isDownloading) await api.cancelModelDownload(model.id);
+    if (search.isInstalling) await api.pauseSearchModels();
+    if (model?.isDownloading) await api.cancelModelDownload(model.id, true);
     await refresh();
   };
 

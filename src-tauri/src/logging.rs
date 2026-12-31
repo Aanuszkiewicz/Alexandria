@@ -129,13 +129,12 @@ pub fn report() -> String {
         && crate::retrieval::encoders::is_installed(&crate::retrieval::encoders::RERANKER);
     let engine_log = crate::storage::resolve_data_dir().join("llama-server.log");
     let text = format!(
-        "Alexandria {} ({} build)\nmacOS {} on {}, {} GB memory, {:.1} GB available\nModel: {} ({}{})\nLibrary: {}\nSearch by meaning: {}\nFree disk: {} GB\n\n--- App log ---\n{}\n\n--- Model engine errors ---\n{}\n",
+        "Alexandria {} ({} build)\nmacOS {} on {}, {} GB memory\nModel: {} ({}{})\nLibrary: {}\nSearch by meaning: {}\nFree disk: {} GB\n\n--- App log ---\n{}\n\n--- Model engine errors ---\n{}\n",
         env!("CARGO_PKG_VERSION"),
         if cfg!(debug_assertions) { "debug" } else { "release" },
         os,
         hw.as_ref().map(|h| h.chip_name.as_str()).unwrap_or("unknown chip"),
         hw.as_ref().map(|h| h.total_ram_gb.round()).unwrap_or(0.0),
-        hw.as_ref().map(|h| h.available_ram_gb).unwrap_or(0.0),
         engine.model_name.as_deref().unwrap_or("none"),
         engine.state,
         engine.error.as_deref().map(|e| format!(": {}", e)).unwrap_or_default(),

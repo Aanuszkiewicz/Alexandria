@@ -205,7 +205,7 @@ async fn ensure_installed(spec: &EncoderSpec, allow_download: bool) -> Result<()
         return Err(format!("{} is not installed. Re-run with --install-encoders.", spec.name));
     }
     println!("Downloading {} ({:.0} MB)...", spec.name, encoders::total_bytes(spec) as f64 / 1e6);
-    encoders::install(spec, |_, _| {}).await
+    encoders::install(spec, tokio::sync::watch::channel(false).1, |_, _| {}).await.map(|_| ())
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -330,7 +330,7 @@ const SystemTab: React.FC<{ profile: HardwareProfile | null; runners: RunnerInfo
   const [refreshing, setRefreshing] = useState(false);
   const stats = [
     { icon: <Cpu className="h-4 w-4" />, label: 'Chip', value: profile?.chipName ?? '—', sub: profile ? `${profile.cpuCores} cores · ${profile.accelerator}` : '' },
-    { icon: <MemoryStick className="h-4 w-4" />, label: 'Memory', value: profile ? `${Math.round(profile.totalRamGb)} GB` : '—', sub: profile ? `${profile.availableRamGb.toFixed(1)} GB free now` : '' },
+    { icon: <MemoryStick className="h-4 w-4" />, label: 'Memory', value: profile ? `${Math.round(profile.totalRamGb)} GB` : '—', sub: '' },
     { icon: <Library className="h-4 w-4" />, label: 'Library', value: corpusPassages.toLocaleString(), sub: 'indexed passages' },
   ];
   return (

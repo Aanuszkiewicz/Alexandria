@@ -14,6 +14,9 @@ const CANDIDATES: usize = 30;
 /// Passages from the user's own sources the reranker reads, on top of the library's
 /// `RERANK_CANDIDATES`: adding documents must never make library answers worse.
 const OWN_CANDIDATES: usize = 8;
+/// How many of the chosen articles' passages the reranker reads in a restricted search, where a
+/// vague question ("summarize this") says little about which ones matter.
+const RESTRICTED_CANDIDATES: usize = 32;
 /// Own passages the reranker scores at least this relevant are kept (up to `OWN_KEPT`) even when
 /// library passages fill the top places, so the library never hides what the user added.
 const OWN_MIN_SCORE: f32 = 0.1;
@@ -72,9 +75,16 @@ pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String>
     let library = library.filter(|_| !restrict || !pinned.is_empty());
 
     // 1. Keyword search and query embedding, side by side.
+    // In a restricted search both look inside the chosen articles only: their passages rarely make
+    // the whole library's top 30.
     let lexical = {
-        let (lib, q) = (library.clone(), query.clone());
-        blocking(move || lib.map(|l| l.index.search_bm25(&q, CANDIDATES).unwrap_or_default()).unwrap_or_default())
+        let (lib, q, pinned) = (library.clone(), query.clone(), pinned.clone());
+        blocking(move || {
+            let Some(l) = lib else { return (Vec::new(), None) };
+            let only: Option<Vec<u32>> =
+                restrict.then(|| pinned.iter().filter_map(|t| l.index.article_id_by_title(t).unwrap_or_default()).collect());
+            (l.index.search_bm25_in(&q, CANDIDATES, only.as_deref()).unwrap_or_default(), only)
+        })
     };
     let wants_vector = encoders::is_installed(&encoders::EMBEDDER)
         && (has_own || library.as_ref().map(|l| l.vectors_match).unwrap_or(false));
@@ -83,7 +93,7 @@ pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String>
         blocking(move || wants_vector.then(|| encoders::embed_query(&q)))
     };
     let (lexical, embedding) = tokio::join!(lexical, embedding);
-    let lexical = lexical.unwrap_or_default();
+    let (lexical, only) = lexical.unwrap_or_default();
     let query_vector = match embedding {
         Ok(Some(Ok(v))) => Some(v),
         Ok(Some(Err(e))) | Err(e) => {
@@ -95,7 +105,7 @@ pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String>
 
     // 2. The library's candidates.
     let mut candidates = match &library {
-        Some(lib) => library_candidates(lib, lexical, query_vector.as_deref(), &pinned, restrict).await?,
+        Some(lib) => library_candidates(lib, lexical, query_vector.as_deref(), &pinned, only).await?,
         None => Vec::new(),
     };
 
@@ -116,7 +126,7 @@ pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String>
     // 4. Cross-encoder reranking down to top_k.
     let top_k = req.top_k.max(1);
     let out = blocking(move || {
-        let limit = rerank::RERANK_CANDIDATES + candidates.iter().filter(|c| c.source_id.is_some()).count();
+        let limit = if restrict { RESTRICTED_CANDIDATES } else { rerank::RERANK_CANDIDATES } + candidates.iter().filter(|c| c.source_id.is_some()).count();
         let ranked = rerank::rerank(&query, candidates, usize::MAX, limit, |c| is_pinned(&pinned, &c.article_title));
         keep_own(ranked, top_k, asks_about_own(&query))
     })
@@ -200,11 +210,16 @@ async fn library_candidates(
     lexical: Vec<TantivyHit>,
     query_vector: Option<&[f32]>,
     pinned: &Arc<[String]>,
-    restrict: bool,
+    // Search only these articles.
+    only: Option<Vec<u32>>,
 ) -> Result<Vec<GroundedChunkResult>, String> {
     // Vectors only mean something when the library was built with our embedder.
     let dense = match query_vector.filter(|_| lib.vectors_match) {
-        Some(v) => lib.vectors.search_knn(v, CANDIDATES).await.unwrap_or_else(|e| {
+        Some(v) => match &only {
+            Some(ids) => lib.vectors.search_knn_in(v, CANDIDATES, ids).await,
+            None => lib.vectors.search_knn(v, CANDIDATES).await,
+        }
+        .unwrap_or_else(|e| {
             log::warn!("[Retrieval] vector search failed, keyword search only: {}", e);
             Vec::new()
         }),
@@ -214,7 +229,7 @@ async fn library_candidates(
     let dense_ranks: Vec<(u64, usize)> = dense.iter().enumerate().map(|(i, (id, _))| (*id, i + 1)).collect();
     let mut fused = rrf::calculate_rrf(&dense_ranks, &lexical_ranks);
 
-    let (lib, pinned) = (lib.clone(), pinned.clone());
+    let (lib, pinned, restrict) = (lib.clone(), pinned.clone(), only.is_some());
     blocking(move || {
         let mut hits: HashMap<u64, TantivyHit> = lexical.into_iter().map(|h| (h.chunk_id, h)).collect();
         // Passages only vector search found: read them from the text index, which looks ids up
@@ -240,9 +255,9 @@ async fn library_candidates(
             .filter(|c| !restrict || is_pinned(&pinned, &c.article_title))
             .take(40)
             .collect();
-        // Scoped search: the pinned articles' own passages may not have made the global top 30,
-        // so add them directly and let the reranker choose.
-        if restrict {
+        // Without vectors, a question that shares no words with the articles finds little: fill up
+        // from their beginnings.
+        if restrict && out.len() < RESTRICTED_CANDIDATES {
             let mut seen: HashSet<u64> = out.iter().map(|c| c.chunk_id).collect();
             for title in pinned.iter() {
                 for hit in lib.index.get_article_chunks_by_title(title).unwrap_or_default().into_iter().take(60) {
@@ -313,6 +328,21 @@ mod tests {
         let hits = results.unwrap();
         assert!(!hits.is_empty());
         assert!(hits.iter().any(|h| h.article_title.to_lowercase().contains("battery") || h.text.to_lowercase().contains("battery")));
+    }
+
+    /// A restricted search reads the whole article, not just what ranks in the whole library.
+    /// Needs the Vital Articles library and the encoders.
+    #[tokio::test]
+    #[ignore]
+    async fn restricted_search_finds_passages_deep_in_the_pinned_article() {
+        let pinned = ["Rome".to_string()];
+        for (q, word) in [("Which river runs through the city?", "tiber"), ("What is public transport like?", "metro")] {
+            let t = std::time::Instant::now();
+            let hits = execute_hybrid_search(q, 6, &pinned, true).await.unwrap();
+            println!("{:?} {} -> {:?}", t.elapsed(), q, hits.iter().map(|h| &h.section_path).collect::<Vec<_>>());
+            assert!(hits.len() == 6 && hits.iter().all(|h| h.article_title == "Rome"));
+            assert!(hits.iter().any(|h| h.text.to_lowercase().contains(word)), "{}", q);
+        }
     }
 
     /// Needs the encoders installed and the Vital Articles library built into `data/`

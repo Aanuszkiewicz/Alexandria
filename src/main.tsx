@@ -9,6 +9,11 @@ import './index.css';
 
 initTheme();
 
+// A file dropped outside a drop zone would otherwise replace the app with that file.
+for (const type of ['dragover', 'drop'] as const) {
+  window.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+}
+
 window.addEventListener('error', (e) => api.logUiError(e.message));
 window.addEventListener('unhandledrejection', (e) => api.logUiError(`Unhandled: ${e.reason?.message ?? e.reason}`));
 

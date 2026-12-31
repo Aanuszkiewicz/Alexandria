@@ -55,10 +55,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl ServerProcess {
     /// Start `binary args…` on a leash.
-    pub fn spawn(binary: &Path, args: &[String], log: Option<&Path>, epoch: u64) -> Result<Arc<Self>, String> {
+    pub fn spawn(binary: &Path, args: &[String], key: &str, log: Option<&Path>, epoch: u64) -> Result<Arc<Self>, String> {
         let dir = binary.parent().ok_or("llama-server has no parent directory")?;
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c").arg(LEASH_SCRIPT).arg("llama-leash").arg(dir).arg(binary).args(args);
+        // In the environment, not the arguments, which every user on this Mac can list.
+        cmd.env("LLAMA_API_KEY", key);
         cmd.current_dir(dir).stdin(Stdio::piped());
         match log.map(|p| std::fs::File::create(p).and_then(|f| f.try_clone().map(|g| (f, g)))) {
             Some(Ok((out, err))) => cmd.stdout(out).stderr(err),
@@ -132,8 +134,20 @@ pub static SUPERVISOR: tokio::sync::Mutex<Option<LlamaServerSupervisor>> = tokio
 pub struct LlamaServerSupervisor {
     process: Arc<ServerProcess>,
     pub port: u16,
+    key: String,
     /// Catalog id of the loaded model.
     pub model_id: String,
+}
+
+/// A new secret for each server. Any web page can send requests to a port on this Mac; without the
+/// key the server answers none of them.
+fn new_key() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("Couldn't create the model engine's key: {}", e))?;
+    Ok(bytes.iter().map(|b| format!("{:02x}", b)).collect())
 }
 
 impl LlamaServerSupervisor {
@@ -148,6 +162,7 @@ impl LlamaServerSupervisor {
     /// Start the server with `model_path` and wait until it can answer.
     pub async fn start(binary: &Path, model_path: &Path, model_id: &str, ctx_size: u32, epoch: u64) -> Result<Self, String> {
         let port = Self::find_available_port();
+        let key = new_key()?;
         let binary = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
         let model = std::fs::canonicalize(model_path).unwrap_or_else(|_| model_path.to_path_buf());
         let model = model.to_str().ok_or("The model's path is not valid UTF-8")?;
@@ -161,16 +176,21 @@ impl LlamaServerSupervisor {
             "--jinja",
             // Put chain-of-thought in `reasoning_content` instead of inline <think> tags.
             "--reasoning-format", "deepseek",
+            // Only the app talks to it: no web page, no status pages, no other origin.
+            "--no-ui",
+            "--no-slots",
+            "--cors-origins", "localhost",
+            "--no-cors-credentials",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         // Keep the last run's output for diagnosing load failures.
         let log = crate::storage::resolve_data_dir().join("llama-server.log");
-        let process = ServerProcess::spawn(&binary, &args, Some(&log), epoch)?;
+        let process = ServerProcess::spawn(&binary, &args, &key, Some(&log), epoch)?;
         // Large models (17–22 GB) can take a couple of minutes to map from a cold disk.
         Self::wait_until_healthy(port, Duration::from_secs(180), || process.is_alive()).await?;
-        Ok(Self { process, port, model_id: model_id.into() })
+        Ok(Self { process, port, key, model_id: model_id.into() })
     }
 
     /// Poll `/health` until it reports ready. Fails at once if `alive` turns false, rather than
@@ -294,12 +314,14 @@ pub struct EngineHandle {
     pub model: Option<crate::models::ModelDefinition>,
     /// Model id to send to external runners (Ollama requires one).
     pub external_model: Option<String>,
+    /// Our own server's key.
+    key: Option<String>,
     epoch: u64,
 }
 
 impl EngineHandle {
     pub fn client(&self) -> crate::generation::LlamaClient {
-        crate::generation::LlamaClient::new(self.port).with_model(self.external_model.clone())
+        crate::generation::LlamaClient::new(self.port).with_model(self.external_model.clone()).with_key(self.key.clone())
     }
     pub fn context_window(&self) -> u32 {
         self.model.as_ref().map(|m| m.context_window).unwrap_or(8192)
@@ -374,7 +396,7 @@ pub async fn ensure_engine() -> Result<EngineHandle, String> {
         // round trip, and a slow reply under memory pressure would look like a dead engine.
         if let Some(sup) = guard.as_ref() {
             if sup.model_id == def.id && sup.is_alive() {
-                return Ok(EngineHandle { port: sup.port, model: Some(def), external_model: None, epoch });
+                return Ok(EngineHandle { port: sup.port, model: Some(def), external_model: None, key: Some(sup.key.clone()), epoch });
             }
         }
         if guard.take().is_none() {
@@ -389,10 +411,10 @@ pub async fn ensure_engine() -> Result<EngineHandle, String> {
         }
         return match started {
             Ok(sup) => {
-                let port = sup.port;
+                let (port, key) = (sup.port, Some(sup.key.clone()));
                 *guard = Some(sup);
                 set_status(EngineStatus { runner: Some("Built-in".into()), port: Some(port), ..model_status("ready", &def) });
-                Ok(EngineHandle { port, model: Some(def), external_model: None, epoch })
+                Ok(EngineHandle { port, model: Some(def), external_model: None, key, epoch })
             }
             Err(e) => {
                 let msg = format!("Couldn't start the model {}: {}", def.name, e);
@@ -407,8 +429,10 @@ pub async fn ensure_engine() -> Result<EngineHandle, String> {
     let epoch = EPOCH.load(Ordering::SeqCst);
     for (name, port) in EXTERNAL_RUNNERS {
         let client = crate::generation::LlamaClient::new(port);
-        if client.check_health().await {
-            let model_id = client.first_model_id().await;
+        // Listing a model that runs here is the proof that it's a model server, not just something
+        // on that port.
+        if let Some(model_id) = client.first_model_id().await {
+            let model_id = Some(model_id);
             set_status(EngineStatus {
                 state: "external".into(),
                 model_name: model_id.clone(),
@@ -416,7 +440,7 @@ pub async fn ensure_engine() -> Result<EngineHandle, String> {
                 port: Some(port),
                 ..Default::default()
             });
-            return Ok(EngineHandle { port, model: None, external_model: model_id, epoch });
+            return Ok(EngineHandle { port, model: None, external_model: model_id, key: None, epoch });
         }
     }
 
@@ -504,7 +528,7 @@ mod tests {
     #[test]
     fn server_dies_when_the_leash_is_cut() {
         let dir = tempfile::tempdir().unwrap();
-        let p = ServerProcess::spawn(&fake_server(dir.path()), &[], None, 0).unwrap();
+        let p = ServerProcess::spawn(&fake_server(dir.path()), &[], "", None, 0).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert!(p.is_alive());
         drop(lock(&p.inner).1.take());
@@ -518,7 +542,7 @@ mod tests {
     #[test]
     fn dropping_the_handle_stops_the_server() {
         let dir = tempfile::tempdir().unwrap();
-        let p = ServerProcess::spawn(&fake_server(dir.path()), &[], None, 0).unwrap();
+        let p = ServerProcess::spawn(&fake_server(dir.path()), &[], "", None, 0).unwrap();
         let pid = p.pid();
         assert!(pid_exists(pid));
         drop(p);
@@ -532,6 +556,14 @@ mod tests {
         let handle = ensure_engine().await.expect("engine should start");
         let client = handle.client();
         assert!(client.check_health().await);
+        // A web page can reach the port; without the key it gets nothing.
+        let http = reqwest::Client::new();
+        for path in ["/v1/models", "/v1/chat/completions", "/props", "/slots"] {
+            let url = format!("http://127.0.0.1:{}{}", handle.port, path);
+            let res = http.post(&url).header("Origin", "https://evil.example").json(&serde_json::json!({ "messages": [] })).send().await.unwrap();
+            assert!(!res.status().is_success(), "{} answered without the key", path);
+            assert_ne!(res.headers().get("access-control-allow-origin").and_then(|v| v.to_str().ok()), Some("https://evil.example"));
+        }
         let opts = crate::generation::GenerationOptions::for_mode(false, false, crate::models::ReasoningMode::Toggle, "Qwen");
         let msgs = vec![crate::generation::ChatTurnMessage { role: "user".into(), content: "Answer with one digit: what is 2+2?".into() }];
         let text = client.chat(&msgs, &opts).await.expect("chat failed");

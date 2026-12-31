@@ -1,11 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bold, BookOpen, Code, Heading2, Italic, List, Loader2, Quote, SearchCheck, X } from 'lucide-react';
 import { useEditor, EditorContent, BubbleMenu, Extension } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import Link from '@tiptap/extension-link';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import { MathBlock, MathInline } from './extensions/MathExtension';
+import { formattingExtensions } from './extensions/formatting';
 import { CitationExtension, CitationContext } from './extensions/CitationExtension';
 import { CitationEvidence } from '../../types';
 import { api } from '../../services/tauri';
@@ -90,10 +88,7 @@ export const NotebookCanvas: React.FC<NotebookCanvasProps> = ({
 
   const editor = useEditor({
     extensions: [
-      StarterKit,
-      Link.configure({ openOnClick: false, autolink: true }),
-      MathBlock,
-      MathInline,
+      ...formattingExtensions,
       CitationExtension.configure({ evidenceRegistry, onCitationClick, onPinArticle }),
       WikiLinks(wikiRef),
     ],

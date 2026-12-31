@@ -91,6 +91,8 @@ pub enum StreamEvent {
     Model(String),
     /// Discard what was streamed so far: the answer starts over (model switched, engine restarted).
     Restart(String),
+    /// The answer reached the length limit and ends here.
+    Length(String),
 }
 
 /// Whether an error means the prompt didn't fit the model's context window.
@@ -212,6 +214,7 @@ pub struct LlamaClient {
     http_client: reqwest::Client,
     /// Required by Ollama / LM Studio; llama-server ignores it.
     model: Option<String>,
+    key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -224,6 +227,11 @@ struct ModelEntry {
     id: String,
 }
 
+fn runs_here(model_id: &str) -> bool {
+    let id = model_id.to_lowercase();
+    !id.contains("cloud") && !id.contains("embed")
+}
+
 impl LlamaClient {
     pub fn new(port: u16) -> Self {
         let http_client = reqwest::Client::builder()
@@ -231,11 +239,16 @@ impl LlamaClient {
             .no_proxy()
             .build()
             .unwrap_or_default();
-        Self { base_url: format!("http://127.0.0.1:{}", port), http_client, model: None }
+        Self { base_url: format!("http://127.0.0.1:{}", port), http_client, model: None, key: None }
     }
 
     pub fn with_model(mut self, model: Option<String>) -> Self {
         self.model = model;
+        self
+    }
+
+    pub fn with_key(mut self, key: Option<String>) -> Self {
+        self.key = key;
         self
     }
 
@@ -252,12 +265,13 @@ impl LlamaClient {
         false
     }
 
-    /// First model id reported by `/v1/models` (used for external runners).
+    /// First chat model listed by `/v1/models` (used for external runners). Ollama also lists models
+    /// that run on its servers; those are skipped, because questions must stay on this Mac.
     pub async fn first_model_id(&self) -> Option<String> {
         let url = format!("{}/v1/models", self.base_url);
         let res = self.http_client.get(&url).timeout(Duration::from_millis(1500)).send().await.ok()?;
         let body: ModelsResponse = res.json().await.ok()?;
-        body.data.into_iter().next().map(|m| m.id)
+        body.data.into_iter().map(|m| m.id).find(|id| runs_here(id))
     }
 
     fn payload(&self, messages: &[ChatTurnMessage], opts: &GenerationOptions, stream: bool) -> serde_json::Value {
@@ -288,6 +302,7 @@ impl LlamaClient {
         let res = self
             .http_client
             .post(&url)
+            .bearer_auth(self.key.as_deref().unwrap_or("local"))
             .timeout(Duration::from_secs(600))
             .json(&self.payload(messages, opts, false))
             .send()
@@ -321,6 +336,7 @@ impl LlamaClient {
         let response = self
             .http_client
             .post(&url)
+            .bearer_auth(self.key.as_deref().unwrap_or("local"))
             .json(&self.payload(messages, opts, true))
             .send()
             .await
@@ -369,7 +385,12 @@ impl LlamaClient {
                 if let Some(err) = val.get("error") {
                     return Err(format!("Model error: {}", err));
                 }
-                finished |= val.pointer("/choices/0/finish_reason").map(|r| !r.is_null()).unwrap_or(false);
+                if let Some(reason) = val.pointer("/choices/0/finish_reason").filter(|r| !r.is_null()) {
+                    finished = true;
+                    if reason == "length" {
+                        sink.emit(StreamEvent::Length(String::new()));
+                    }
+                }
                 let delta = val.pointer("/choices/0/delta");
                 // llama-server uses `reasoning_content`; Ollama's compat layer uses `reasoning`.
                 for key in ["reasoning_content", "reasoning"] {
@@ -443,6 +464,12 @@ mod tests {
         let (tok, reas) = run(&["a < b and ", "c <", " d"]);
         assert_eq!(tok, "a < b and c < d");
         assert!(reas.is_empty());
+    }
+
+    #[test]
+    fn cloud_models_are_never_used() {
+        assert!(runs_here("qwen3:8b"));
+        assert!(!runs_here("gpt-oss:120b-cloud") && !runs_here("glm-5:cloud") && !runs_here("nomic-embed-text"));
     }
 
     #[test]
