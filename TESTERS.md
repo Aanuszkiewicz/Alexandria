@@ -64,7 +64,7 @@ In Alexandria, open **Settings → System → Report a problem** and create a re
 
 Notes, notebooks and chats are stored in `~/Library/Application Support/com.alexandria.app/app_state.sqlite`. Before an update changes its format, Alexandria saves a backup copy next to it.
 
-**Uninstalling:** delete Alexandria from Applications, and delete that folder to remove the library, models and your notes.
+**Uninstalling:** quit Alexandria and run `./uninstall.sh` in the folder you cloned. It asks before deleting anything, and keeps your notes and chats unless you say otherwise. If you installed from a `.dmg`, delete Alexandria from Applications, then delete that folder to remove the library, models and your notes.
 
 ## Licence of the library
 
