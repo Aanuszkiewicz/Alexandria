@@ -61,3 +61,17 @@
 {"id": "none-13", "kind": "decline", "question": "What is the melting point of the alloy brennadium-12?", "sources": [], "facts": []}
 {"id": "none-14", "kind": "decline", "question": "Which awards did the film Seven Winters in Ostrava win?", "sources": [], "facts": []}
 {"id": "none-15", "kind": "decline", "question": "What did the physicist Anneliese Corvath discover in 1931?", "sources": [], "facts": []}
+{"id": "general-01", "kind": "general", "question": "Who created the video game Stardew Valley?", "sources": [], "facts": [["Eric Barone", "ConcernedApe"]]}
+{"id": "general-02", "kind": "general", "question": "Which paper company do the characters in the American version of The Office work for?", "sources": [], "facts": [["Dunder Mifflin"]]}
+{"id": "general-03", "kind": "general", "question": "Which studio developed the video game Hollow Knight?", "sources": [], "facts": [["Team Cherry"]]}
+{"id": "general-04", "kind": "general", "question": "What is the name of the underwater city where SpongeBob SquarePants lives?", "sources": [], "facts": [["Bikini Bottom"]]}
+{"id": "general-05", "kind": "general", "question": "What is the name of the coffee shop in the sitcom Friends?", "sources": [], "facts": [["Central Perk"]]}
+{"id": "general-06", "kind": "general", "question": "Who designed the board game Catan?", "sources": [], "facts": [["Klaus Teuber"]]}
+{"id": "general-07", "kind": "general", "question": "What is the name of the Stark family's castle in Game of Thrones?", "sources": [], "facts": [["Winterfell"]]}
+{"id": "general-08", "kind": "general", "question": "Who is Walter White's partner in Breaking Bad?", "sources": [], "facts": [["Jesse Pinkman"]]}
+{"id": "general-09", "kind": "general", "question": "Who designed the cooperative board game Pandemic?", "sources": [], "facts": [["Matt Leacock"]]}
+{"id": "general-10", "kind": "general", "question": "Who created the video game Undertale?", "sources": [], "facts": [["Toby Fox"]]}
+{"id": "none-16", "kind": "decline", "question": "Who composed the opera The Clockmaker of Velsk?", "sources": [], "facts": []}
+{"id": "none-17", "kind": "decline", "question": "What is the video game Emberfall Orchard about?", "sources": [], "facts": []}
+{"id": "none-18", "kind": "decline", "question": "Why was the Treaty of Ostermond signed in 1684?", "sources": [], "facts": []}
+{"id": "none-19", "kind": "decline", "question": "What is the economist Tobias Renquist-Hale best known for?", "sources": [], "facts": []}

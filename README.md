@@ -251,9 +251,9 @@ cargo run --release --manifest-path src-tauri/Cargo.toml --example ann_recall   
 # Benchmark Q3: search quality at 256 vs 768 dimensions, with model-written questions (~15 min first run)
 cargo run --release --manifest-path src-tauri/Cargo.toml --example matryoshka_recall -- --data-dir data
 
-# Answer quality: 63 fixed questions (30 from Wikipedia, 18 from sample documents, 15 it should
-# decline) through the app's own search and prompt. Run before and after changing a model, the
-# prompt or search; --model ID picks a model, --only wiki|docs|none runs one part
+# Answer quality: 77 fixed questions (30 from Wikipedia, 18 from sample documents, 19 it should
+# decline, 10 only the model knows) through the app's own search and prompt. Run before and
+# after changing a model, the prompt or search; --model ID picks a model, --only wiki|docs|none|general runs one part
 cargo run --release --manifest-path src-tauri/Cargo.toml --example answer_eval
 
 # Run Rust unit tests

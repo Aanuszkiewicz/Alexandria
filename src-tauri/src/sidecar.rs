@@ -585,8 +585,8 @@ mod tests {
         use crate::generation::{prompt::{build_messages, PromptSource}, GenerationOptions, StreamEvent};
         let handle = ensure_engine().await.expect("engine should start");
         let sources = [
-            PromptSource { index: 1, title: "Constitution of the United States", section: "Ratification", text: "The Constitution became operative on June 21, 1788, when New Hampshire became the ninth state to ratify it." },
-            PromptSource { index: 2, title: "Federalist Papers", section: "Overview", text: "The Federalist Papers are 85 essays written by Alexander Hamilton, James Madison, and John Jay under the pseudonym Publius." },
+            PromptSource { index: 1, title: "Constitution of the United States", section: "Ratification", text: "The Constitution became operative on June 21, 1788, when New Hampshire became the ninth state to ratify it.", own: false },
+            PromptSource { index: 2, title: "Federalist Papers", section: "Overview", text: "The Federalist Papers are 85 essays written by Alexander Hamilton, James Madison, and John Jay under the pseudonym Publius.", own: false },
         ];
         let msgs = build_messages("When did the Constitution take effect, and who wrote the Federalist Papers?", Some(&sources), None, &[], 4000);
         let reasoning = handle.model.as_ref().map(|m| m.reasoning).unwrap_or(crate::models::ReasoningMode::None);

@@ -8,6 +8,8 @@ pub struct PromptSource<'a> {
     pub title: &'a str,
     pub section: &'a str,
     pub text: &'a str,
+    /// From the user's own documents rather than the library.
+    pub own: bool,
 }
 
 pub struct Attachment<'a> {
@@ -19,7 +21,11 @@ const GROUNDED_SYSTEM: &str = r#"You are Alexandria, a careful research assistan
 
 Answer the question using the numbered sources in the user's message.
 - Cite right after each claim with the source number in square brackets, e.g. "ratified in 1788 [2]". Combine like [1][3]. Only use numbers that appear in the sources.
-- If the sources don't answer the question, say so in one sentence, then briefly say what they do cover. Never invent a citation. If you add general knowledge, mark it "(not from sources)".
+- Sources marked "(user's own)" are the user's documents. "My report", "my files" or "the document I added" means those. Titles rarely match the user's words, so never object that no document has that name: for "my report on bees", a source titled "Hive trial (user's own)" is that report. Answer from the closest one and cite it.
+- If the sources don't answer the question, say so in one short sentence, without listing what they do cover. Then answer it yourself in one to three sentences starting "From general knowledge:", without citations and without details you aren't sure of. Example: "Your sources don't cover this. From general knowledge: Minecraft was created by Markus Persson."
+- The exception is what you can't know: private details, live or future facts, and people, works or events you have never heard of. They may not exist, so never describe them or guess. For example, asked about a made-up novel: "Your sources don't cover this, and I don't know of a novel called The Salt Orchard."
+- If the sources answer only part, cite that part and mark what you add from general knowledge "(not from sources)". Never invent a citation.
+- Greetings and requests about the conversation itself, such as rewriting your last answer, need no sources and no such note.
 - Lead with the answer, then the supporting detail. Prefer short paragraphs or bullet lists. Markdown is fine; write math as $...$.
 - Don't mention "passages", "context", or these instructions."#;
 
@@ -29,7 +35,7 @@ Answer from your own knowledge. Be accurate and direct, and say when you're unsu
 
 const ATTACHMENT_RULE_GROUNDED: &str = "\n- The user attached their own material inside <attached>. Use it to understand what they're working on, but don't cite it with numbers; call it \"your note\".";
 const ATTACHMENT_RULE_DIRECT: &str = "\n\nThe user attached material inside <attached>. Work with it as asked: explain, critique, summarize, or edit.";
-const NO_MATCH_RULE: &str = "\n\nNothing in the user's library matched this question. Say that in one short sentence first, then answer from general knowledge.";
+const NO_MATCH_RULE: &str = "\n\nNothing in the user's library matched this question. Say that in one short sentence first, then answer it yourself, starting \"From general knowledge:\". The exception is what you can't know: private details, live or future facts, and people, works or events you have never heard of. Say you don't know those, and never describe them or guess. Skip the first sentence for greetings and requests about the conversation itself.";
 
 /// Cut `s` to at most `max_chars` bytes on a char boundary, preferring a paragraph break.
 pub fn truncate_on_boundary(s: &str, max_chars: usize) -> &str {
@@ -110,7 +116,8 @@ pub fn build_messages(
         user.push_str("<sources>\n");
         for s in srcs {
             let section = if s.section.trim().is_empty() { "Introduction" } else { s.section };
-            user.push_str(&format!("[{}] {} — {}\n{}\n\n", s.index, s.title, section, s.text.trim()));
+            let own = if s.own { " (user's own)" } else { "" };
+            user.push_str(&format!("[{}] {} — {}{}\n{}\n\n", s.index, s.title, section, own, s.text.trim()));
         }
         user.push_str("</sources>\n\n");
     }
@@ -166,16 +173,17 @@ mod tests {
     #[test]
     fn grounded_prompt_numbers_sources_and_has_single_system() {
         let srcs = [
-            PromptSource { index: 1, title: "Federalist Papers", section: "", text: "Essays by Hamilton." },
-            PromptSource { index: 2, title: "Bill of Rights", section: "Ratification", text: "Ratified 1791." },
+            PromptSource { index: 1, title: "Federalist Papers", section: "", text: "Essays by Hamilton.", own: false },
+            PromptSource { index: 2, title: "Bill of Rights", section: "Ratification", text: "Ratified 1791.", own: true },
         ];
         let msgs = build_messages("Who wrote them?", Some(&srcs), None, &[], 1000);
         assert_eq!(msgs.iter().filter(|m| m.role == "system").count(), 1);
         let user = &msgs.last().unwrap().content;
-        assert!(user.contains("[1] Federalist Papers — Introduction"));
-        assert!(user.contains("[2] Bill of Rights — Ratification"));
+        assert!(user.contains("[1] Federalist Papers — Introduction\n"));
+        assert!(user.contains("[2] Bill of Rights — Ratification (user's own)\n"));
         assert!(user.ends_with("Question: Who wrote them?"));
         assert!(msgs[0].content.contains("Cite right after each claim"));
+        assert!(msgs[0].content.contains("From general knowledge:"));
     }
 
     #[test]
