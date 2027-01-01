@@ -134,6 +134,7 @@ Found a problem? **Settings → System → Report a problem** prepares a report 
 │   │   └── seed_*.py            # Small development corpora
 │   └── benchmark/               # Spec-check scripts Q2-Q4 (synthetic or simulated data)
 ├── install.sh                    # Builds the app on this Mac and installs it
+├── uninstall.sh                  # Removes it again, asking before deleting notes
 ├── scripts/fetch-engine.sh       # Downloads and checks the pinned llama.cpp engine
 ├── scripts/build-alpha.sh        # Builds the alpha .dmg with the library bundled
 ├── docs/media/                   # README demo
@@ -159,6 +160,10 @@ The script asks before installing any missing build tool (Node.js, Rust, Protoco
 On first launch, Alexandria downloads its Wikipedia library (1 GB), suggests a language model that suits your Mac and lets you pick another.
 
 Once a day the app asks GitHub whether there's a new version and shows a notice if so (turn this off in **Settings → System**). To update, quit the app and run `git pull && ./install.sh`; your notes, chats and models are kept.
+
+#### Uninstall
+
+Quit the app and run `./uninstall.sh` in the folder you cloned. It lists what it will remove and how much space that takes, then asks before deleting the app, library and models. It asks separately about your notes and chats, and keeps them unless you say yes.
 
 The rest of this section is for development.
 

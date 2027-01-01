@@ -34,7 +34,7 @@ jobs:
           rust=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
           echo "package.json $app, tauri.conf.json $tauri, Cargo.toml $rust"
           [ "$app" = "$tauri" ] && [ "$app" = "$rust" ]
-      - run: shellcheck --severity=warning install.sh scripts/*.sh
+      - run: shellcheck --severity=warning install.sh uninstall.sh scripts/*.sh
       - run: npm ci --no-audit --no-fund
       - run: npm test
       - run: npm run build
@@ -51,6 +51,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: bash scripts/test-uninstall.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
