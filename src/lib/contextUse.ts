@@ -31,7 +31,7 @@ export function trimNotices(use: ContextUse): { history?: string; attachment?: s
   const n = use.messagesLeftOut;
   return {
     history: n > 0 ? `${n} older message${n === 1 ? '' : 's'} left out` : use.historyShortened ? 'Earlier messages shortened' : undefined,
-    attachment: use.attachmentShortened ? 'Attachment shortened to fit' : undefined,
+    attachment: use.attachmentShortened ? 'Only the start of the attachment was read' : undefined,
   };
 }
 

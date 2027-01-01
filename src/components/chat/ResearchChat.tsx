@@ -551,7 +551,7 @@ const AssistantMessage: React.FC<{
       {notices.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1">
           {notices.map((n) => (
-            <Tip key={n} label="Didn't fit in the model's context window">
+            <Tip key={n} label={n === trimmed.attachment ? 'To search all of it, add it as a source' : 'Left out to keep answers quick'}>
               <span className="inline-flex items-center gap-1 rounded-md bg-studio-card px-1.5 py-0.5 text-2xs text-studio-muted">
                 <Scissors className="h-3 w-3" /> {n}
               </span>

@@ -34,7 +34,7 @@ describe('trimNotices', () => {
 
   it('names what was left out', () => {
     expect(trimNotices({ ...use, messagesLeftOut: 1, attachmentShortened: true }))
-      .toEqual({ history: '1 older message left out', attachment: 'Attachment shortened to fit' });
+      .toEqual({ history: '1 older message left out', attachment: 'Only the start of the attachment was read' });
     expect(trimNotices({ ...use, historyShortened: true }).history).toBe('Earlier messages shortened');
   });
 });
