@@ -8,6 +8,7 @@ on:
   pull_request: # try it out without opening an issue
     paths:
       - scripts/check-models.py
+      - src-tauri/src/models.rs
       - .github/workflows/models.yml
 
 permissions:
@@ -23,6 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/check-models.py
+      - run: python3 scripts/check-models.py --catalog
 
   watch:
     if: github.event_name != 'pull_request'

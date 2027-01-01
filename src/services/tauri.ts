@@ -689,9 +689,9 @@ const mock = {
   ] as LibraryOption[],
   models: [
     { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', family: 'Qwen', tier: 'lean', sizeGb: 2.74, minRamGb: 8, reasoning: 'toggle', bestFor: 'Fast everyday Q&A', isDownloaded: false },
-    { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', family: 'Qwen', tier: 'standard', sizeGb: 5.68, minRamGb: 12, reasoning: 'toggle', bestFor: 'Best all-rounder for 16 GB', isDownloaded: true, isActive: true, isRecommended: true },
+    { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', family: 'Qwen', tier: 'standard', sizeGb: 5.68, minRamGb: 16, reasoning: 'toggle', bestFor: 'Best all-rounder for 16 GB', isDownloaded: true, isActive: true, isRecommended: true },
     { id: 'gemma-4-12b', name: 'Gemma 4 12B', family: 'Gemma', tier: 'standard', sizeGb: 7.12, minRamGb: 16, reasoning: 'toggle', bestFor: 'Long-form writing & summaries', isDownloaded: false, isDownloading: true, downloadProgressPct: 42 },
-    { id: 'deepseek-r1-0528-qwen3-8b', name: 'DeepSeek R1 0528 (Qwen3 8B)', family: 'DeepSeek', tier: 'standard', sizeGb: 5.03, minRamGb: 12, reasoning: 'always', bestFor: 'Step-by-step reasoning & math', isDownloaded: false },
+    { id: 'deepseek-r1-0528-qwen3-8b', name: 'DeepSeek R1 0528 (Qwen3 8B)', family: 'DeepSeek', tier: 'standard', sizeGb: 5.03, minRamGb: 16, reasoning: 'always', bestFor: 'Step-by-step reasoning & math', isDownloaded: false },
     { id: 'qwen3.8-27b', name: 'Qwen3.8 27B', family: 'Qwen', tier: 'max', sizeGb: 16.56, minRamGb: 32, reasoning: 'toggle', bestFor: 'Strongest overall', isDownloaded: false },
   ].map((m) => ({ filename: '', downloadUrl: '', quantization: 'Q4_K_M', contextWindow: 32768, legacy: false, isActive: false, isRecommended: false, isDownloading: false, ...m })) as ModelOption[],
   search(query: string, topK: number): CitationEvidence[] {
