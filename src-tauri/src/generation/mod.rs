@@ -105,6 +105,13 @@ pub fn is_context_overflow(err: &str) -> bool {
     e.contains("exceed_context_size") || (e.contains("context") && (e.contains("exceed") || e.contains("too long") || e.contains("larger than")))
 }
 
+/// Whether an error means the engine itself is broken, usually because the GPU ran out of memory.
+/// It keeps running and looks healthy, but fails every question until it's restarted.
+pub fn is_engine_broken(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("compute error") || e.contains("error state") || e.contains("insufficient memory")
+}
+
 pub trait EventSink: Send + Sync {
     fn emit(&self, ev: StreamEvent);
 }
@@ -477,6 +484,13 @@ mod tests {
         let (tok, reas) = run(&["a < b and ", "c <", " d"]);
         assert_eq!(tok, "a < b and c < d");
         assert!(reas.is_empty());
+    }
+
+    #[test]
+    fn a_broken_engine_is_told_apart_from_a_bad_request() {
+        assert!(is_engine_broken(r#"Model error: {"code":500,"message":"Compute error.","type":"server_error"}"#));
+        assert!(!is_engine_broken("Model returned 400: the request exceeds the available context size"));
+        assert!(!is_engine_broken("Stream interrupted: connection reset"));
     }
 
     #[test]
