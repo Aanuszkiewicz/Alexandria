@@ -183,7 +183,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      className="relative flex h-full w-[400px] shrink-0 flex-col border-l border-studio-border bg-studio-panel"
+      className="relative flex h-full w-[min(400px,40vw)] shrink-0 flex-col border-l border-studio-border bg-studio-panel"
     >
       {/* Header */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-studio-border px-2">

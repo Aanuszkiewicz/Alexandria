@@ -4,6 +4,7 @@ import { EngineStatus, HardwareProfile, ModelOption, RunnerInfo, SearchModelsSta
 import { api } from '../../services/tauri';
 import { IconButton, Tip } from '../common/Tooltip';
 import { confirmDelete } from '../common/ConfirmDialog';
+import { DisplaySettings } from './DisplaySettings';
 import { LibraryTab } from './LibraryTab';
 import { ReportProblem } from './ReportProblem';
 import { UpdateSettings } from './UpdateSettings';
@@ -366,6 +367,7 @@ const SystemTab: React.FC<{ profile: HardwareProfile | null; runners: RunnerInfo
         </p>
       </div>
 
+      <DisplaySettings />
       <UpdateSettings />
       <ReportProblem />
     </div>

@@ -384,6 +384,12 @@ export const api = {
     if (isTauri()) invoke('log_ui_error', { message }).catch(() => {});
   },
 
+  /** Scale the whole window: 1 is normal size. */
+  async setZoom(factor: number): Promise<void> {
+    if (!isTauri()) { document.documentElement.style.zoom = String(factor); return; }
+    await invoke('set_zoom', { factor });
+  },
+
   async openExternal(url: string): Promise<void> {
     if (!isTauri()) { window.open(url, '_blank', 'noopener'); return; }
     await invoke('open_external', { url });
