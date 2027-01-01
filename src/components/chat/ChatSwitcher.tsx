@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Pencil, Search, Trash2 } from 'lucide-react';
 import { ChatSummary, NotebookSummary } from '../../types';
 import { chatStore, useChats } from '../../lib/chatStore';
+import { confirmDelete } from '../common/ConfirmDialog';
 
 interface ChatSwitcherProps {
   notebookId: string;
@@ -18,7 +19,6 @@ export const ChatSwitcher: React.FC<ChatSwitcherProps> = ({ notebookId, notebook
   const activeId = useChats((s) => s.activeId);
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState(0);
-  const [armed, setArmed] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -44,10 +44,8 @@ export const ChatSwitcher: React.FC<ChatSwitcherProps> = ({ notebookId, notebook
   }, [onClose]);
   useEffect(() => { listRef.current?.querySelector('[data-highlight="true"]')?.scrollIntoView({ block: 'nearest' }); }, [at]);
 
-  const remove = (id: string) => {
-    if (armed === id) { chatStore.remove(id); return; }
-    setArmed(id);
-    window.setTimeout(() => setArmed((a) => (a === id ? null : a)), 3000);
+  const remove = async (s: ChatSummary) => {
+    if (await confirmDelete(`Delete the chat “${s.title}”?`, 'This can’t be undone.')) chatStore.remove(s.id);
   };
 
   const row = (s: ChatSummary, i: number) => (
@@ -89,10 +87,10 @@ export const ChatSwitcher: React.FC<ChatSwitcherProps> = ({ notebookId, notebook
           <Pencil className="h-3.5 w-3.5" />
         </button>
         <button
-          onClick={(e) => { e.stopPropagation(); remove(s.id); }}
-          className={`rounded p-0.5 ${armed === s.id ? 'text-red-400' : 'text-studio-muted hover:text-red-400'}`}
+          onClick={(e) => { e.stopPropagation(); remove(s); }}
+          className="rounded p-0.5 text-studio-muted hover:text-red-400"
           aria-label="Delete chat"
-          title={armed === s.id ? 'Click again to delete' : 'Delete chat'}
+          title="Delete chat"
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>

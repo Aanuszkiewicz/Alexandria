@@ -3,6 +3,8 @@ import { Brain, Check, Circle, Cpu, Download, HardDrive, Library, Loader2, Memor
 import { EngineStatus, HardwareProfile, ModelOption, RunnerInfo, SearchModelsStatus } from '../../types';
 import { api } from '../../services/tauri';
 import { IconButton, Tip } from '../common/Tooltip';
+import { confirmDelete } from '../common/ConfirmDialog';
+import { DisplaySettings } from './DisplaySettings';
 import { LibraryTab } from './LibraryTab';
 import { ReportProblem } from './ReportProblem';
 import { UpdateSettings } from './UpdateSettings';
@@ -35,7 +37,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ tab, onTabChange, on
   const [models, setModels] = useState<ModelOption[]>([]);
   const [runners, setRunners] = useState<RunnerInfo[]>([]);
   const [loading, setLoading] = useState(true);
-  const [armed, setArmed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState<SearchModelsStatus | null>(null);
 
@@ -98,14 +99,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ tab, onTabChange, on
     await refresh();
   };
 
-  const remove = (m: ModelOption) => {
-    if (armed !== m.id) {
-      setArmed(m.id);
-      window.setTimeout(() => setArmed((a) => (a === m.id ? null : a)), 3000);
-      return;
-    }
-    setArmed(null);
-    act(() => api.deleteModel(m.id));
+  const remove = async (m: ModelOption) => {
+    const detail = `This frees ${m.sizeGb.toFixed(1)} GB. ${m.legacy ? 'Older models may not be available to download again.' : 'You can download it again later.'}`;
+    if (await confirmDelete(`Delete ${m.name} from this Mac?`, detail)) act(() => api.deleteModel(m.id));
   };
 
   return (
@@ -154,7 +150,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ tab, onTabChange, on
                         fit={fitFor(m, totalRam)}
                         totalRam={totalRam}
                         engine={engine}
-                        armed={armed === m.id}
                         onDownload={() => act(() => api.downloadModel(m.id))}
                         onCancel={() => act(() => api.cancelModelDownload(m.id))}
                         onUse={() => act(() => api.switchModel(m.id))}
@@ -245,9 +240,9 @@ const ActiveEngine: React.FC<{ engine: EngineStatus }> = ({ engine }) => {
 };
 
 const ModelRow: React.FC<{
-  model: ModelOption; fit: Fit; totalRam: number; engine: EngineStatus; armed: boolean;
+  model: ModelOption; fit: Fit; totalRam: number; engine: EngineStatus;
   onDownload: () => void; onCancel: () => void; onUse: () => void; onDelete: () => void;
-}> = ({ model: m, fit, totalRam, engine, armed, onDownload, onCancel, onUse, onDelete }) => {
+}> = ({ model: m, fit, totalRam, engine, onDownload, onCancel, onUse, onDelete }) => {
   const loadingThis = engine.state === 'loading' && engine.modelId === m.id;
   const fitTip =
     fit === 'good' ? `Needs ~${m.minRamGb} GB memory. This Mac has ${Math.round(totalRam)} GB.`
@@ -306,7 +301,7 @@ const ModelRow: React.FC<{
           <button onClick={onCancel} className="rounded-md px-2 py-1 text-xs text-studio-muted hover:bg-studio-card hover:text-studio-strong">Cancel</button>
         ) : m.isDownloaded ? (
           <>
-            <IconButton label={armed ? 'Click again to delete' : 'Delete from disk'} tone="danger" onClick={onDelete} className={armed ? '!bg-red-500/15 !text-red-400' : ''}>
+            <IconButton label="Delete from disk" tone="danger" onClick={onDelete}>
               <Trash2 className="h-3.5 w-3.5" />
             </IconButton>
             <button onClick={onUse} className="rounded-md bg-studio-card px-2.5 py-1 text-xs font-medium text-studio-strong hover:bg-studio-border">Use</button>
@@ -372,6 +367,7 @@ const SystemTab: React.FC<{ profile: HardwareProfile | null; runners: RunnerInfo
         </p>
       </div>
 
+      <DisplaySettings />
       <UpdateSettings />
       <ReportProblem />
     </div>

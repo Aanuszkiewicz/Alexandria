@@ -493,6 +493,12 @@ fn unique_path(dir: &std::path::Path, stem: &str, ext: &str) -> std::path::PathB
         .unwrap_or(first)
 }
 
+/// Scale everything in the window, like a browser's zoom.
+#[tauri::command]
+fn set_zoom(webview: tauri::WebviewWindow, factor: f64) -> Result<(), String> {
+    webview.set_zoom(factor.clamp(0.5, 3.0)).map_err(|e| e.to_string())
+}
+
 /// Open a source page, a licence or the project's GitHub page in the user's browser. Only these sites, so the webview can't
 /// be used to open arbitrary URLs.
 #[tauri::command]
@@ -1294,6 +1300,7 @@ pub fn run() {
             delete_library,
             cancel_library_install,
             open_external,
+            set_zoom,
             export_markdown,
             get_full_article,
             stream_chat,
