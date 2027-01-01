@@ -39,8 +39,9 @@ export interface SendOptions {
   regenerate?: boolean;
 }
 
-/** Saves a new note in a notebook. Throws if it couldn't be saved. */
-export type NoteSaver = (notebookId: string, title: string, markdown: string) => Promise<{ id: string; title: string; savedAt: string }>;
+/** Saves a note in a notebook: over `replaces` if the user hasn't touched that one, else as a new
+ *  note. Throws if it couldn't be saved. */
+export type NoteSaver = (notebookId: string, title: string, markdown: string, replaces?: { id: string; savedAt: string }) => Promise<{ id: string; title: string; savedAt: string }>;
 
 interface Run { requestId: string; cancelled: boolean }
 
@@ -76,6 +77,18 @@ function retrievalQuery(query: string, history: ChatMessage[]): string {
   if (namesSubject) return query;
   const anaphoric = /\b(it|its|they|them|their|this|that|these|those|he|she|his|her|there|then)\b/i.test(query);
   return tokens.length <= 8 || anaphoric ? `${prevUser} ${query}` : query;
+}
+
+/** What the last question in `messages` is about, past any "a note on this". */
+function noteSubject(messages: ChatMessage[]): string {
+  for (const m of [...messages].reverse()) {
+    if (m.role !== 'user') continue;
+    const asked = parseNoteRequest(m.content);
+    if (!asked) return m.content;
+    if (asked.title) return asked.topic;
+    if (m.attached?.length) return m.attached[0].title;
+  }
+  return '';
 }
 
 class ChatStore {
@@ -241,28 +254,41 @@ class ChatStore {
   /** Set by the app, which owns the notes. */
   saveNote: NoteSaver | null = null;
 
-  /** Turn an answer into a new note, titled after the question it answers. */
-  async makeNote(threadId: string, messageId: string, requested = false) {
+  /** Answers being saved as notes, so a double click doesn't make two. */
+  private savingNotes = new Set<string>();
+
+  /** Turn an answer into a note, titled after the question it answers. */
+  async makeNote(threadId: string, messageId: string, requested = false, replaces?: { id: string; savedAt: string }) {
     const thread = this.state.threads[threadId];
     const at = thread?.messages.findIndex((m) => m.id === messageId) ?? -1;
-    if (!thread || at < 0 || !this.saveNote) return;
+    if (!thread || at < 0 || !this.saveNote || this.savingNotes.has(messageId)) return;
     const message = thread.messages[at];
-    // "A note on this" takes its title from the question before it.
-    const title = thread.messages.slice(0, at).reverse().filter((m) => m.role === 'user')
-      .map((m) => { const asked = parseNoteRequest(m.content); return asked ? asked.title : noteTitle(m.content); })
-      .find(Boolean) ?? 'Untitled note';
+    const title = noteTitle(noteSubject(thread.messages.slice(0, at)));
     const text = stripCitations(splitThinking(message.content).answer, (message.sources ?? []).map((s) => s.index));
-    const note = await this.saveNote(thread.notebookId, title, text);
-    this.patchMessage(threadId, messageId, { note: { ...note, requested } });
+    this.savingNotes.add(messageId);
+    try {
+      const note = await this.saveNote(thread.notebookId, title, text, replaces);
+      this.patchMessage(threadId, messageId, { note: { ...note, requested } });
+    } finally {
+      this.savingNotes.delete(messageId);
+    }
     await this.save(threadId);
   }
 
   /** The note made from an answer is gone; the answer shows in the chat again. */
-  async forgetNote(noteId: string) {
+  forgetNote(noteId: string) {
+    return this.patchNote(noteId, () => undefined);
+  }
+
+  renameNote(noteId: string, title: string) {
+    return this.patchNote(noteId, (note) => ({ ...note, title }));
+  }
+
+  private async patchNote(noteId: string, fn: (note: NonNullable<ChatMessage['note']>) => ChatMessage['note']) {
     for (const t of Object.values(this.state.threads)) {
       const m = t.messages.find((x) => x.note?.id === noteId);
-      if (!m) continue;
-      this.patchMessage(t.id, m.id, { note: undefined });
+      if (!m?.note) continue;
+      this.patchMessage(t.id, m.id, { note: fn(m.note) });
       await this.save(t.id);
     }
   }
@@ -281,9 +307,12 @@ class ChatStore {
     const id = thread.id;
 
     let base = thread.messages;
+    let oldNote: ChatMessage['note'];
     if (opts.regenerate) {
       // Drop the last answer; keep the question that produced it.
-      base = base.slice(0, base.map((m) => m.role).lastIndexOf('user') + 1);
+      const end = base.map((m) => m.role).lastIndexOf('user') + 1;
+      oldNote = base.slice(end).find((m) => m.note?.requested)?.note;
+      base = base.slice(0, end);
     } else {
       const attached = draft.map((a) => ({ ...a, content: a.content.slice(0, ATTACHMENT_CHARS) }));
       base = [...base, {
@@ -323,7 +352,9 @@ class ChatStore {
     try {
       let passages: CitationEvidence[] | null = null;
       if (grounded) {
-        const search = noteRequest?.title ? noteRequest.topic : retrievalQuery(query, earlier);
+        const search = !noteRequest ? retrievalQuery(query, earlier)
+          : !noteRequest.title ? noteSubject(base) || query
+            : noteRequest.followsUp ? retrievalQuery(noteRequest.topic, earlier) : noteRequest.topic;
         passages = await api.searchCorpus(search, 6, opts.pinTitles, opts.onlyMySources, notebookId);
         const sources = this.register(notebookId, passages);
         citeMap = sources.map((s) => s.index);
@@ -381,11 +412,14 @@ class ChatStore {
     // Only a whole answer becomes a note. One that was stopped or cut short stays in the chat.
     if (noteRequest && content && !error && !cutShort && !run.cancelled && !this.deleted.has(id)) {
       try {
-        await this.makeNote(id, answerId, true);
+        await this.makeNote(id, answerId, true, oldNote);
       } catch (e) {
         console.error('Could not save the note', e); // the answer stays in the chat, with its New note button
       }
     }
+    // No new note took its place, so the old one stays within reach.
+    const finished = this.state.threads[id]?.messages.find((m) => m.id === answerId);
+    if (oldNote && finished && !finished.note) this.patchMessage(id, answerId, { note: { ...oldNote, requested: false } });
     this.runs.delete(id);
     this.set({
       running: without(this.state.running, id),

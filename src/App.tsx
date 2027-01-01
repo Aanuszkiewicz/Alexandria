@@ -194,6 +194,8 @@ export const App: React.FC = () => {
 
   // ------------------------------------------------------------------ loading a notebook
   const loadSeq = useRef(0);
+  /** Notes saved from chats since the app opened, until they're deleted. */
+  const chatNotes = useRef(new Map<string, ProjectNote>());
   const loadNotebook = useCallback(async (id: string, list: NotebookSummary[], openChatId?: string) => {
     const nb = list.find((n) => n.id === id) ?? list[0];
     if (!nb) return;
@@ -210,7 +212,9 @@ export const App: React.FC = () => {
     const savedThread = localStorage.getItem(LS.thread(nb.id));
     setNotebookId(nb.id);
     localStorage.setItem(LS.lastNotebook, nb.id);
-    setNotes(applyOrder(nbNotes, LS.order('notes', nb.id)));
+    // A note saved from a chat while this was loading isn't in the list yet.
+    const late = [...chatNotes.current.values()].filter((n) => n.notebookId === nb.id && !nbNotes.some((x) => x.id === n.id));
+    setNotes(applyOrder([...late, ...nbNotes], LS.order('notes', nb.id)));
     setPins(applyOrder(nbPins, LS.order('pins', nb.id)));
     setUserSources(nbSources);
     chatStore.open(chatStore.latestIn(nb.id, openChatId ?? savedThread));
@@ -363,16 +367,31 @@ export const App: React.FC = () => {
     return note;
   };
 
-  /** Save an answer as a new note, in the notebook it was asked in, without leaving the open page. */
-  const saveChatNote: NoteSaver = async (nb, wanted, markdown) => {
+  const hasUnsavedEdit = (id: string) => pendingSave.current?.doc.kind === 'note' && pendingSave.current.doc.id === id;
+
+  /** Save an answer as a note, in the notebook it was asked in, without leaving the open page. */
+  const saveChatNote: NoteSaver = async (nb, wanted, markdown, replaces) => {
     const here = () => notebookIdRef.current === nb;
+    const old = replaces ? (here() ? notesRef.current.find((n) => n.id === replaces.id) : await api.getNote(replaces.id)) : undefined;
+    if (old && old.updatedAt === replaces?.savedAt && !hasUnsavedEdit(old.id)) {
+      const updated = { ...old, content: noteBody(old.title, markdown), updatedAt: new Date().toISOString() };
+      if (!(await api.saveNote(updated))) throw new Error('The note could not be saved.');
+      if (here()) setNotes((prev) => prev.map((n) => (n.id === old.id ? updated : n)));
+      if (docRef.current.kind === 'note' && docRef.current.id === old.id) setDocContent(updated.content);
+      return { id: old.id, title: old.title, savedAt: updated.updatedAt };
+    }
     const title = uniqueTitle(wanted, (here() ? notesRef.current : await api.listNotes(nb)).map((n) => n.title));
     const note: ProjectNote = {
       id: uid('note'), title, filename: `${title}.md`, content: noteBody(title, markdown), updatedAt: new Date().toISOString(), notebookId: nb,
     };
-    if (!(await api.saveNote(note))) throw new Error('The note could not be saved.');
+    chatNotes.current.set(note.id, note);
+    if (!(await api.saveNote(note))) {
+      chatNotes.current.delete(note.id);
+      throw new Error('The note could not be saved.');
+    }
     if (here()) {
       setNotes((prev) => {
+        if (prev.some((n) => n.id === note.id)) return prev;
         const next = [note, ...prev];
         saveOrder(next, LS.order('notes', nb));
         return next;
@@ -394,10 +413,9 @@ export const App: React.FC = () => {
 
   const undoChatNote = async (id: string, savedAt: string) => {
     const note = notesRef.current.find((n) => n.id === id);
-    const edited = note && (note.updatedAt !== savedAt || (pendingSave.current?.doc.kind === 'note' && pendingSave.current.doc.id === id));
+    const edited = note && (note.updatedAt !== savedAt || hasUnsavedEdit(id));
     if (edited && !(await confirmDelete(`Delete the note “${note.title}”?`, 'You’ve changed it since it was created. This can’t be undone.'))) return;
-    if (note) await deleteNote(id);
-    else await chatStore.forgetNote(id);
+    await deleteNote(id);
   };
 
   const renameNote = async (id: string, title: string) => {
@@ -410,8 +428,9 @@ export const App: React.FC = () => {
     const body = (isOpen ? docContent : note.content) ?? '';
     const heading = `# ${note.title}`;
     const content = body.startsWith(heading) && /^\s*($|\n)/.test(body.slice(heading.length)) ? `# ${clean}${body.slice(heading.length)}` : body;
-    const updated = { ...note, title: clean, filename: `${clean}.md`, content };
+    const updated = { ...note, title: clean, filename: `${clean}.md`, content, updatedAt: new Date().toISOString() };
     await api.saveNote(updated);
+    await chatStore.renameNote(id, clean);
     setNotes((prev) => prev.map((n) => (n.id === id ? updated : n)));
     if (isOpen && content !== body) setDocContent(content);
   };
@@ -419,7 +438,7 @@ export const App: React.FC = () => {
   const moveNote = async (id: string, folder: string | undefined) => {
     const note = notesRef.current.find((n) => n.id === id);
     if (!note) return;
-    const updated = { ...note, folder, content: doc.id === id ? docContent : note.content };
+    const updated = { ...note, folder, content: doc.id === id ? docContent : note.content, updatedAt: new Date().toISOString() };
     await api.saveNote(updated);
     setNotes((prev) => prev.map((n) => (n.id === id ? updated : n)));
   };
@@ -430,6 +449,7 @@ export const App: React.FC = () => {
       pendingSave.current = null;
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
     }
+    chatNotes.current.delete(id);
     await api.deleteNote(id);
     setNotes((prev) => prev.filter((n) => n.id !== id));
     chatStore.dropAttachment(id);

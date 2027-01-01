@@ -659,7 +659,10 @@ fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -
         .as_ref()
         .map(|m| (m.reasoning, m.family.clone()))
         .unwrap_or((models::ReasoningMode::None, String::new()));
-    let opts = generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family);
+    let mut opts = generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family);
+    if request.as_note {
+        opts.max_tokens = opts.max_tokens.max(4096); // longer than an answer, and not saved if it's cut short
+    }
     let window = engine.context_window() as usize;
     let limits = generation::prompt::Limits { window, reserve: (opts.max_tokens as usize).min(window / 2), shrink };
     let (messages, used) = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), &request.history, &limits, request.as_note);
@@ -1482,6 +1485,18 @@ mod answer_tests {
         assert!(text.contains("## "), "no headings");
         let opening = text.trim_start().to_lowercase();
         assert!(!["sure", "here is", "here's", "certainly", "of course", "i've", "i have"].iter().any(|p| opening.starts_with(p)), "chatty opening");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn a_note_the_library_cannot_support_says_so_in_one_line() {
+        let log = Log::default();
+        answer(&ChatRequest { passages: Some(vec![]), as_note: true, ..ask("Create a note on sourdough starters") }, &log).await.unwrap();
+        let text: String = log.0.lock().unwrap().iter().filter_map(|(_, e)| if let StreamEvent::Token(t) = e { Some(t.clone()) } else { None }).collect();
+        println!("{text}");
+        assert!(!log.0.lock().unwrap().iter().any(|(_, e)| matches!(e, StreamEvent::Length(_))), "cut short");
+        assert!(text.trim_start().starts_with("*From general knowledge"));
+        assert!(text.contains("## ") && !text.to_lowercase().contains("nothing in your library"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

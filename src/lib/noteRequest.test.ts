@@ -7,6 +7,7 @@ describe('parseNoteRequest', () => {
     ['can you please write me a short note about the Punic Wars?', 'The Punic Wars'],
     ['Make notes on photosynthesis, please', 'Photosynthesis'],
     ['Please draft a new note called "Packing list".', 'Packing list'],
+    ['Create a quick, simple note on tides', 'Tides'],
     ['write up a detailed study note covering gladiators for me', 'Gladiators'],
   ])('%s', (query, title) => expect(parseNoteRequest(query)?.title).toBe(title));
 
@@ -18,11 +19,19 @@ describe('parseNoteRequest', () => {
     'Summarize my note on Rome',
     'Tell me about Rome',
     'Create a note',
+    'Write a summary of my notes on Rome',
+    'Write a program that prints notes on a screen',
+    'Create a table of the notes about Rome',
     "Don't create a note on Rome",
   ])('leaves "%s" alone', (query) => expect(parseNoteRequest(query)).toBeNull());
 
-  it('gives no title when the topic points back at the chat', () => {
-    expect(parseNoteRequest('Create a note on this')).toEqual({ topic: 'this', title: '' });
+  it.each(['this', 'all of this', 'the above', 'our conversation so far', 'what we discussed', 'this document'])('has no title for "%s"', (topic) => {
+    expect(parseNoteRequest(`Create a note on ${topic}`)).toMatchObject({ topic, title: '' });
+  });
+
+  it('knows a topic that needs the question before it', () => {
+    expect(parseNoteRequest('Create a note on its causes')).toMatchObject({ title: 'Its causes', followsUp: true });
+    expect(parseNoteRequest('Create a note on Rome')?.followsUp).toBe(false);
   });
 });
 

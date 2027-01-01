@@ -30,7 +30,7 @@ describe('asking for a note', () => {
     await ask('Create a note on Rome travel advice');
     expect(api.searchCorpus.mock.calls[0][0]).toBe('Rome travel advice');
     expect(api.streamChat.mock.calls[0][0]).toMatchObject({ asNote: true, query: 'Create a note on Rome travel advice' });
-    expect(saveNote).toHaveBeenCalledExactlyOnceWith('nb', 'Rome travel advice', '## Tips\n\nGo early [1]. Made up.');
+    expect(saveNote).toHaveBeenCalledExactlyOnceWith('nb', 'Rome travel advice', '## Tips\n\nGo early [1]. Made up.', undefined);
     expect(last().note).toEqual({ id: 'n1', title: 'Rome travel advice', savedAt: 't', requested: true });
     expect(chatStore.get().running).toEqual({});
   });
@@ -72,6 +72,54 @@ describe('asking for a note', () => {
     expect(api.searchCorpus.mock.calls[1][0]).toContain('When was Rome founded?');
     expect(saveNote.mock.calls[0][1]).toBe('When was Rome founded');
   });
+});
+
+describe('notes that lean on the chat', () => {
+  it('searches with the question before when the topic needs it', async () => {
+    answers('Because.');
+    await ask('Why did the Punic Wars start?');
+    answers('Text');
+    await ask('Create a note on its causes');
+    expect(api.searchCorpus.mock.calls[1][0]).toBe('Why did the Punic Wars start? its causes');
+  });
+
+  it('takes "this" to mean what is attached', async () => {
+    answers('Long ago.');
+    await ask('When was Rome founded?');
+    chatStore.setAttachments(thread().id, () => [{ id: 'd1', kind: 'note', title: 'Hive trial', content: 'Bees.' } as any]);
+    answers('About bees.');
+    await ask('Create a note on this');
+    expect(api.searchCorpus.mock.calls[1][0]).toBe('Hive trial');
+    expect(saveNote.mock.calls[0][1]).toBe('Hive trial');
+  });
+});
+
+describe('regenerating a note', () => {
+  const again = () => ask('Create a note on Rome', true);
+  beforeEach(async () => { answers('First'); await ask('Create a note on Rome'); });
+
+  it('offers the old note for replacing', async () => {
+    answers('Second');
+    await again();
+    expect(saveNote.mock.calls[1]).toEqual(['nb', 'Rome', 'Second', expect.objectContaining({ id: 'n1', savedAt: 't' })]);
+    expect(last().note?.requested).toBe(true);
+  });
+
+  it('keeps the old note within reach when the new answer fails', async () => {
+    answers('Half', (h) => h.onCutShort());
+    await again();
+    expect(saveNote).toHaveBeenCalledTimes(1);
+    expect(last()).toMatchObject({ content: 'Half', note: { id: 'n1', requested: false } });
+  });
+});
+
+it('makes one note from a double click', async () => {
+  answers('Rome is old.');
+  await ask('Tell me about Rome');
+  await Promise.all([chatStore.makeNote(thread().id, last().id), chatStore.makeNote(thread().id, last().id)]);
+  expect(saveNote).toHaveBeenCalledTimes(1);
+  await chatStore.renameNote('n1', 'Trip');
+  expect(last().note?.title).toBe('Trip');
 });
 
 it('makes a note from any answer, and shows the answer again when it is undone', async () => {
