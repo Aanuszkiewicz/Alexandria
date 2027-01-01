@@ -346,7 +346,7 @@ mod tests {
     }
 
     /// Needs the encoders installed and the Vital Articles library built into `data/`
-    /// (README → "First library").
+    /// (docs/development.md → "First library").
     #[tokio::test]
     #[ignore]
     async fn semantic_search_ranks_paraphrased_questions() {
