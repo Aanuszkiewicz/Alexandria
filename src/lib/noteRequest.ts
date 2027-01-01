@@ -5,17 +5,29 @@ export interface NoteRequest {
   topic: string;
   /** Empty when the topic only points back at the conversation ("a note on this"). */
   title: string;
+  /** The topic needs the question before it to make sense ("a note on its causes"). */
+  followsUp: boolean;
 }
+
+// Only words that describe a note. Anything looser takes "a summary of my notes on X" for a request.
+const KIND = '(?:(?:new|short|brief|quick|long|longer|detailed|simple|concise|full|complete|comprehensive|thorough|structured|separate|' +
+  'good|nice|study|research|reading|revision|lecture|class|summary|travel|one-page)(?:,? and |, ?| ))';
 
 const REQUEST = new RegExp(
   '^(?:(?:please|hey|ok|okay|now|then|and)[, ]+)*' +
   '(?:(?:can|could|would|will) you (?:please )?|i(?:\'d| would) like you to |i want you to )?' +
   '(?:create|write|make|draft|generate|compose|prepare|add|start|type)(?: up)?(?: me| us)? ' +
-  '(?:(?:an?|another|some|new) (?:[\\w-]+ ){0,3}?notes?|notes)' +
+  '(?:an? |another |some |me )?' + KIND + '{0,3}notes?' +
   '(?: (?:on|about|covering|regarding|summari[sz]ing|explaining|titled|called|named)|:) *(.+)$',
   'is'
 );
-const POINTS_BACK = /^(?:this|that|it|these|those|the above|what you (?:just )?said|(?:this|that|your last|the last) (?:topic|answer|chat|conversation))$/i;
+const POINTS_BACK = new RegExp(
+  '^(?:all (?:of )?)?(?:this|that|it|these|those|(?:everything |all )?(?:the )?above' +
+  '|(?:what|everything) (?:you|we|i)(?:[\'’]ve| have)? (?:just |already )?(?:said|wrote|written|discussed|covered|talked about)' +
+  '|(?:this|that|these|our|your|your last|the|the last) (?:topic|answer|chat|conversation|discussion|attachments?|documents?|files?|articles?|sources?|notes?)' +
+  ')(?: so far)?$', 'i'
+);
+const PRONOUN = /\b(?:it|its|they|them|their|this|that|these|those|he|she|his|her)\b/i;
 
 /**
  * "Create a note on Rome travel advice" → a note to write. Only plain instructions count: a question
@@ -28,7 +40,7 @@ export function parseNoteRequest(query: string): NoteRequest | null {
     .replace(/^["“”']([^"“”']+)["“”']$/, '$1')
     .trim();
   if (!topic) return null;
-  return { topic, title: POINTS_BACK.test(topic) ? '' : noteTitle(topic) };
+  return { topic, title: POINTS_BACK.test(topic) ? '' : noteTitle(topic), followsUp: PRONOUN.test(topic) };
 }
 
 export function noteTitle(text: string): string {

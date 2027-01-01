@@ -47,6 +47,10 @@ const ATTACHMENT_RULE_GROUNDED: &str = "\n- The user attached their own material
 const ATTACHMENT_RULE_DIRECT: &str = "\n\nThe user attached material inside <attached>. Work with it as asked: explain, critique, summarize, or edit.";
 const NO_MATCH_RULE: &str = "\n\nNothing in the user's library matched this question. Say that in one short sentence first, then answer it yourself, starting \"From general knowledge:\". The exception is what you can't know: private details, live or future facts, and people, works or events you have never heard of. Say you don't know those, and never describe them or guess. Skip the first sentence for greetings and requests about the conversation itself.";
 
+const NO_MATCH_NOTE_RULE: &str = "\n\nNothing in the user's library matched this topic. Make the note's first line exactly \"*From general knowledge, not from your library.*\" and write the rest from what you know. The exception is what you can't know: private details, live or future facts, and people, works or events you have never heard of. Then say in one sentence that you don't know, and never describe them or guess.";
+
+const NOTE_RULE_GROUNDED: &str = " If the sources cover only part of the topic, or none of it, still write a full note: mark what you add from general knowledge \"(not from sources)\", and don't say what the sources lack.";
+
 const NOTE_RULE: &str = "\n\nThe user asked for a note. The app saves your whole answer as that note, so write only the note: no greeting, no remarks about the request or about saving it. Don't repeat its title at the top. Write a complete, useful note rather than a short answer, with ## headings and short paragraphs or bullet lists.";
 
 /// Cut `s` to at most `max_chars` bytes on a char boundary, preferring a paragraph break.
@@ -185,10 +189,13 @@ pub fn build_messages(
         system.push_str(if has_sources { ATTACHMENT_RULE_GROUNDED } else { ATTACHMENT_RULE_DIRECT });
     }
     if sources.map(|s| s.is_empty()).unwrap_or(false) {
-        system.push_str(NO_MATCH_RULE);
+        system.push_str(if as_note { NO_MATCH_NOTE_RULE } else { NO_MATCH_RULE });
     }
     if as_note {
         system.push_str(NOTE_RULE);
+        if has_sources {
+            system.push_str(NOTE_RULE_GROUNDED);
+        }
     }
 
     let mut used = ContextUse {
@@ -333,6 +340,14 @@ mod tests {
             let system = |as_note| build_messages("Create a note on T", srcs, None, &[], &ROOMY, as_note).0[0].content.clone();
             assert!(system(true).contains(NOTE_RULE) && !system(false).contains(NOTE_RULE));
         }
+    }
+
+    #[test]
+    fn a_note_without_sources_is_not_told_to_talk_to_the_user() {
+        let none: [PromptSource; 0] = [];
+        let system = |as_note| build_messages("Create a note on T", Some(&none), None, &[], &ROOMY, as_note).0[0].content.clone();
+        assert!(system(true).contains(NO_MATCH_NOTE_RULE) && !system(true).contains(NO_MATCH_RULE));
+        assert!(system(false).contains(NO_MATCH_RULE) && !system(false).contains(NO_MATCH_NOTE_RULE));
     }
 
     #[test]
