@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence, ContextUse } from '../types';
 import { api } from '../services/tauri';
-import { registerPassages, remapCitations, stripCitations, titleFromQuestion } from './citations';
+import { registerPassages, remapCitations, splitThinking, stripCitations, titleFromQuestion } from './citations';
+import { noteTitle, parseNoteRequest } from './noteRequest';
 
 /**
  * Every chat session, across notebooks. Lives outside React, so an answer keeps being written (and
@@ -37,6 +38,9 @@ export interface SendOptions {
   onlyMySources: boolean;
   regenerate?: boolean;
 }
+
+/** Saves a new note in a notebook. Throws if it couldn't be saved. */
+export type NoteSaver = (notebookId: string, title: string, markdown: string) => Promise<{ id: string; title: string; savedAt: string }>;
 
 interface Run { requestId: string; cancelled: boolean }
 
@@ -233,6 +237,36 @@ class ChatStore {
     api.cancelGeneration(run.requestId);
   }
 
+  // ------------------------------------------------------------------ notes from answers
+  /** Set by the app, which owns the notes. */
+  saveNote: NoteSaver | null = null;
+
+  /** Turn an answer into a new note, titled after the question it answers. */
+  async makeNote(threadId: string, messageId: string, requested = false) {
+    const thread = this.state.threads[threadId];
+    const at = thread?.messages.findIndex((m) => m.id === messageId) ?? -1;
+    if (!thread || at < 0 || !this.saveNote) return;
+    const message = thread.messages[at];
+    // "A note on this" takes its title from the question before it.
+    const title = thread.messages.slice(0, at).reverse().filter((m) => m.role === 'user')
+      .map((m) => { const asked = parseNoteRequest(m.content); return asked ? asked.title : noteTitle(m.content); })
+      .find(Boolean) ?? 'Untitled note';
+    const text = stripCitations(splitThinking(message.content).answer, (message.sources ?? []).map((s) => s.index));
+    const note = await this.saveNote(thread.notebookId, title, text);
+    this.patchMessage(threadId, messageId, { note: { ...note, requested } });
+    await this.save(threadId);
+  }
+
+  /** The note made from an answer is gone; the answer shows in the chat again. */
+  async forgetNote(noteId: string) {
+    for (const t of Object.values(this.state.threads)) {
+      const m = t.messages.find((x) => x.note?.id === noteId);
+      if (!m) continue;
+      this.patchMessage(t.id, m.id, { note: undefined });
+      await this.save(t.id);
+    }
+  }
+
   /** Ask in the chat on screen (creating it if needed). Other chats' answers carry on. */
   async send(opts: SendOptions) {
     const query = opts.query.trim();
@@ -261,7 +295,8 @@ class ChatStore {
     const attachments = base[base.length - 1]?.attached ?? NO_ATTACHMENTS;
     const earlier = base.slice(0, -1);
     const answerId = uid('m');
-    const placeholder: ChatMessage = { id: answerId, role: 'assistant', content: '', timestamp: nowTime(), mode: grounded ? 'grounded' : 'direct', isStreaming: true };
+    const noteRequest = parseNoteRequest(query);
+    const placeholder: ChatMessage = { id: answerId, role: 'assistant', content: '', timestamp: nowTime(), mode: grounded ? 'grounded' : 'direct', isStreaming: true, ...(noteRequest ? { asNote: true } : {}) };
     const run: Run = { requestId: answerId, cancelled: false };
     this.runs.set(id, run);
     const started = { ...thread, messages: [...base, placeholder], updatedAt: Date.now() };
@@ -288,7 +323,8 @@ class ChatStore {
     try {
       let passages: CitationEvidence[] | null = null;
       if (grounded) {
-        passages = await api.searchCorpus(retrievalQuery(query, earlier), 6, opts.pinTitles, opts.onlyMySources, notebookId);
+        const search = noteRequest?.title ? noteRequest.topic : retrievalQuery(query, earlier);
+        passages = await api.searchCorpus(search, 6, opts.pinTitles, opts.onlyMySources, notebookId);
         const sources = this.register(notebookId, passages);
         citeMap = sources.map((s) => s.index);
         this.patchMessage(id, answerId, { sources, noMatches: sources.length === 0 });
@@ -307,6 +343,7 @@ class ChatStore {
                 }
               : undefined,
             think: opts.think,
+            asNote: !!noteRequest,
           },
           {
             onToken: (t) => { raw += t; schedule(); },
@@ -341,6 +378,14 @@ class ChatStore {
       status: undefined,
     });
     this.patchThread(id, (t) => ({ ...t, updatedAt: Date.now() }));
+    // Only a whole answer becomes a note. One that was stopped or cut short stays in the chat.
+    if (noteRequest && content && !error && !cutShort && !run.cancelled && !this.deleted.has(id)) {
+      try {
+        await this.makeNote(id, answerId, true);
+      } catch (e) {
+        console.error('Could not save the note', e); // the answer stays in the chat, with its New note button
+      }
+    }
     this.runs.delete(id);
     this.set({
       running: without(this.state.running, id),

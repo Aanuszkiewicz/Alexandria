@@ -59,6 +59,7 @@ Once a day the app asks GitHub whether there's a new version and shows a notice 
 - **Notebooks:** like NotebookLM, but offline. Each has its own sources, notes and chats.
 - **Your own documents:** add `.pdf`, `.md` and `.txt` files, and answers search and cite them alongside Wikipedia.
 - **Notes with citations:** select text to **Cite** the passage behind it, or **Verify** it against the closest ones.
+- **Notes from chat:** ask it to "create a note on…" and the answer lands in your notebook, citations included.
 - **Many chats at once:** answers keep being written while you move around. ⌘K finds any chat.
 - **Your choice of model:** pick from a catalog of local models that shows which ones fit your Mac's memory.
 - **Search by meaning as well as keywords:** both run on your Mac.

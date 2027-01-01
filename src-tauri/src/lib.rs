@@ -558,6 +558,9 @@ pub struct ChatRequest {
     pub referenced_note: Option<generation::ReferencedNotePayload>,
     #[serde(default)]
     pub think: bool,
+    /// The answer becomes a note in the notebook.
+    #[serde(default)]
+    pub as_note: bool,
 }
 
 /// Stream an answer. Errors are reported in-band as `{"t":"error"}` events so the UI can show
@@ -649,7 +652,7 @@ fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -
     let opts = generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family);
     let window = engine.context_window() as usize;
     let limits = generation::prompt::Limits { window, reserve: (opts.max_tokens as usize).min(window / 2), shrink };
-    let (messages, used) = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), &request.history, &limits);
+    let (messages, used) = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), &request.history, &limits, request.as_note);
     (messages, opts, used)
 }
 
@@ -1428,7 +1431,45 @@ mod answer_tests {
     }
 
     fn ask(query: &str) -> ChatRequest {
-        ChatRequest { id: query.into(), query: query.into(), history: vec![], passages: None, referenced_note: None, think: false }
+        ChatRequest { id: query.into(), query: query.into(), history: vec![], passages: None, referenced_note: None, think: false, as_note: false }
+    }
+
+    /// Real search, real model: a requested note, at the end of a chat too long to send whole, with
+    /// an attachment too long to read whole.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn a_note_from_a_long_chat_fits_and_cites() {
+        let topic = "the Colosseum in Rome";
+        let passages = search_corpus(serde_json::from_value(serde_json::json!({
+            "query": topic, "top_k": 6, "pinned_articles": [], "restrict_to_pinned": false, "notebook_id": null
+        })).unwrap()).await.unwrap();
+        assert!(!passages.is_empty(), "needs the library");
+        let count = passages.len();
+        let turn = |role: &str, content: String| generation::ChatTurnMessage { role: role.into(), content };
+        let history = (0..30)
+            .flat_map(|i| [turn("user", format!("Tell me about Roman building number {i}")), turn("assistant", "It was built of brick and stone, and repaired many times. ".repeat(60))])
+            .collect();
+        let request = ChatRequest {
+            history,
+            passages: Some(passages),
+            referenced_note: Some(generation::ReferencedNotePayload { title: "Trip diary".into(), content: "We walked along the river and had lunch.\n\n".repeat(4000) }),
+            as_note: true,
+            ..ask("Create a note on the Colosseum in Rome")
+        };
+        let log = Log::default();
+        answer(&request, &log).await.unwrap();
+        let events = log.0.lock().unwrap();
+        let text: String = events.iter().filter_map(|(_, e)| if let StreamEvent::Token(t) = e { Some(t.as_str()) } else { None }).collect();
+        let used = events.iter().find_map(|(_, e)| if let StreamEvent::Context(u) = e { Some(u.clone()) } else { None }).unwrap();
+        let (prompt, written) = events.iter().find_map(|(_, e)| if let StreamEvent::Usage { prompt, answer } = e { Some((*prompt as usize, *answer)) } else { None }).unwrap();
+        println!("prompt {prompt} of {}, answer {written}, {} messages left out\n{text}", used.window, used.messages_left_out);
+        assert!(used.attachment_shortened && used.messages_left_out > 0 && used.history > 0);
+        assert!(prompt + used.reserved <= used.window);
+        assert!(!events.iter().any(|(_, e)| matches!(e, StreamEvent::Length(_) | StreamEvent::Restart(_))), "cut short or restarted");
+        assert!((1..=count).any(|n| text.contains(&format!("[{n}]"))), "no citations");
+        assert!(text.contains("## "), "no headings");
+        let opening = text.trim_start().to_lowercase();
+        assert!(!["sure", "here is", "here's", "certainly", "of course", "i've", "i have"].iter().any(|p| opening.starts_with(p)), "chatty opening");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -427,6 +427,7 @@ export const api = {
       passages: CitationEvidence[] | null;
       attachment?: { title: string; content: string };
       think?: boolean;
+      asNote?: boolean;
     },
     handlers: StreamHandlers
   ): Promise<StreamResult> {
@@ -487,6 +488,7 @@ export const api = {
           passages: req.passages ? req.passages.map(fromEvidence) : null,
           referenced_note: req.attachment ?? null,
           think: !!req.think,
+          as_note: !!req.asNote,
         },
         onEvent: channel,
       });

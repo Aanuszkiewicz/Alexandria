@@ -9,7 +9,7 @@ import { ResearchChat } from './components/chat/ResearchChat';
 import { SourceNoteCanvas } from './components/evidence/SourceNoteCanvas';
 import { NotebooksModal } from './components/notebooks/NotebooksModal';
 import { UpdateNotice } from './components/common/UpdateNotice';
-import { ConfirmDialog } from './components/common/ConfirmDialog';
+import { ConfirmDialog, confirmDelete } from './components/common/ConfirmDialog';
 import { ProfileModal, SettingsTab } from './components/profile/ProfileModal';
 import { SetupScreen, loadSetupState, needsSetup } from './components/setup/SetupScreen';
 import { IconButton, Tip } from './components/common/Tooltip';
@@ -20,7 +20,9 @@ import {
 import { api } from './services/tauri';
 import { useTheme } from './lib/theme';
 import { DragPayload } from './lib/dnd';
-import { chatStore, draftKey, selectEvidence, uid, useChats } from './lib/chatStore';
+import { resolveLink } from './lib/noteLinks';
+import { noteBody, uniqueTitle } from './lib/noteRequest';
+import { chatStore, draftKey, NoteSaver, selectEvidence, uid, useChats } from './lib/chatStore';
 
 const WELCOME_MARKDOWN = `# My first notebook
 
@@ -361,6 +363,43 @@ export const App: React.FC = () => {
     return note;
   };
 
+  /** Save an answer as a new note, in the notebook it was asked in, without leaving the open page. */
+  const saveChatNote: NoteSaver = async (nb, wanted, markdown) => {
+    const here = () => notebookIdRef.current === nb;
+    const title = uniqueTitle(wanted, (here() ? notesRef.current : await api.listNotes(nb)).map((n) => n.title));
+    const note: ProjectNote = {
+      id: uid('note'), title, filename: `${title}.md`, content: noteBody(title, markdown), updatedAt: new Date().toISOString(), notebookId: nb,
+    };
+    if (!(await api.saveNote(note))) throw new Error('The note could not be saved.');
+    if (here()) {
+      setNotes((prev) => {
+        const next = [note, ...prev];
+        saveOrder(next, LS.order('notes', nb));
+        return next;
+      });
+    }
+    return { id: note.id, title, savedAt: note.updatedAt };
+  };
+  const saveChatNoteRef = useRef(saveChatNote);
+  saveChatNoteRef.current = saveChatNote;
+  useEffect(() => {
+    chatStore.saveNote = (...args) => saveChatNoteRef.current(...args);
+    return () => { chatStore.saveNote = null; };
+  }, []);
+
+  const openChatNote = (id: string) => {
+    if (notesRef.current.some((n) => n.id === id)) openDoc({ kind: 'note', id });
+    else showToast('That note was deleted');
+  };
+
+  const undoChatNote = async (id: string, savedAt: string) => {
+    const note = notesRef.current.find((n) => n.id === id);
+    const edited = note && (note.updatedAt !== savedAt || (pendingSave.current?.doc.kind === 'note' && pendingSave.current.doc.id === id));
+    if (edited && !(await confirmDelete(`Delete the note “${note.title}”?`, 'You’ve changed it since it was created. This can’t be undone.'))) return;
+    if (note) await deleteNote(id);
+    else await chatStore.forgetNote(id);
+  };
+
   const renameNote = async (id: string, title: string) => {
     const note = notesRef.current.find((n) => n.id === id);
     const clean = title.trim();
@@ -394,6 +433,7 @@ export const App: React.FC = () => {
     await api.deleteNote(id);
     setNotes((prev) => prev.filter((n) => n.id !== id));
     chatStore.dropAttachment(id);
+    await chatStore.forgetNote(id);
     if (doc.kind === 'note' && doc.id === id) {
       const content = notebooksRef.current.find((n) => n.id === notebookId)?.content ?? '';
       setDoc({ kind: 'notebook', id: notebookId });
@@ -529,7 +569,17 @@ export const App: React.FC = () => {
     (ev: CitationEvidence) => (ev.sourceId ? openUserSource(ev.sourceId, ev.articleTitle, ev) : openSource(ev.articleTitle, ev)),
     [openSource, openUserSource]
   );
-  const openWikiLink = useCallback((title: string) => openSource(title), [openSource]);
+  const openWikiLink = (title: string) => {
+    const to = resolveLink(title, {
+      notes: notesRef.current,
+      notebook: notebooksRef.current.find((n) => n.id === notebookId),
+      sources: userSources,
+      openId: doc.id,
+    });
+    if (to.kind === 'article') openSource(to.title);
+    else if (to.kind === 'source') openUserSource(to.id, to.title);
+    else openDoc({ kind: to.kind, id: to.id });
+  };
 
   // ------------------------------------------------------------------ attachments
   const attach = async (payload: DragPayload) => {
@@ -815,6 +865,8 @@ export const App: React.FC = () => {
           onSend={ask}
           onAddSources={addSources}
           onInsert={insertIntoDoc}
+          onOpenNote={openChatNote}
+          onUndoNote={undoChatNote}
           onCitationClick={openCitation}
           hasOwnSources={userSources.length > 0}
           evidenceRegistry={evidence}

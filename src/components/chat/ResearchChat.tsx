@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUp, BookOpen, Brain, Check, ChevronDown, ChevronRight, Copy, FileInput, FileText, Library,
+  ArrowUp, BookOpen, Brain, Check, ChevronDown, ChevronRight, Copy, FileInput, FilePlus, FileText, Library,
   Loader2, MessageSquare, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCcw, Scissors, Sparkles, Square, Upload, X,
 } from 'lucide-react';
 import { ChatMessage, ChatSummary, CitationEvidence, EngineStatus, NotebookSummary, PinnedSource, SourceScope } from '../../types';
@@ -24,6 +24,8 @@ interface ResearchChatProps {
   onSend: (query: string, regenerate?: boolean) => void;
   onAddSources: (files: File[]) => void;
   onInsert: (markdown: string) => void;
+  onOpenNote: (id: string) => void;
+  onUndoNote: (id: string, savedAt: string) => void;
   onCitationClick: (evidence: CitationEvidence) => void;
   evidenceRegistry: Record<number, CitationEvidence>;
   grounded: boolean;
@@ -71,6 +73,12 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
   const setInput = (text: string) => chatStore.setDraft(key, text);
 
   const onInsert = useStable(props.onInsert);
+  const onOpenNote = useStable(props.onOpenNote);
+  const onUndoNote = useStable(props.onUndoNote);
+  const onNewNote = useStable(async (messageId: string) => {
+    if (!activeThreadId) return;
+    try { await chatStore.makeNote(activeThreadId, messageId); } catch { /* the app already said that saving failed */ }
+  });
   const onCitationClick = useStable(props.onCitationClick);
   const onOpenModels = useStable(props.onOpenModels);
   const onNewThread = () => { chatStore.open(null); inputRef.current?.focus(); };
@@ -259,6 +267,9 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
                   evidenceRegistry={evidenceRegistry}
                   onCitationClick={onCitationClick}
                   onInsert={onInsert}
+                  onNewNote={onNewNote}
+                  onOpenNote={onOpenNote}
+                  onUndoNote={onUndoNote}
                   onRegenerate={onRegenerate}
                   onOpenModels={onOpenModels}
                 />
@@ -453,12 +464,16 @@ const AssistantMessage: React.FC<{
   evidenceRegistry: Record<number, CitationEvidence>;
   onCitationClick: (ev: CitationEvidence) => void;
   onInsert: (md: string) => void;
+  onNewNote: (messageId: string) => void;
+  onOpenNote: (id: string) => void;
+  onUndoNote: (id: string, savedAt: string) => void;
   onRegenerate: () => void;
   onOpenModels: () => void;
-}> = memo(({ message, isLast, isGenerating, evidenceRegistry, onCitationClick, onInsert, onRegenerate, onOpenModels }) => {
+}> = memo(({ message, isLast, isGenerating, evidenceRegistry, onCitationClick, onInsert, onNewNote, onOpenNote, onUndoNote, onRegenerate, onOpenModels }) => {
   const [showThinking, setShowThinking] = useState(false);
   const [showAllSources, setShowAllSources] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [showText, setShowText] = useState(false);
 
   // Older messages may still have inline <think> blocks.
   const { reasoning: inlineReasoning, answer } = splitThinking(message.content);
@@ -471,6 +486,8 @@ const AssistantMessage: React.FC<{
     return Object.fromEntries(message.sources.map((s) => [s.index, s]));
   }, [evidenceRegistry, message.sources, message.mode]);
 
+  // A requested note is read in the notebook, so the chat only says where it went.
+  const textHidden = !!message.note?.requested && !showText;
   const sources = message.sources ?? [];
   const cited = citedIndices(answer);
   const citedSources = cited.map((n) => sources.find((s) => s.index === n)).filter(Boolean) as CitationEvidence[];
@@ -502,7 +519,7 @@ const AssistantMessage: React.FC<{
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
           {message.status === 'queued' ? 'Waiting for another chat’s answer to finish…'
             : message.status === 'loading' ? 'Loading the model…'
-              : message.mode === 'grounded' ? (sources.length ? `Reading ${sources.length} passages…` : 'Searching…') : 'Thinking…'}
+              : message.mode === 'grounded' ? (sources.length ? `Reading ${sources.length} passages…` : 'Searching…') : message.asNote ? 'Writing the note…' : 'Thinking…'}
         </div>
       )}
 
@@ -543,7 +560,17 @@ const AssistantMessage: React.FC<{
         </div>
       )}
 
-      {answer && (
+      {message.note && (
+        <div className="mb-2 flex items-center gap-2 rounded-lg border border-studio-border px-2.5 py-2 text-xs">
+          <FilePlus className="h-3.5 w-3.5 shrink-0 text-studio-accent-fg" />
+          <span className="min-w-0 flex-1 truncate text-studio-text">Created <span className="font-medium text-studio-strong">{message.note.title}</span></span>
+          {message.note.requested && <button onClick={() => setShowText((v) => !v)} className="text-studio-muted hover:text-studio-strong">{showText ? 'Hide text' : 'Show text'}</button>}
+          <button onClick={() => onUndoNote(message.note!.id, message.note!.savedAt)} className="text-studio-muted hover:text-studio-strong">Undo</button>
+          <button onClick={() => onOpenNote(message.note!.id)} className="font-medium text-studio-accent-fg hover:underline">Open</button>
+        </div>
+      )}
+
+      {answer && !textHidden && (
         <div className="select-text">
           <MarkdownMathView content={answer} evidenceRegistry={registry} onCitationClick={onCitationClick} compact />
           {streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-studio-accent align-middle" />}
@@ -554,7 +581,7 @@ const AssistantMessage: React.FC<{
         <p className="mt-1 text-2xs italic text-studio-muted">This answer was cut short.{isLast && <> <button onClick={onRegenerate} className="not-italic text-studio-accent-fg hover:underline">Try again</button></>}</p>
       )}
 
-      {!streaming && shownSources.length > 0 && (
+      {!streaming && !textHidden && shownSources.length > 0 && (
         <div className="mt-2.5 space-y-0.5">
           {shownSources.map((s) => (
             <button
@@ -581,6 +608,11 @@ const AssistantMessage: React.FC<{
           <IconButton label="Add to note" side="top" className="!h-6 !w-6" onClick={() => onInsert(stripCitations(answer, Object.keys(registry).map(Number)))}>
             <FileInput className="h-3.5 w-3.5" />
           </IconButton>
+          {!message.note && (
+            <IconButton label="New note" side="top" className="!h-6 !w-6" onClick={() => onNewNote(message.id)}>
+              <FilePlus className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
           <IconButton
             label={copied ? 'Copied' : 'Copy'}
             side="top"

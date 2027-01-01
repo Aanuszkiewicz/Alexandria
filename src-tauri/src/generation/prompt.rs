@@ -41,6 +41,8 @@ const ATTACHMENT_RULE_GROUNDED: &str = "\n- The user attached their own material
 const ATTACHMENT_RULE_DIRECT: &str = "\n\nThe user attached material inside <attached>. Work with it as asked: explain, critique, summarize, or edit.";
 const NO_MATCH_RULE: &str = "\n\nNothing in the user's library matched this question. Say that in one short sentence first, then answer it yourself, starting \"From general knowledge:\". The exception is what you can't know: private details, live or future facts, and people, works or events you have never heard of. Say you don't know those, and never describe them or guess. Skip the first sentence for greetings and requests about the conversation itself.";
 
+const NOTE_RULE: &str = "\n\nThe user asked for a note. The app saves your whole answer as that note, so write only the note: no greeting, no remarks about the request or about saving it. Don't repeat its title at the top. Write a complete, useful note rather than a short answer, with ## headings and short paragraphs or bullet lists.";
+
 /// Cut `s` to at most `max_chars` bytes on a char boundary, preferring a paragraph break.
 pub fn truncate_on_boundary(s: &str, max_chars: usize) -> &str {
     if s.len() <= max_chars {
@@ -168,6 +170,7 @@ pub fn build_messages(
     attachment: Option<&Attachment>,
     history: &[ChatTurnMessage],
     limits: &Limits,
+    as_note: bool,
 ) -> (Vec<ChatTurnMessage>, ContextUse) {
     let has_sources = sources.map(|s| !s.is_empty()).unwrap_or(false);
 
@@ -177,6 +180,9 @@ pub fn build_messages(
     }
     if sources.map(|s| s.is_empty()).unwrap_or(false) {
         system.push_str(NO_MATCH_RULE);
+    }
+    if as_note {
+        system.push_str(NOTE_RULE);
     }
 
     let mut used = ContextUse {
@@ -257,7 +263,7 @@ mod tests {
         let note = "A sentence.\n\n".repeat(20_000);
         let att = Attachment { title: "Long", content: &note };
         for shrink in 0..4 {
-            let (_, u) = build_messages("Why?", Some(&srcs), Some(&att), &chat(20, 6000), &Limits { shrink, ..TIGHT });
+            let (_, u) = build_messages("Why?", Some(&srcs), Some(&att), &chat(20, 6000), &Limits { shrink, ..TIGHT }, false);
             assert!(total(&u) + u.reserved <= u.window + 32, "{u:?}"); // + the attachment's own tags
             assert!(u.attachment_shortened && u.attachments > 0);
             assert!(u.history > 0, "shrinking must not lose the conversation: {u:?}");
@@ -266,7 +272,7 @@ mod tests {
 
     #[test]
     fn long_chats_keep_the_latest_messages_and_report_the_rest() {
-        let (msgs, u) = build_messages("And then?", None, None, &chat(20, 4000), &TIGHT);
+        let (msgs, u) = build_messages("And then?", None, None, &chat(20, 4000), &TIGHT, false);
         let kept = msgs.len() - 2;
         assert!(kept >= 2 && kept % 2 == 0);
         assert_eq!(u.messages_left_out, 40 - kept);
@@ -277,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_huge_latest_exchange_is_shortened_not_dropped() {
-        let (msgs, u) = build_messages("Shorter please", None, None, &chat(1, 60_000), &TIGHT);
+        let (msgs, u) = build_messages("Shorter please", None, None, &chat(1, 60_000), &TIGHT, false);
         assert_eq!(msgs.len(), 4);
         assert_eq!(msgs[1].content, "question 0");
         assert!(u.history_shortened && u.messages_left_out == 0);
@@ -287,7 +293,7 @@ mod tests {
     #[test]
     fn nothing_is_reported_when_everything_fits() {
         let att = Attachment { title: "Note", content: "Short." };
-        let (msgs, u) = build_messages("q", None, Some(&att), &chat(5, 300), &ROOMY);
+        let (msgs, u) = build_messages("q", None, Some(&att), &chat(5, 300), &ROOMY, false);
         assert_eq!(msgs.len(), 12);
         assert!(!u.attachment_shortened && !u.history_shortened && u.messages_left_out == 0);
     }
@@ -296,9 +302,17 @@ mod tests {
     fn a_question_that_fills_the_window_still_builds() {
         let q = "why ".repeat(30_000);
         let att = Attachment { title: "Note", content: "Body" };
-        let (msgs, u) = build_messages(&q, None, Some(&att), &chat(2, 300), &TIGHT);
+        let (msgs, u) = build_messages(&q, None, Some(&att), &chat(2, 300), &TIGHT, false);
         assert!(msgs.last().unwrap().content.ends_with(&q));
         assert_eq!(u.messages_left_out, 4);
+    }
+
+    #[test]
+    fn notes_get_their_own_rule() {
+        for srcs in [None, Some(&[PromptSource { index: 1, title: "T", section: "S", text: "x", own: false }][..])] {
+            let system = |as_note| build_messages("Create a note on T", srcs, None, &[], &ROOMY, as_note).0[0].content.clone();
+            assert!(system(true).contains(NOTE_RULE) && !system(false).contains(NOTE_RULE));
+        }
     }
 
     #[test]
@@ -332,7 +346,7 @@ mod tests {
             PromptSource { index: 1, title: "Federalist Papers", section: "", text: "Essays by Hamilton.", own: false },
             PromptSource { index: 2, title: "Bill of Rights", section: "Ratification", text: "Ratified 1791.", own: true },
         ];
-        let msgs = build_messages("Who wrote them?", Some(&srcs), None, &[], &ROOMY).0;
+        let msgs = build_messages("Who wrote them?", Some(&srcs), None, &[], &ROOMY, false).0;
         assert_eq!(msgs.iter().filter(|m| m.role == "system").count(), 1);
         let user = &msgs.last().unwrap().content;
         assert!(user.contains("[1] Federalist Papers — Introduction\n"));
@@ -344,19 +358,19 @@ mod tests {
 
     #[test]
     fn direct_and_no_match_modes() {
-        let direct = build_messages("hi", None, None, &[], &ROOMY).0;
+        let direct = build_messages("hi", None, None, &[], &ROOMY, false).0;
         assert!(direct[0].content.contains("no sources are attached"));
         assert_eq!(direct.last().unwrap().content, "hi");
 
         let none: [PromptSource; 0] = [];
-        let no_match = build_messages("q", Some(&none), None, &[], &ROOMY).0;
+        let no_match = build_messages("q", Some(&none), None, &[], &ROOMY, false).0;
         assert!(no_match[0].content.contains("Nothing in the user's library matched"));
     }
 
     #[test]
     fn attachment_goes_in_user_turn() {
         let att = Attachment { title: "My \"draft\"", content: "Body text" };
-        let msgs = build_messages("Critique this", None, Some(&att), &[], &ROOMY).0;
+        let msgs = build_messages("Critique this", None, Some(&att), &[], &ROOMY, false).0;
         assert_eq!(msgs.iter().filter(|m| m.role == "system").count(), 1);
         assert!(msgs.last().unwrap().content.starts_with("<attached title=\"My 'draft'\">"));
     }

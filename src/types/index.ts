@@ -226,6 +226,10 @@ export interface ChatMessage {
   /** Model that wrote this answer. */
   model?: string;
   context?: ContextUse;
+  /** The note made from this answer. `requested` = the question asked for one. */
+  note?: { id: string; title: string; savedAt: string; requested?: boolean };
+  /** The question asked for a note. */
+  asNote?: boolean;
 }
 
 export interface ChatSummary {
