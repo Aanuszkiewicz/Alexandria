@@ -341,6 +341,18 @@ pub async fn built_in_alive() -> bool {
     SUPERVISOR.lock().await.as_ref().map(|s| s.is_alive()).unwrap_or(false)
 }
 
+/// Stop the engine on `port` after it broke, so that the next question starts a new one. Does
+/// nothing if it has been replaced already. `error` is what the UI shows until then.
+pub async fn discard_engine(port: u16, error: Option<&str>) {
+    let mut guard = SUPERVISOR.lock().await;
+    let Some(broken) = guard.take_if(|s| s.port == port) else { return };
+    let model = crate::models::find(&broken.model_id);
+    let _ = tokio::task::spawn_blocking(move || drop(broken)).await; // waits for its memory to be freed
+    if let Some(def) = model {
+        set_status(EngineStatus { error: error.map(Into::into), ..model_status(if error.is_some() { "error" } else { "loading" }, &def) });
+    }
+}
+
 /// Stop `llama-server` processes left behind by earlier runs: those started from one of our
 /// binaries whose parent has died (re-parented to launchd, PPID 1). The leash makes these
 /// impossible now; this cleans up after builds that didn't have it. Engines with a live parent belong to another running instance (a second app

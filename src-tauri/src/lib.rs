@@ -584,7 +584,7 @@ async fn stream_chat(request: ChatRequest, on_event: tauri::ipc::Channel<String>
 }
 
 /// Write one answer, starting over where that saves it from failing: the user switched models,
-/// the engine died, or the prompt turned out too long for the model.
+/// the engine died or broke, or the prompt turned out too long for the model.
 pub async fn answer(request: &ChatRequest, sink: &dyn EventSink) -> Result<(), String> {
     let _turn = generation::take_turn(sink).await;
     let mut engine_restarts = 0;
@@ -613,6 +613,16 @@ pub async fn answer(request: &ChatRequest, sink: &dyn EventSink) -> Result<(), S
             }
             shrink += 1;
             sink.emit(StreamEvent::Restart("length".into()));
+        } else if engine.model.is_some() && generation::is_engine_broken(&err) {
+            log::warn!("[Chat] engine broke mid-answer (attempt {}): {}", engine_restarts + 1, logging::clip(&err, 200));
+            if engine_restarts > 0 {
+                let msg = "The model ran out of memory. Close other apps or choose a smaller model, then try again.";
+                sidecar::discard_engine(engine.port, Some(msg)).await;
+                return Err(msg.into());
+            }
+            engine_restarts += 1;
+            sidecar::discard_engine(engine.port, None).await;
+            sink.emit(StreamEvent::Restart("engine".into()));
         } else if engine.model.is_some() && engine_restarts == 0 && !sidecar::built_in_alive().await {
             engine_restarts += 1;
             log::warn!("[Chat] engine died mid-answer, restarting it: {}", err);
@@ -1462,7 +1472,9 @@ mod answer_tests {
         let text: String = events.iter().filter_map(|(_, e)| if let StreamEvent::Token(t) = e { Some(t.as_str()) } else { None }).collect();
         let used = events.iter().find_map(|(_, e)| if let StreamEvent::Context(u) = e { Some(u.clone()) } else { None }).unwrap();
         let (prompt, written) = events.iter().find_map(|(_, e)| if let StreamEvent::Usage { prompt, answer } = e { Some((*prompt as usize, *answer)) } else { None }).unwrap();
-        println!("prompt {prompt} of {}, answer {written}, {} messages left out\n{text}", used.window, used.messages_left_out);
+        let at = |f: fn(&StreamEvent) -> bool| events.iter().find(|(_, e)| f(e)).map(|(t, _)| *t).unwrap();
+        let reading = at(|e| matches!(e, StreamEvent::Token(_))) - at(|e| matches!(e, StreamEvent::Context(_)));
+        println!("prompt {prompt} of {}, answer {written}, {} messages left out, first word after {reading:?}\n{text}", used.window, used.messages_left_out);
         assert!(used.attachment_shortened && used.messages_left_out > 0 && used.history > 0);
         assert!(prompt + used.reserved <= used.window);
         assert!(!events.iter().any(|(_, e)| matches!(e, StreamEvent::Length(_) | StreamEvent::Restart(_))), "cut short or restarted");

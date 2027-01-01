@@ -177,7 +177,7 @@ export const api = {
   },
 
   async getEngineStatus(): Promise<EngineStatus> {
-    if (!isTauri()) return { state: 'ready', modelId: 'qwen3.5-9b', modelName: 'Qwen3.5 9B', runner: 'Built-in', reasoning: 'toggle' };
+    if (!isTauri()) return { state: 'ready', modelId: 'qwen3.5-9b', modelName: 'Qwen3.5 9B', runner: 'Built-in', contextWindow: 32768, reasoning: 'toggle' };
     return safe(async () => toEngine(await invoke('get_engine_status')), { state: 'idle' }, 'get_engine_status');
   },
 
