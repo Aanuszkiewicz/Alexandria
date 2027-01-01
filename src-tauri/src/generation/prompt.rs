@@ -4,6 +4,12 @@
 use super::ChatTurnMessage;
 use serde::Serialize;
 
+/// How long a prompt may get, in tokens, whatever the model has room for: the model reads all of it
+/// before the first word. An M5 with 16 GB reads about 450 a second, so this is about 20 seconds.
+const QUICK_PROMPT: usize = 9000;
+/// Attachments and earlier messages get this much even when the question itself is long.
+const MIN_EXTRAS: usize = 2000;
+
 /// Role markers and the like that the model's chat template adds.
 const TEMPLATE_TOKENS: usize = 64;
 
@@ -162,7 +168,7 @@ fn fit_history(mut turns: Vec<ChatTurnMessage>, budget: usize) -> (Vec<ChatTurnM
 
 /// Build the full message list, and say how it fills the context window.
 /// The instructions, sources and question always go in whole. Attachments and then the most recent
-/// earlier messages share what's left after keeping room for the answer.
+/// earlier messages share what's left, within [`QUICK_PROMPT`] and after keeping room for the answer.
 /// `sources = Some(&[])` means grounded mode found nothing; `None` means direct mode.
 pub fn build_messages(
     question: &str,
@@ -204,7 +210,9 @@ pub fn build_messages(
         user.push_str("</sources>\n\n");
         used.sources = estimate_tokens(&user);
     }
-    let room = limits.window.saturating_sub(limits.reserve + used.instructions + used.sources + used.question) >> limits.shrink;
+    let fixed = used.instructions + used.sources + used.question;
+    let fits = limits.window.saturating_sub(limits.reserve + fixed);
+    let room = fits.min(QUICK_PROMPT.saturating_sub(fixed).max(MIN_EXTRAS)) >> limits.shrink;
     let earlier = sanitize_history(history);
     let history_wanted: usize = earlier.iter().map(|t| estimate_tokens(&t.content)).sum();
     if let Some(att) = attachment {
@@ -224,8 +232,7 @@ pub fn build_messages(
     }
 
     let total = earlier.len();
-    // At most a quarter of the window: more slows every answer down for little gain.
-    let (kept, shortened) = fit_history(earlier, room.saturating_sub(used.attachments).min(limits.window / 4));
+    let (kept, shortened) = fit_history(earlier, room.saturating_sub(used.attachments));
     used.history = kept.iter().map(|t| estimate_tokens(&t.content)).sum();
     used.history_shortened = shortened;
     used.messages_left_out = total - kept.len();
@@ -287,7 +294,20 @@ mod tests {
         assert_eq!(msgs.len(), 4);
         assert_eq!(msgs[1].content, "question 0");
         assert!(u.history_shortened && u.messages_left_out == 0);
-        assert!(u.history <= TIGHT.window / 4);
+        assert!(total(&u) <= QUICK_PROMPT);
+    }
+
+    #[test]
+    fn prompts_stay_quick_to_read_on_models_with_plenty_of_room() {
+        let note = "A sentence.\n\n".repeat(20_000);
+        let att = Attachment { title: "Long", content: &note };
+        for (attached, history) in [(Some(&att), chat(0, 0)), (None, chat(40, 4000)), (Some(&att), chat(40, 1000))] {
+            let (_, u) = build_messages("Why?", None, attached, &history, &ROOMY, false);
+            assert!((QUICK_PROMPT * 8 / 10..=QUICK_PROMPT + 32).contains(&total(&u)), "{u:?}");
+        }
+        // A long question is never cut, and still leaves something for the attachment.
+        let (_, u) = build_messages(&"why ".repeat(10_000), None, Some(&att), &[], &ROOMY, false);
+        assert!(u.attachments >= MIN_EXTRAS / 2 && total(&u) + u.reserved <= u.window);
     }
 
     #[test]

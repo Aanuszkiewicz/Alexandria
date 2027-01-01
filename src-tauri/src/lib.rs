@@ -1476,7 +1476,7 @@ mod answer_tests {
         let reading = at(|e| matches!(e, StreamEvent::Token(_))) - at(|e| matches!(e, StreamEvent::Context(_)));
         println!("prompt {prompt} of {}, answer {written}, {} messages left out, first word after {reading:?}\n{text}", used.window, used.messages_left_out);
         assert!(used.attachment_shortened && used.messages_left_out > 0 && used.history > 0);
-        assert!(prompt + used.reserved <= used.window);
+        assert!(prompt + used.reserved <= used.window && prompt <= 9000);
         assert!(!events.iter().any(|(_, e)| matches!(e, StreamEvent::Length(_) | StreamEvent::Restart(_))), "cut short or restarted");
         assert!((1..=count).any(|n| text.contains(&format!("[{n}]"))), "no citations");
         assert!(text.contains("## "), "no headings");
