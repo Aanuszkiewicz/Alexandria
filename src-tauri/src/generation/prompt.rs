@@ -2,6 +2,10 @@
 //! Spec: `knowledge_base/generation/grounded-prompt-specification.md`.
 
 use super::ChatTurnMessage;
+use serde::Serialize;
+
+/// Role markers and the like that the model's chat template adds.
+const TEMPLATE_TOKENS: usize = 64;
 
 pub struct PromptSource<'a> {
     pub index: usize,
@@ -62,45 +66,109 @@ fn attachment_block(att: &Attachment, budget: usize) -> String {
     format!("<attached title=\"{}\">\n{}{}\n</attached>\n\n", att.title.replace('"', "'"), body.trim(), cut)
 }
 
-/// Keep the last `max_turns` turns, drop empties, merge same-role neighbours and make sure the
-/// list starts with a user turn. Strict chat templates (Gemma, Qwen jinja) reject anything else.
-pub fn sanitize_history(history: &[ChatTurnMessage], max_turns: usize, per_turn_chars: usize) -> Vec<ChatTurnMessage> {
+/// Roughly how many tokens `s` takes. Errs high for English (about 4 bytes a token), so that the
+/// room kept for the answer is really there.
+fn estimate_tokens(s: &str) -> usize {
+    (s.len() * 2).div_ceil(7)
+}
+
+fn bytes_for(tokens: usize) -> usize {
+    tokens * 7 / 2
+}
+
+/// What a prompt may take up, in tokens.
+pub struct Limits {
+    /// The model's whole context window: prompt and answer together.
+    pub window: usize,
+    /// Kept free for the answer.
+    pub reserve: usize,
+    /// Each step halves the room for attachments and earlier messages, for when the estimates
+    /// turned out too low.
+    pub shrink: u32,
+}
+
+/// How a prompt fills the context window, in estimated tokens, and what didn't fit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUse {
+    pub window: usize,
+    pub reserved: usize,
+    pub instructions: usize,
+    pub sources: usize,
+    pub attachments: usize,
+    pub history: usize,
+    pub question: usize,
+    /// Earlier messages that were left out.
+    pub messages_left_out: usize,
+    /// The latest exchange was too long and was cut.
+    pub history_shortened: bool,
+    pub attachment_shortened: bool,
+}
+
+/// Drop empty turns, merge same-role neighbours and make sure the list starts with a user turn and
+/// ends with an assistant turn. Strict chat templates (Gemma, Qwen jinja) reject anything else.
+pub fn sanitize_history(history: &[ChatTurnMessage]) -> Vec<ChatTurnMessage> {
     let mut out: Vec<ChatTurnMessage> = Vec::new();
     for turn in history.iter().filter(|t| t.role == "user" || t.role == "assistant") {
-        let content = truncate_on_boundary(turn.content.trim(), per_turn_chars).to_string();
-        if content.is_empty() {
+        let content = turn.content.trim();
+        if content.is_empty() || (out.is_empty() && turn.role != "user") {
             continue;
         }
         match out.last_mut() {
             Some(prev) if prev.role == turn.role => {
                 prev.content.push_str("\n\n");
-                prev.content.push_str(&content);
+                prev.content.push_str(content);
             }
-            _ => out.push(ChatTurnMessage { role: turn.role.clone(), content }),
+            _ => out.push(ChatTurnMessage { role: turn.role.clone(), content: content.to_string() }),
         }
     }
-    if out.len() > max_turns {
-        out.drain(..out.len() - max_turns);
-    }
-    while out.first().map(|t| t.role != "user").unwrap_or(false) {
-        out.remove(0);
-    }
     // The final message we append is a user turn, so history must end on an assistant turn.
-    while out.last().map(|t| t.role == "user").unwrap_or(false) {
+    if out.last().is_some_and(|t| t.role == "user") {
         out.pop();
     }
     out
 }
 
-/// Build the full message list.
+/// The most recent exchanges of a sanitized history that fit in `budget` tokens. Whole exchanges
+/// only, except that the latest is shortened rather than lost. Returns whether it was.
+fn fit_history(mut turns: Vec<ChatTurnMessage>, budget: usize) -> (Vec<ChatTurnMessage>, bool) {
+    let mut start = turns.len();
+    let mut used = 0;
+    while start >= 2 {
+        let cost = estimate_tokens(&turns[start - 2].content) + estimate_tokens(&turns[start - 1].content);
+        if used + cost > budget {
+            break;
+        }
+        used += cost;
+        start -= 2;
+    }
+    if start < turns.len() || turns.is_empty() {
+        return (turns.split_off(start), false);
+    }
+    let mut last = turns.split_off(turns.len() - 2);
+    let bytes = bytes_for(budget.saturating_sub(1)); // the two estimates each round up
+    // A short question leaves its share to the answer, and the other way round.
+    let question = last[0].content.len().min((bytes / 2).max(bytes.saturating_sub(last[1].content.len())));
+    for (turn, max) in last.iter_mut().zip([question, bytes - question]) {
+        turn.content = truncate_on_boundary(&turn.content, max).trim_end().to_string();
+    }
+    if last.iter().any(|t| t.content.is_empty()) {
+        return (Vec::new(), false);
+    }
+    (last, true)
+}
+
+/// Build the full message list, and say how it fills the context window.
+/// The instructions, sources and question always go in whole. Attachments and then the most recent
+/// earlier messages share what's left after keeping room for the answer.
 /// `sources = Some(&[])` means grounded mode found nothing; `None` means direct mode.
 pub fn build_messages(
     question: &str,
     sources: Option<&[PromptSource]>,
     attachment: Option<&Attachment>,
     history: &[ChatTurnMessage],
-    attachment_budget: usize,
-) -> Vec<ChatTurnMessage> {
+    limits: &Limits,
+) -> (Vec<ChatTurnMessage>, ContextUse) {
     let has_sources = sources.map(|s| !s.is_empty()).unwrap_or(false);
 
     let mut system = if has_sources { GROUNDED_SYSTEM.to_string() } else { DIRECT_SYSTEM.to_string() };
@@ -111,6 +179,14 @@ pub fn build_messages(
         system.push_str(NO_MATCH_RULE);
     }
 
+    let mut used = ContextUse {
+        window: limits.window,
+        reserved: limits.reserve,
+        instructions: estimate_tokens(&system) + TEMPLATE_TOKENS,
+        question: estimate_tokens(question),
+        ..Default::default()
+    };
+
     let mut user = String::new();
     if let Some(srcs) = sources.filter(|s| !s.is_empty()) {
         user.push_str("<sources>\n");
@@ -120,9 +196,19 @@ pub fn build_messages(
             user.push_str(&format!("[{}] {} — {}{}\n{}\n\n", s.index, s.title, section, own, s.text.trim()));
         }
         user.push_str("</sources>\n\n");
+        used.sources = estimate_tokens(&user);
     }
+    let room = limits.window.saturating_sub(limits.reserve + used.instructions + used.sources + used.question) >> limits.shrink;
+    let earlier = sanitize_history(history);
+    let history_wanted: usize = earlier.iter().map(|t| estimate_tokens(&t.content)).sum();
     if let Some(att) = attachment {
-        user.push_str(&attachment_block(att, attachment_budget));
+        // Earlier messages keep up to a quarter of the room, so a long attachment can't push out
+        // the whole conversation.
+        let budget = room - history_wanted.min(room / 4);
+        let before = user.len();
+        user.push_str(&attachment_block(att, bytes_for(budget)));
+        used.attachments = estimate_tokens(&user[before..]);
+        used.attachment_shortened = att.content.len() > bytes_for(budget);
     }
     if user.is_empty() {
         user.push_str(question);
@@ -131,10 +217,17 @@ pub fn build_messages(
         user.push_str(question);
     }
 
+    let total = earlier.len();
+    // At most a quarter of the window: more slows every answer down for little gain.
+    let (kept, shortened) = fit_history(earlier, room.saturating_sub(used.attachments).min(limits.window / 4));
+    used.history = kept.iter().map(|t| estimate_tokens(&t.content)).sum();
+    used.history_shortened = shortened;
+    used.messages_left_out = total - kept.len();
+
     let mut messages = vec![ChatTurnMessage { role: "system".into(), content: system }];
-    messages.extend(sanitize_history(history, 6, 2400));
+    messages.extend(kept);
     messages.push(ChatTurnMessage { role: "user".into(), content: user });
-    messages
+    (messages, used)
 }
 
 #[cfg(test)]
@@ -143,6 +236,69 @@ mod tests {
 
     fn turn(role: &str, c: &str) -> ChatTurnMessage {
         ChatTurnMessage { role: role.into(), content: c.into() }
+    }
+
+    const ROOMY: Limits = Limits { window: 32768, reserve: 2048, shrink: 0 };
+    /// A 16K model with thinking on.
+    const TIGHT: Limits = Limits { window: 16384, reserve: 6144, shrink: 0 };
+
+    fn total(u: &ContextUse) -> usize {
+        u.instructions + u.sources + u.attachments + u.history + u.question
+    }
+
+    fn chat(exchanges: usize, answer_bytes: usize) -> Vec<ChatTurnMessage> {
+        (0..exchanges).flat_map(|i| [turn("user", &format!("question {i}")), turn("assistant", &"word ".repeat(answer_bytes / 5))]).collect()
+    }
+
+    #[test]
+    fn room_for_the_answer_is_always_kept() {
+        let text = "x".repeat(1900);
+        let srcs: Vec<_> = (1..=6).map(|index| PromptSource { index, title: "T", section: "S", text: &text, own: false }).collect();
+        let note = "A sentence.\n\n".repeat(20_000);
+        let att = Attachment { title: "Long", content: &note };
+        for shrink in 0..4 {
+            let (_, u) = build_messages("Why?", Some(&srcs), Some(&att), &chat(20, 6000), &Limits { shrink, ..TIGHT });
+            assert!(total(&u) + u.reserved <= u.window + 32, "{u:?}"); // + the attachment's own tags
+            assert!(u.attachment_shortened && u.attachments > 0);
+            assert!(u.history > 0, "shrinking must not lose the conversation: {u:?}");
+        }
+    }
+
+    #[test]
+    fn long_chats_keep_the_latest_messages_and_report_the_rest() {
+        let (msgs, u) = build_messages("And then?", None, None, &chat(20, 4000), &TIGHT);
+        let kept = msgs.len() - 2;
+        assert!(kept >= 2 && kept % 2 == 0);
+        assert_eq!(u.messages_left_out, 40 - kept);
+        assert!(!u.history_shortened);
+        assert_eq!(msgs[1].role, "user");
+        assert_eq!(msgs[msgs.len() - 3].content, "question 19");
+    }
+
+    #[test]
+    fn a_huge_latest_exchange_is_shortened_not_dropped() {
+        let (msgs, u) = build_messages("Shorter please", None, None, &chat(1, 60_000), &TIGHT);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[1].content, "question 0");
+        assert!(u.history_shortened && u.messages_left_out == 0);
+        assert!(u.history <= TIGHT.window / 4);
+    }
+
+    #[test]
+    fn nothing_is_reported_when_everything_fits() {
+        let att = Attachment { title: "Note", content: "Short." };
+        let (msgs, u) = build_messages("q", None, Some(&att), &chat(5, 300), &ROOMY);
+        assert_eq!(msgs.len(), 12);
+        assert!(!u.attachment_shortened && !u.history_shortened && u.messages_left_out == 0);
+    }
+
+    #[test]
+    fn a_question_that_fills_the_window_still_builds() {
+        let q = "why ".repeat(30_000);
+        let att = Attachment { title: "Note", content: "Body" };
+        let (msgs, u) = build_messages(&q, None, Some(&att), &chat(2, 300), &TIGHT);
+        assert!(msgs.last().unwrap().content.ends_with(&q));
+        assert_eq!(u.messages_left_out, 4);
     }
 
     #[test]
@@ -163,7 +319,7 @@ mod tests {
             turn("assistant", "c"),
             turn("user", "current question"),
         ];
-        let out = sanitize_history(&h, 10, 1000);
+        let out = sanitize_history(&h);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].role, "user");
         assert_eq!(out[0].content, "a\n\nb");
@@ -176,7 +332,7 @@ mod tests {
             PromptSource { index: 1, title: "Federalist Papers", section: "", text: "Essays by Hamilton.", own: false },
             PromptSource { index: 2, title: "Bill of Rights", section: "Ratification", text: "Ratified 1791.", own: true },
         ];
-        let msgs = build_messages("Who wrote them?", Some(&srcs), None, &[], 1000);
+        let msgs = build_messages("Who wrote them?", Some(&srcs), None, &[], &ROOMY).0;
         assert_eq!(msgs.iter().filter(|m| m.role == "system").count(), 1);
         let user = &msgs.last().unwrap().content;
         assert!(user.contains("[1] Federalist Papers — Introduction\n"));
@@ -188,19 +344,19 @@ mod tests {
 
     #[test]
     fn direct_and_no_match_modes() {
-        let direct = build_messages("hi", None, None, &[], 1000);
+        let direct = build_messages("hi", None, None, &[], &ROOMY).0;
         assert!(direct[0].content.contains("no sources are attached"));
         assert_eq!(direct.last().unwrap().content, "hi");
 
         let none: [PromptSource; 0] = [];
-        let no_match = build_messages("q", Some(&none), None, &[], 1000);
+        let no_match = build_messages("q", Some(&none), None, &[], &ROOMY).0;
         assert!(no_match[0].content.contains("Nothing in the user's library matched"));
     }
 
     #[test]
     fn attachment_goes_in_user_turn() {
         let att = Attachment { title: "My \"draft\"", content: "Body text" };
-        let msgs = build_messages("Critique this", None, Some(&att), &[], 1000);
+        let msgs = build_messages("Critique this", None, Some(&att), &[], &ROOMY).0;
         assert_eq!(msgs.iter().filter(|m| m.role == "system").count(), 1);
         assert!(msgs.last().unwrap().content.starts_with("<attached title=\"My 'draft'\">"));
     }

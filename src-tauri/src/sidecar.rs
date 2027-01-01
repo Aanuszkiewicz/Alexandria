@@ -579,16 +579,39 @@ mod tests {
     }
 
     /// Grounded prompt end-to-end against the installed model: streams tokens and cites [n].
+    /// The token estimates must not run low on real text, or the answer's room isn't really there.
+    #[tokio::test]
+    #[ignore]
+    async fn long_prompts_leave_room_for_the_answer() {
+        use crate::generation::{prompt::{build_messages, Attachment, Limits}, GenerationOptions, StreamEvent};
+        let handle = ensure_engine().await.expect("engine should start");
+        // This project's own source and guide: code and prose, denser than most notes.
+        let text = [include_str!("../../docs/development.md"), include_str!("lib.rs")].concat();
+        let limits = Limits { window: 16384, reserve: 6144, shrink: 0 };
+        let att = Attachment { title: "Long", content: &text };
+        let (msgs, used) = build_messages("In one sentence, what is this?", None, Some(&att), &[], &limits);
+        assert!(used.attachment_shortened);
+        let mut opts = GenerationOptions::for_mode(false, false, crate::models::ReasoningMode::Toggle, "");
+        opts.max_tokens = 60;
+        let sink = Collect(std::sync::Mutex::new(Vec::new()));
+        handle.client().stream_chat(&msgs, &opts, &sink).await.expect("stream failed");
+        let events = sink.0.lock().unwrap();
+        let counted = events.iter().find_map(|e| if let StreamEvent::Usage { prompt, .. } = e { Some(*prompt as usize) } else { None }).expect("no token counts");
+        println!("estimated {}, counted {}", used.instructions + used.attachments + used.question, counted);
+        assert!(counted + limits.reserve <= limits.window, "{counted} tokens");
+    }
+
     #[tokio::test]
     #[ignore]
     async fn test_grounded_stream_cites_sources() {
-        use crate::generation::{prompt::{build_messages, PromptSource}, GenerationOptions, StreamEvent};
+        use crate::generation::{prompt::{build_messages, Limits, PromptSource}, GenerationOptions, StreamEvent};
         let handle = ensure_engine().await.expect("engine should start");
         let sources = [
             PromptSource { index: 1, title: "Constitution of the United States", section: "Ratification", text: "The Constitution became operative on June 21, 1788, when New Hampshire became the ninth state to ratify it.", own: false },
             PromptSource { index: 2, title: "Federalist Papers", section: "Overview", text: "The Federalist Papers are 85 essays written by Alexander Hamilton, James Madison, and John Jay under the pseudonym Publius.", own: false },
         ];
-        let msgs = build_messages("When did the Constitution take effect, and who wrote the Federalist Papers?", Some(&sources), None, &[], 4000);
+        let limits = Limits { window: handle.context_window() as usize, reserve: 2048, shrink: 0 };
+        let (msgs, _) = build_messages("When did the Constitution take effect, and who wrote the Federalist Papers?", Some(&sources), None, &[], &limits);
         let reasoning = handle.model.as_ref().map(|m| m.reasoning).unwrap_or(crate::models::ReasoningMode::None);
         let opts = GenerationOptions::for_mode(true, false, reasoning, "");
         let sink = Collect(std::sync::Mutex::new(Vec::new()));

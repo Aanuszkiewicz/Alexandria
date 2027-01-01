@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence } from '../types';
+import { ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence, ContextUse } from '../types';
 import { api } from '../services/tauri';
 import { registerPassages, remapCitations, stripCitations, titleFromQuestion } from './citations';
 
@@ -42,8 +42,8 @@ interface Run { requestId: string; cancelled: boolean }
 
 const DRAFTS_KEY = 'alexandria_drafts';
 const SAVE_WHILE_STREAMING_MS = 1500;
-/** More than any model's prompt has room for. */
-const ATTACHMENT_CHARS = 60_000;
+/** More than any model's prompt has room for, so the backend does (and reports) the real cut. */
+const ATTACHMENT_CHARS = 120_000;
 const NO_EVIDENCE: Registry = {};
 const NO_ATTACHMENTS: ChatAttachment[] = [];
 
@@ -279,6 +279,7 @@ class ChatStore {
     let citeMap: number[] = [];
     let error: string | undefined;
     let cutShort = false;
+    let context: ContextUse | undefined;
     const saver = window.setInterval(() => { if (raw) this.save(id); }, SAVE_WHILE_STREAMING_MS);
     const flush = () => { frame = 0; this.patchMessage(id, answerId, { content: remapCitations(raw, citeMap), reasoning }); };
     // One render per frame. Frames stop while the window is hidden, so fall back to a timer there.
@@ -315,6 +316,8 @@ class ChatStore {
               this.patchMessage(id, answerId, { status });
             },
             onModel: (model) => this.patchMessage(id, answerId, { model }),
+            onContext: (use) => { context = use; this.patchMessage(id, answerId, { context }); },
+            onUsage: (counted) => { if (context) this.patchMessage(id, answerId, { context: { ...context, counted } }); },
             onCutShort: () => { cutShort = true; },
             onRestart: () => { raw = ''; reasoning = ''; cutShort = false; schedule(); },
           }
