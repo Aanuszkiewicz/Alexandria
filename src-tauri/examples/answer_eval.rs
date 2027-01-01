@@ -235,7 +235,7 @@ async fn main() {
             Err(e) => (Vec::new(), Some(e)),
         };
         let sink = Sink { started: t, state: Mutex::new((String::new(), None)) };
-        let request = ChatRequest { id: q.id.clone(), query: q.question.clone(), history: vec![], passages: Some(passages.clone()), referenced_note: None, think: false };
+        let request = ChatRequest { id: q.id.clone(), query: q.question.clone(), history: vec![], passages: Some(passages.clone()), referenced_note: None, think: false, as_note: false };
         if let Err(e) = alexandria_lib::answer(&request, &sink).await {
             error = Some(e);
         }

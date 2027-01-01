@@ -589,7 +589,7 @@ mod tests {
         let text = [include_str!("../../docs/development.md"), include_str!("lib.rs")].concat();
         let limits = Limits { window: 16384, reserve: 6144, shrink: 0 };
         let att = Attachment { title: "Long", content: &text };
-        let (msgs, used) = build_messages("In one sentence, what is this?", None, Some(&att), &[], &limits);
+        let (msgs, used) = build_messages("In one sentence, what is this?", None, Some(&att), &[], &limits, false);
         assert!(used.attachment_shortened);
         let mut opts = GenerationOptions::for_mode(false, false, crate::models::ReasoningMode::Toggle, "");
         opts.max_tokens = 60;
@@ -611,7 +611,7 @@ mod tests {
             PromptSource { index: 2, title: "Federalist Papers", section: "Overview", text: "The Federalist Papers are 85 essays written by Alexander Hamilton, James Madison, and John Jay under the pseudonym Publius.", own: false },
         ];
         let limits = Limits { window: handle.context_window() as usize, reserve: 2048, shrink: 0 };
-        let (msgs, _) = build_messages("When did the Constitution take effect, and who wrote the Federalist Papers?", Some(&sources), None, &[], &limits);
+        let (msgs, _) = build_messages("When did the Constitution take effect, and who wrote the Federalist Papers?", Some(&sources), None, &[], &limits, false);
         let reasoning = handle.model.as_ref().map(|m| m.reasoning).unwrap_or(crate::models::ReasoningMode::None);
         let opts = GenerationOptions::for_mode(true, false, reasoning, "");
         let sink = Collect(std::sync::Mutex::new(Vec::new()));
