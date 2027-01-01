@@ -274,6 +274,8 @@ pub struct LibraryOption {
     pub is_active: bool,
     /// Installable: shipped inside the app, or a download location is configured.
     pub is_available: bool,
+    /// Not available yet, but being worked on.
+    pub coming_soon: bool,
     pub can_delete: bool,
     pub bytes: u64,
     /// Why an installed library can't be used, if it can't.
@@ -297,6 +299,7 @@ fn library_options(active: Option<&library::Library>) -> Vec<LibraryOption> {
                 is_installed: true,
                 is_active,
                 is_available: library::find(&l.id).map(library::is_available).unwrap_or(false),
+                coming_soon: false,
                 can_delete: !is_active && l.dir != dir,
                 bytes: library::find(&l.id).map(|c| c.size).unwrap_or(0),
                 problem: if is_active { None } else { library::damage(&l.dir) },
@@ -314,6 +317,7 @@ fn library_options(active: Option<&library::Library>) -> Vec<LibraryOption> {
                 is_installed: false,
                 is_active: false,
                 is_available: library::is_available(c),
+                coming_soon: c.coming_soon && !library::is_available(c),
                 can_delete: false,
                 bytes: c.size,
                 problem: None,

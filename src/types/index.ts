@@ -71,6 +71,8 @@ export interface LibraryOption {
   isInstalled: boolean;
   isActive: boolean;
   isAvailable: boolean;
+  /** Not available yet, but being worked on. */
+  comingSoon?: boolean;
   canDelete: boolean;
   bytes: number;
   /** Why an installed library can't be used, if it can't. */

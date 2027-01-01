@@ -48,6 +48,8 @@ pub struct RemoteLibrary {
     pub description: &'static str,
     /// Empty until the library is hosted; it's then listed as not available yet.
     pub url: &'static str,
+    /// Being worked on: listed as coming soon until it's hosted.
+    pub coming_soon: bool,
     pub size: u64,
     pub sha256: &'static str,
 }
@@ -57,26 +59,40 @@ pub struct RemoteLibrary {
 /// For testing against another server, set `ALEXANDRIA_LIBRARY_URL` (same archive bytes).
 pub const DEFAULT_LIBRARY: RemoteLibrary = RemoteLibrary {
     id: "vital-en-v1",
-    title: "Wikipedia Vital Articles (English)",
-    description: "Small: the 10,000 most essential articles, in full",
+    title: "Wikipedia Small",
+    description: "The 10,000 most essential English articles, in full",
     url: "https://github.com/Aanuszkiewicz/Alexandria/releases/download/library-vital-en-v1/vital-en-v1.tar",
+    coming_soon: false,
     size: 1_023_547_904,
     sha256: "9b95eb9a3e9fc27b8fa7dd4b527a509aca359394159571792d19b6a84d32b862",
 };
 
-/// All of English Wikipedia. Not hosted yet: once the archive is on Hugging Face, fill in `url`
-/// (pinned to a revision), `size` and `sha256` from `package_library`'s output.
+/// Every article's introduction, plus the small library's articles in full. Not built yet: once the
+/// archive is on Hugging Face, fill in `url` (pinned to a revision), `size` and `sha256` from
+/// `package_library`'s output.
+pub const MEDIUM_LIBRARY: RemoteLibrary = RemoteLibrary {
+    id: "medium-en-v1",
+    title: "Wikipedia Medium",
+    description: "The introduction to every English article, plus the 10,000 most essential in full",
+    url: "",
+    coming_soon: true,
+    size: 0,
+    sha256: "",
+};
+
+/// All of English Wikipedia, in full. Not built yet.
 pub const FULL_LIBRARY: RemoteLibrary = RemoteLibrary {
     id: "full-en-v1",
-    title: "Full Wikipedia (English)",
-    description: "Large: every English article",
+    title: "Wikipedia Large",
+    description: "Every English article, in full",
     url: "",
+    coming_soon: false,
     size: 0,
     sha256: "",
 };
 
 /// Libraries the app offers, smallest first.
-pub const CATALOG: [&RemoteLibrary; 2] = [&DEFAULT_LIBRARY, &FULL_LIBRARY];
+pub const CATALOG: [&RemoteLibrary; 3] = [&DEFAULT_LIBRARY, &MEDIUM_LIBRARY, &FULL_LIBRARY];
 
 pub fn find(id: &str) -> Option<&'static RemoteLibrary> {
     CATALOG.into_iter().find(|l| l.id == id)
@@ -194,11 +210,12 @@ impl Library {
     }
 }
 
-/// A library's own title, else the catalog's, else a plain description of a local build.
+/// The catalog's title, so a downloaded library is named as the app names it now, else the
+/// library's own, else a plain description of a local build.
 pub fn display_title(id: &str, info: Option<&LibraryInfo>) -> String {
-    match (info, find(id)) {
-        (Some(i), _) => i.title.clone(),
-        (None, Some(l)) => l.title.into(),
+    match (find(id), info) {
+        (Some(l), _) => l.title.into(),
+        (None, Some(i)) => i.title.clone(),
         (None, None) if id == "local" => "Locally built library".into(),
         (None, None) => id.into(),
     }
@@ -686,7 +703,18 @@ mod tests {
         std::fs::write(d.join("libraries/full-en-v1/tantivy_index/meta.json"), "{}").unwrap();
         let ids: Vec<String> = installed(d).into_iter().map(|l| l.id).collect();
         assert_eq!(ids, ["local", "full-en-v1"]);
-        assert_eq!(display_title("full-en-v1", None), "Full Wikipedia (English)");
+    }
+
+    #[test]
+    fn known_libraries_use_the_apps_name() {
+        let info = |id: &str| LibraryInfo {
+            format: LIBRARY_FORMAT, id: id.into(), title: "Its own title".into(), description: String::new(), article_count: 0,
+            passage_count: 0, embedding_model: String::new(), source: String::new(), source_retrieved: String::new(), license: String::new(),
+        };
+        assert_eq!(display_title("vital-en-v1", Some(&info("vital-en-v1"))), "Wikipedia Small");
+        assert_eq!(display_title("full-en-v1", None), "Wikipedia Large");
+        assert_eq!(display_title("my-own", Some(&info("my-own"))), "Its own title");
+        assert_eq!(display_title("local", None), "Locally built library");
     }
 
     #[test]

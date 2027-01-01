@@ -31,7 +31,7 @@
 
 - **Every answer shows its work.** Answers cite numbered passages from your library. Hover a `[n]` to read the source text, or open the full article.
 - **It stays on your Mac.** The library, the search index and the language model all run locally. It goes online only to download the library and models you choose and to check for a new version (which you can turn off). There is no account and no telemetry, and your questions, notes and documents never leave the machine.
-- **A real library.** It comes with Wikipedia's 10,011 Vital Articles in full: 293,101 passages, each credited to the exact revision it came from.
+- **A real library.** It comes with Wikipedia Small, the 10,011 Vital Articles in full: 293,101 passages, each credited to the exact revision it came from.
 - **Notes that keep their sources.** Send an answer to a note, select your own sentence and press **Cite** to find the passage that supports it, then export the note as Markdown with a Sources list.
 
 ## Try the beta
@@ -220,13 +220,14 @@ python3 tools/ingest/structured_wikipedia.py data/ingest/structured-wikipedia da
 cargo run --release --manifest-path src-tauri/Cargo.toml --example ingest_corpus -- \
     --gpu --install-encoders --fresh --input data/ingest/vital_chunks.jsonl --data-dir data
 
-# Full Wikipedia, as a second library you can switch to in the app. Not yet built end to end:
-# expect many hours and a large output. As written, it holds every article's lead section; add
-# --deep for full text.
-mkdir -p data/libraries/full-en-v1 && ln -s ../../encoders data/libraries/full-en-v1/encoders
-python3 tools/ingest/structured_wikipedia.py data/ingest/structured-wikipedia data/ingest/full_chunks.jsonl
+# Wikipedia Medium: every article's introduction, plus the Vital Articles in full, as a second
+# library you can switch to in the app. Not yet built end to end: expect a day or two and a large
+# output. For Wikipedia Large, use --deep instead of --deep-list and the id full-en-v1.
+mkdir -p data/libraries/medium-en-v1 && ln -s ../../encoders data/libraries/medium-en-v1/encoders
+python3 tools/ingest/structured_wikipedia.py data/ingest/structured-wikipedia data/ingest/medium_chunks.jsonl \
+    --deep-list data/ingest/vital_articles.list.jsonl
 cargo run --release --manifest-path src-tauri/Cargo.toml --example ingest_corpus -- \
-    --gpu --fresh --input data/ingest/full_chunks.jsonl --data-dir data/libraries/full-en-v1
+    --gpu --fresh --input data/ingest/medium_chunks.jsonl --data-dir data/libraries/medium-en-v1
 
 # Or the 65-passage sample corpus (quick, for development)
 cargo run --manifest-path src-tauri/Cargo.toml --example ingest_corpus -- --install-encoders --fresh
@@ -289,6 +290,15 @@ The scripts behind these rows are `src-tauri/examples/verify_q1_tantivy_rss.rs` 
 Alpha builds (`npm run build:alpha`) ship the library inside the app. Other builds download it on first run from [this repo's releases](https://github.com/Aanuszkiewicz/Alexandria/releases/tag/library-vital-en-v1) and check its SHA-256. To host another, see [docs/publishing-a-library.md](docs/publishing-a-library.md).
 
 **Licence:** the library is adapted from English Wikipedia and is released, vectors and index included, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). `attribution.tsv` credits each article: the revision used, and its history page, which lists the authors. The app's article view shows the same credit. The library is not affiliated with or endorsed by the Wikimedia Foundation.
+
+---
+
+## What's next
+
+- **A ready-made app:** signed and notarized, so there's nothing to build.
+- **Wikipedia Medium:** the introduction to every English article, plus the 10,000 most essential in full. Today's library, Wikipedia Small, has only the essential ones.
+
+Wikipedia Large, every article in full, may follow if it can be made small enough to be practical.
 
 ---
 

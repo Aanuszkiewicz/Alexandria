@@ -96,7 +96,7 @@ export const LibraryTab: React.FC<{ onChanged: () => void }> = ({ onChanged }) =
                     <Download className="h-3.5 w-3.5" /> Get{l.bytes ? ` · ${gb(l.bytes)}` : ''}
                   </button>
                 ) : (
-                  <span className="text-2xs text-studio-muted">Not available yet</span>
+                  <span className="text-2xs text-studio-muted">{l.comingSoon ? 'Coming soon' : 'Not available yet'}</span>
                 )}
               </div>
             </li>

@@ -124,11 +124,11 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({ profile, onClose, onCh
       <ul className="mt-5 divide-y divide-studio-border-subtle rounded-xl border border-studio-border">
         <Step
           icon={<Library className="h-4 w-4" />}
-          title={library.info?.title ?? library.title ?? lib?.title ?? library.availableTitle ?? 'Library'}
+          title={library.title ?? lib?.title ?? library.availableTitle ?? 'Library'}
           detail={
             library.installed
               ? `${(library.info?.articleCount ?? 0) > 0 ? `${library.info!.articleCount.toLocaleString()} articles · ` : ''}${library.passages.toLocaleString()} passages`
-              : lib ? `${bundled ? 'Included with Alexandria · ' : ''}${lib.description}` : 'Not available for download yet'
+              : lib ? `${bundled ? 'Included with Alexandria · ' : lib.id === library.availableId ? 'Recommended · ' : ''}${lib.description}` : 'Not available for download yet'
           }
           bytes={libBytes}
           done={library.installed}
