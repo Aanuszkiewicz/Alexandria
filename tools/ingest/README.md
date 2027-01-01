@@ -11,7 +11,7 @@ Scripts that turn Wikipedia into chunk files for `src-tauri/examples/ingest_corp
 - `wikipedia_parser.py` — passage windowing (350 words, 50 overlap) and the skip list, shared with `structured_wikipedia.py`. Also the older parser for raw wikitext and `.xml[.bz2]` dumps, kept for reference.
 - `seed_sample_corpus.py`, `seed_us_constitution.py` — write the small development corpus, `data/sample_corpus.json` (65 passages).
 
-See the main README's [Running Ingestion & Tests](../../README.md#5-running-ingestion--tests) for the full commands.
+See [Running Ingestion & Tests](../../docs/development.md#running-ingestion--tests) in the development guide for the full commands.
 
 ## Output
 - `corpus.lance`: 256-dimensional Matryoshka (nomic-embed-text-v1.5) SQ8 vector table.

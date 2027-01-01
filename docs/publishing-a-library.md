@@ -1,6 +1,6 @@
 # Publishing a library
 
-How to host a built library so the app can download it on first run (**Set up Alexandria**). Build and package the library first: see [Running Ingestion & Tests](../README.md#5-running-ingestion--tests) in the README.
+How to host a built library so the app can download it on first run (**Set up Alexandria**). Build and package the library first: see [Running Ingestion & Tests](development.md#running-ingestion--tests) in the development guide.
 
 Alpha builds (`npm run build:alpha`) ship the library inside the app. Otherwise the app downloads it on first run (**Set up Alexandria**). Downloads resume after interruption, are checked against a SHA-256, and are swapped in only once complete. The current library is a GitHub release asset (files up to 2 GB each):
 

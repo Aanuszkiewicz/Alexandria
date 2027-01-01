@@ -4,13 +4,13 @@
 #
 #   npm run build:alpha
 #
-# Needs data/dist/vital-en-v1.tar (see README → "Package the built library").
+# Needs data/dist/vital-en-v1.tar (see docs/development.md → "Package the built library").
 # Output: dist-alpha/Alexandria_<version>_alpha_aarch64.dmg (+ .sha256)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 LIB=data/dist/vital-en-v1.tar
-[ -f "$LIB" ] || { echo "Missing $LIB: package the library first (README)."; exit 1; }
+[ -f "$LIB" ] || { echo "Missing $LIB: package the library first (docs/development.md)."; exit 1; }
 
 npm run tauri build -- --bundles app --config src-tauri/tauri.bundle-library.conf.json
 
