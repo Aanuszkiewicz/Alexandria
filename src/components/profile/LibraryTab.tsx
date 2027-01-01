@@ -3,6 +3,7 @@ import { Check, Download, Library, Loader2, Trash2 } from 'lucide-react';
 import { LibraryOption, LibraryStatus } from '../../types';
 import { api } from '../../services/tauri';
 import { IconButton } from '../common/Tooltip';
+import { confirmDelete } from '../common/ConfirmDialog';
 
 const BUSY = ['downloading', 'verifying', 'unpacking'];
 const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
@@ -11,7 +12,6 @@ const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
 export const LibraryTab: React.FC<{ onChanged: () => void }> = ({ onChanged }) => {
   const [status, setStatus] = useState<LibraryStatus | null>(null);
   const [working, setWorking] = useState<string | null>(null);
-  const [armed, setArmed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => setStatus(await api.getLibraryStatus()), []);
@@ -33,10 +33,9 @@ export const LibraryTab: React.FC<{ onChanged: () => void }> = ({ onChanged }) =
     onChanged();
   };
 
-  const remove = (l: LibraryOption) => {
-    if (armed === l.id) { setArmed(null); act(l.id, () => api.deleteLibrary(l.id)); return; }
-    setArmed(l.id);
-    window.setTimeout(() => setArmed((a) => (a === l.id ? null : a)), 3000);
+  const remove = async (l: LibraryOption) => {
+    const detail = l.isAvailable ? 'You can download it again later.' : 'It can’t be downloaded again.';
+    if (await confirmDelete(`Delete ${l.title} from this Mac?`, detail)) act(l.id, () => api.deleteLibrary(l.id));
   };
 
   if (!status) return <div className="flex h-full items-center justify-center text-studio-muted"><Loader2 className="h-5 w-5 animate-spin" /></div>;
@@ -81,7 +80,7 @@ export const LibraryTab: React.FC<{ onChanged: () => void }> = ({ onChanged }) =
                 ) : l.isInstalled && !l.problem ? (
                   <>
                     {l.canDelete && (
-                      <IconButton label={armed === l.id ? 'Click again to delete' : 'Delete from disk'} tone="danger" onClick={() => remove(l)} className={armed === l.id ? '!bg-red-500/15 !text-red-400' : ''}>
+                      <IconButton label="Delete from disk" tone="danger" onClick={() => remove(l)}>
                         <Trash2 className="h-3.5 w-3.5" />
                       </IconButton>
                     )}

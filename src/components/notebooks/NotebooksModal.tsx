@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BookText, Check, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { NotebookSummary } from '../../types';
 import { IconButton } from '../common/Tooltip';
+import { confirmDelete } from '../common/ConfirmDialog';
 
 interface NotebooksModalProps {
   isOpen: boolean;
@@ -20,7 +21,6 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({ isOpen, onClose,
   const [newTitle, setNewTitle] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [armed, setArmed] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   // The parent passes a fresh `onClose` on every render (and re-renders on a timer), so keep it
   // in a ref: the reset below must run only when the modal opens, or it wipes what's being typed.
@@ -110,12 +110,10 @@ export const NotebooksModal: React.FC<NotebooksModalProps> = ({ isOpen, onClose,
                       </IconButton>
                       {!isActive && (
                         <IconButton
-                          label={armed === nb.id ? 'Click again to delete everything in it' : 'Delete notebook'}
+                          label="Delete notebook"
                           tone="danger"
-                          className={armed === nb.id ? '!bg-red-500/15 !text-red-400' : ''}
-                          onClick={() => {
-                            if (armed === nb.id) { setArmed(null); onDelete(nb.id); }
-                            else { setArmed(nb.id); window.setTimeout(() => setArmed((a) => (a === nb.id ? null : a)), 3000); }
+                          onClick={async () => {
+                            if (await confirmDelete(`Delete the notebook “${nb.title}”?`, 'Its notes, sources and chats are deleted too. This can’t be undone.')) onDelete(nb.id);
                           }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />

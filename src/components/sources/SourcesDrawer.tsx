@@ -6,6 +6,7 @@ import {
 import { PinnedSource, ProjectNote, SourceScope, UserSource } from '../../types';
 import { api } from '../../services/tauri';
 import { IconButton, Tip } from '../common/Tooltip';
+import { confirmDelete } from '../common/ConfirmDialog';
 import { activeDrag, DragPayload, endDrag, hasFiles, readDrop, startDrag } from '../../lib/dnd';
 
 type DocRef = { kind: 'notebook' | 'note'; id: string };
@@ -43,23 +44,6 @@ interface SidebarProps {
 }
 
 type DropMark = { id: string; pos: 'before' | 'after' } | null;
-
-/** Two-step delete: first click arms, second click (within 3s) deletes. */
-function useConfirm() {
-  const [armed, setArmed] = useState<string | null>(null);
-  const timer = useRef<number | null>(null);
-  const ask = (id: string, onConfirm: () => void) => {
-    if (armed === id) {
-      setArmed(null);
-      onConfirm();
-      return;
-    }
-    setArmed(id);
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setArmed(null), 3000);
-  };
-  return { armed, ask };
-}
 
 function reorder(ids: string[], moved: string, target: string, pos: 'before' | 'after'): string[] {
   if (moved === target) return ids;
@@ -214,7 +198,6 @@ const SourcesSection: React.FC<Pick<SidebarProps,
   pins, activeSourceTitle, onOpenArticle, onPin, onUnpin, onReorderPins, onAttach, scope, onScopeChange, corpusPassages,
   libraryTitle, onChooseLibrary, userSources, activeSourceId, onOpenUserSource, onRemoveSource, onAddFilesClick,
 }) => {
-  const { armed, ask } = useConfirm();
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<string[]>([]);
@@ -328,17 +311,16 @@ const SourcesSection: React.FC<Pick<SidebarProps,
                 draggable
                 onDragStart={(e) => startDrag(e, { kind: 'article', id: s.id, title: s.title, sourceId: s.id })}
                 onDragEnd={endDrag}
-                armed={armed === s.id}
                 actions={
                   <>
                     <IconButton label="Use in chat" className="!h-6 !w-6" onClick={() => onAttach({ kind: 'article', id: s.id, title: s.title, sourceId: s.id })}>
                       <MessageSquarePlus className="h-3.5 w-3.5" />
                     </IconButton>
                     <IconButton
-                      label={armed === s.id ? 'Click again to remove' : 'Remove source'}
+                      label="Remove source"
                       tone="danger"
-                      className={`!h-6 !w-6 ${armed === s.id ? '!bg-red-500/15 !text-red-400' : ''}`}
-                      onClick={() => ask(s.id, () => onRemoveSource(s.id))}
+                      className="!h-6 !w-6"
+                      onClick={async () => { if (await confirmDelete(`Remove “${s.title}” from this notebook?`, 'Only Alexandria’s copy is removed. The original file or note stays where it is.', 'Remove')) onRemoveSource(s.id); }}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </IconButton>
@@ -428,7 +410,6 @@ const NotesSection: React.FC<Pick<SidebarProps,
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [mark, setMark] = useState<DropMark>(null);
   const [folderOver, setFolderOver] = useState<string | null>(null);
-  const { armed, ask } = useConfirm();
 
   const groups = useMemo(() => {
     const map = new Map<string, ProjectNote[]>();
@@ -489,16 +470,15 @@ const NotesSection: React.FC<Pick<SidebarProps,
                 <BookMarked className="h-3.5 w-3.5" />
               </IconButton>
               <IconButton
-                label={armed === note.id ? 'Click again to delete' : 'Delete'}
+                label="Delete"
                 tone="danger"
-                className={`!h-6 !w-6 ${armed === note.id ? '!bg-red-500/15 !text-red-400' : ''}`}
-                onClick={() => ask(note.id, () => onDeleteNote(note.id))}
+                className="!h-6 !w-6"
+                onClick={async () => { if (await confirmDelete(`Delete the note “${note.title}”?`, 'This can’t be undone.')) onDeleteNote(note.id); }}
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </IconButton>
             </>
           }
-          armed={armed === note.id}
         />
       )}
       <DropLine show={mark?.id === note.id && mark.pos === 'after'} />
@@ -632,12 +612,11 @@ interface RowProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick'>
   strong?: boolean;
   tooltip?: string;
   actions?: React.ReactNode;
-  armed?: boolean;
   onClick: () => void;
   draggable?: boolean;
 }
 
-const Row: React.FC<RowProps> = ({ active, icon, label, strong, tooltip, actions, armed, onClick, className = '', ...rest }) => {
+const Row: React.FC<RowProps> = ({ active, icon, label, strong, tooltip, actions, onClick, className = '', ...rest }) => {
   const body = (
     <div
       role="button"
@@ -647,12 +626,12 @@ const Row: React.FC<RowProps> = ({ active, icon, label, strong, tooltip, actions
       {...rest}
       className={`group flex h-7 cursor-default items-center gap-2 rounded-md px-2 text-xs transition-colors ${
         active ? 'bg-studio-card text-studio-strong' : 'text-studio-text hover:bg-studio-card/70'
-      } ${armed ? 'ring-1 ring-red-500/40' : ''} ${className}`}
+      } ${className}`}
     >
       <span className={`shrink-0 ${active ? 'text-studio-accent-fg' : 'text-studio-muted'}`}>{icon}</span>
       <span className={`min-w-0 flex-1 truncate ${strong ? 'font-medium' : ''}`}>{label}</span>
       {actions && (
-        <span className={`flex shrink-0 items-center ${armed ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}>
+        <span className="flex shrink-0 items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
           {actions}
         </span>
       )}
