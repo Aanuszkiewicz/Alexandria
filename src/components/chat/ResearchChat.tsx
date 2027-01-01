@@ -1,15 +1,17 @@
 import React, { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp, BookOpen, Brain, Check, ChevronDown, ChevronRight, Copy, FileInput, FileText, Library,
-  Loader2, MessageSquare, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCcw, Sparkles, Square, Upload, X,
+  Loader2, MessageSquare, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCcw, Scissors, Sparkles, Square, Upload, X,
 } from 'lucide-react';
 import { ChatMessage, ChatSummary, CitationEvidence, EngineStatus, NotebookSummary, PinnedSource, SourceScope } from '../../types';
 import { chatStore, draftKey, selectAttachments, useChats } from '../../lib/chatStore';
 import { ChatSwitcher } from './ChatSwitcher';
+import { ContextMeter } from './ContextMeter';
 import { ModelMenu } from './ModelMenu';
 import { MarkdownMathView } from '../common/MarkdownMathView';
 import { IconButton, Tip } from '../common/Tooltip';
 import { DragPayload, endDrag, hasFiles, isInternalDrag, readDrop } from '../../lib/dnd';
+import { trimNotices } from '../../lib/contextUse';
 import { citedIndices, splitThinking, stripCitations } from '../../lib/citations';
 import { formatSectionPath } from '../evidence/SourceNoteCanvas';
 
@@ -153,6 +155,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
 
   const canThink = engine.reasoning === 'toggle';
   const alwaysThinks = engine.reasoning === 'always';
+  const lastUse = useMemo(() => [...messages].reverse().find((m) => m.context)?.context, [messages]);
   const noModel = engine.state === 'no_model' || engine.state === 'error';
 
   if (collapsed) {
@@ -341,6 +344,7 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
                 </IconButton>
               )}
               <ModelMenu engine={engine} onOpenModels={onOpenModels} />
+              <ContextMeter use={lastUse} window={engine.contextWindow} />
             </div>
             {isGenerating ? (
               <IconButton label="Stop" side="top" onClick={() => { if (activeThreadId) chatStore.stop(activeThreadId); }} className="!bg-studio-strong !text-studio-bg hover:!opacity-90">
@@ -473,6 +477,10 @@ const AssistantMessage: React.FC<{
   const uncited = sources.filter((s) => !cited.includes(s.index));
   const shownSources = showAllSources || citedSources.length === 0 ? [...citedSources, ...uncited] : citedSources;
 
+  const trimmed = message.context ? trimNotices(message.context) : {};
+  // In a long chat every answer leaves out older messages, so only the latest one says so.
+  const notices = [trimmed.attachment, isLast ? trimmed.history : undefined].filter(Boolean);
+
   if (message.error) {
     const isModel = /model|engine|llama|download/i.test(message.error);
     return (
@@ -520,6 +528,18 @@ const AssistantMessage: React.FC<{
       {message.noMatches && (
         <div className="mb-2 inline-flex items-center gap-1 rounded-md bg-studio-card px-1.5 py-0.5 text-2xs text-studio-muted">
           <Library className="h-3 w-3" /> No matching sources
+        </div>
+      )}
+
+      {notices.length > 0 && (
+        <div className="mb-2 flex flex-wrap gap-1">
+          {notices.map((n) => (
+            <Tip key={n} label="Didn't fit in the model's context window">
+              <span className="inline-flex items-center gap-1 rounded-md bg-studio-card px-1.5 py-0.5 text-2xs text-studio-muted">
+                <Scissors className="h-3 w-3" /> {n}
+              </span>
+            </Tip>
+          ))}
         </div>
       )}
 

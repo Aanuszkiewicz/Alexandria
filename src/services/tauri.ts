@@ -2,7 +2,7 @@ import { invoke, isTauri, Channel } from '@tauri-apps/api/core';
 import {
   HardwareProfile,
   PinnedSource,
-  CitationEvidence,
+  CitationEvidence, ContextUse,
   ModelOption,
   RunnerInfo,
   EngineStatus,
@@ -49,6 +49,10 @@ export interface StreamHandlers {
   onModel?: (name: string) => void;
   /** Discard what was streamed so far; the answer starts over (e.g. the model was switched). */
   onRestart?: () => void;
+  /** How the prompt fills the context window. Sent again if the answer starts over. */
+  onContext?: (use: ContextUse) => void;
+  /** Tokens really used, once the answer is finished. */
+  onUsage?: (counted: { prompt: number; answer: number }) => void;
   /** The answer reached the length limit. */
   onCutShort?: () => void;
 }
@@ -430,6 +434,14 @@ export const api = {
 
     if (!isTauri()) {
       const text = mock.answer(req.passages);
+      const size = (s: string) => Math.ceil(s.length / 3.5);
+      handlers.onContext?.({
+        window: 32768, reserved: 2048, instructions: 600, question: size(req.query),
+        sources: size((req.passages ?? []).map((p) => p.text).join('')),
+        attachments: size(req.attachment?.content ?? ''),
+        history: size(req.history.map((m) => m.content).join('')),
+        messagesLeftOut: 0, historyShortened: false, attachmentShortened: false,
+      });
       for (const part of text.split(/(\s+)/)) {
         handlers.onToken(part);
         await new Promise((r) => setTimeout(r, 12));
@@ -439,7 +451,7 @@ export const api = {
 
     const channel = new Channel<string>();
     channel.onmessage = (raw: string) => {
-      let ev: { t: string; v: string };
+      let ev: { t: string; v: any };
       try {
         ev = JSON.parse(raw);
       } catch {
@@ -455,6 +467,10 @@ export const api = {
         handlers.onStatus?.(ev.v as 'queued' | 'loading' | 'writing');
       } else if (ev.t === 'model') {
         handlers.onModel?.(ev.v);
+      } else if (ev.t === 'context') {
+        handlers.onContext?.(ev.v);
+      } else if (ev.t === 'usage') {
+        handlers.onUsage?.(ev.v);
       } else if (ev.t === 'length') {
         handlers.onCutShort?.();
       } else if (ev.t === 'restart') {

@@ -596,14 +596,18 @@ pub async fn answer(request: &ChatRequest, sink: &dyn EventSink) -> Result<(), S
         if let Some(name) = engine.display_name() {
             sink.emit(StreamEvent::Model(name));
         }
-        let (messages, opts) = prepare(request, &engine, shrink);
+        let (messages, opts, used) = prepare(request, &engine, shrink);
+        sink.emit(StreamEvent::Context(used));
         let err = match engine.client().stream_chat(&messages, &opts, sink).await {
             Ok(_) => return Ok(()),
             Err(e) => e,
         };
         if engine.is_stale() {
             sink.emit(StreamEvent::Restart("model".into()));
-        } else if generation::is_context_overflow(&err) && shrink < 3 {
+        } else if generation::is_context_overflow(&err) {
+            if shrink == 3 {
+                return Err("This question is too long for the model to read at once. Try a shorter one, or attach the text instead.".into());
+            }
             shrink += 1;
             sink.emit(StreamEvent::Restart("length".into()));
         } else if engine.model.is_some() && engine_restarts == 0 && !sidecar::built_in_alive().await {
@@ -616,9 +620,9 @@ pub async fn answer(request: &ChatRequest, sink: &dyn EventSink) -> Result<(), S
     }
 }
 
-/// Build the prompt for `engine`'s model. Each `shrink` step halves what earlier turns and
-/// attachments may take up; the sources and the question always stay.
-fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -> (Vec<generation::ChatTurnMessage>, generation::GenerationOptions) {
+/// Build the prompt for `engine`'s model, keeping room for the answer. Each `shrink` step halves
+/// what earlier messages and attachments may take up; the sources and the question always stay.
+fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -> (Vec<generation::ChatTurnMessage>, generation::GenerationOptions, generation::prompt::ContextUse) {
     let grounded = request.passages.as_ref().map(|p| !p.is_empty()).unwrap_or(false);
     let sources: Option<Vec<generation::prompt::PromptSource>> = request.passages.as_ref().map(|ps| {
         ps.iter()
@@ -637,17 +641,16 @@ fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -
         .as_ref()
         .map(|n| generation::prompt::Attachment { title: &n.title, content: &n.content });
 
-    // Leave room for sources, history and the answer: ~35% of the context for attachments.
-    let budget = (engine.context_window() as usize * 4 * 35 / 100).clamp(4_000, 60_000) >> shrink;
-    let history = &request.history[if shrink > 1 { request.history.len() } else { request.history.len().saturating_sub(6 >> (2 * shrink)) }..];
-    let messages = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), history, budget);
-
     let (reasoning, family) = engine
         .model
         .as_ref()
         .map(|m| (m.reasoning, m.family.clone()))
         .unwrap_or((models::ReasoningMode::None, String::new()));
-    (messages, generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family))
+    let opts = generation::GenerationOptions::for_mode(grounded, request.think, reasoning, &family);
+    let window = engine.context_window() as usize;
+    let limits = generation::prompt::Limits { window, reserve: (opts.max_tokens as usize).min(window / 2), shrink };
+    let (messages, used) = generation::prompt::build_messages(&request.query, sources.as_deref(), attachment.as_ref(), &request.history, &limits);
+    (messages, opts, used)
 }
 
 #[tauri::command]

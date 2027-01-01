@@ -180,6 +180,24 @@ export interface ChatAttachment {
   content: string;
 }
 
+/** How an answer's prompt filled the model's context window, in tokens, and what didn't fit. */
+export interface ContextUse {
+  window: number;
+  /** Kept free for the answer. */
+  reserved: number;
+  /** Estimates, made before the model read the prompt. */
+  instructions: number;
+  sources: number;
+  attachments: number;
+  history: number;
+  question: number;
+  messagesLeftOut: number;
+  historyShortened: boolean;
+  attachmentShortened: boolean;
+  /** Counted by the model, once the answer is finished. */
+  counted?: { prompt: number; answer: number };
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -207,6 +225,7 @@ export interface ChatMessage {
   interrupted?: boolean;
   /** Model that wrote this answer. */
   model?: string;
+  context?: ContextUse;
 }
 
 export interface ChatSummary {

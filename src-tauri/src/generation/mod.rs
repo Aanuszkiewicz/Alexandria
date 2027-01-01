@@ -91,6 +91,10 @@ pub enum StreamEvent {
     Model(String),
     /// Discard what was streamed so far: the answer starts over (model switched, engine restarted).
     Restart(String),
+    /// How the prompt fills the context window, and what was left out to make it fit.
+    Context(prompt::ContextUse),
+    /// Tokens the prompt and the answer really took, as counted by the model.
+    Usage { prompt: u64, answer: u64 },
     /// The answer reached the length limit and ends here.
     Length(String),
 }
@@ -284,6 +288,9 @@ impl LlamaClient {
             "presence_penalty": opts.presence_penalty,
             "stream": stream,
         });
+        if stream {
+            p["stream_options"] = serde_json::json!({ "include_usage": true });
+        }
         if let Some(m) = &self.model {
             p["model"] = serde_json::json!(m);
         }
@@ -385,6 +392,12 @@ impl LlamaClient {
                 if let Some(err) = val.get("error") {
                     return Err(format!("Model error: {}", err));
                 }
+                if let Some(u) = val.get("usage").filter(|u| u.is_object()) {
+                    let count = |k: &str| u.get(k).and_then(|v| v.as_u64());
+                    if let (Some(prompt), Some(answer)) = (count("prompt_tokens"), count("completion_tokens")) {
+                        sink.emit(StreamEvent::Usage { prompt, answer });
+                    }
+                }
                 if let Some(reason) = val.pointer("/choices/0/finish_reason").filter(|r| !r.is_null()) {
                     finished = true;
                     if reason == "length" {
@@ -478,6 +491,10 @@ mod tests {
         assert_eq!(json, r#"{"t":"token","v":"hi"}"#);
         let json = serde_json::to_string(&StreamEvent::Reasoning("x".into())).unwrap();
         assert_eq!(json, r#"{"t":"reasoning","v":"x"}"#);
+        let json = serde_json::to_string(&StreamEvent::Usage { prompt: 9, answer: 2 }).unwrap();
+        assert_eq!(json, r#"{"t":"usage","v":{"prompt":9,"answer":2}}"#);
+        let json = serde_json::to_string(&StreamEvent::Context(prompt::ContextUse { messages_left_out: 4, ..Default::default() })).unwrap();
+        assert!(json.starts_with(r#"{"t":"context","v":{"window":0,"#) && json.contains(r#""messagesLeftOut":4"#));
     }
 
     #[tokio::test]
