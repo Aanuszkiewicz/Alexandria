@@ -4,6 +4,7 @@ import { Check, Copy } from 'lucide-react';
 import { Marked, type Token, type Tokens, type TokenizerAndRendererExtension } from 'marked';
 import { CitationEvidence } from '../../types';
 import { CitationChip } from './CitationHoverCard';
+import { dropMarks } from '../../lib/answerCheck';
 
 interface MarkdownMathViewProps {
   content: string;
@@ -266,7 +267,8 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
   return <div className={`doc ${compact ? 'doc-compact' : ''} ${className}`}>{block(tokens, 'b')}</div>;
 };
 
-function decodeEntities(s: string): string {
+function decodeEntities(text: string): string {
+  const s = text && dropMarks(text);
   if (!s || !s.includes('&')) return s;
   return s
     .replace(/&quot;/g, '"')

@@ -1,4 +1,5 @@
 import { AnswerCheck, ChatMessage } from '../types';
+import { LITERAL, outsideCode } from './citations';
 
 /**
  * The second pass over a finished answer: which sentences cite a source, and how a corrected one
@@ -19,12 +20,24 @@ const CITE = /(?<!\[)\[(\d{1,4})\](?![\](:])/g;
 const CITES_AFTER = String.raw`(?:\s?\[\d{1,4}\](?![\](:]))*`;
 /** An end mark, closing quotes and brackets, and any citations that follow it. */
 const SENTENCE_END = new RegExp(String.raw`[.!?]["'”’)*_]*${CITES_AFTER}(?=\s+["'“‘(*_]*[\p{Lu}\p{N}$])`, 'gu');
-const ABBREVIATION = /(?:^|[\s("'“])(?:\p{Lu}|Mr|Mrs|Ms|Dr|Prof|St|Mt|Gen|Col|Lt|Sgt|Capt|Rev|Sen|Rep|Gov|Jr|Sr|vs|No|Nos|Vol|Fig|Ch|pp?|ca?|approx|e\.g|i\.e|etc|al|(?:\p{Lu}\.)+\p{Lu})$/u;
+const ABBREVIATION = /(?:^|[\s("'“])(?:\p{Lu}|Mr|Mrs|Ms|Dr|Prof|St|Mt|Ft|Gen|Maj|Adm|Col|Cdr|Brig|Lt|Sgt|Capt|Rev|Hon|Pres|Sen|Rep|Gov|Jr|Sr|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|Inc|Ltd|Co|Corp|Bros|Dept|Ave|vs|cf|viz|No|Nos|Op|Vol|Ed|Eds|Fig|Ch|pp?|ca?|approx|e\.g|i\.e|etc|al|(?:\p{Lu}\.)+\p{Lu})$/u;
 const LIST_MARKER = /^\s*(?:>\s*)*(?:(?:[-*+•]|\d{1,3}[.)])\s+)?(?:\[[ x]\]\s+)?/;
-const count = (s: string, mark: string) => s.split(mark).length - 1;
+const TABLE_RULE = /^\s*(?:\|\s*:?-+:?\s*\|?|\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?)\s*$/;
+const count = (s: string, mark: string | RegExp) => s.split(mark).length - 1;
 
-/** Whether cutting here would leave bold, code or math open on one side. */
-const balanced = (s: string) => count(s, '**') % 2 === 0 && count(s, '`') % 2 === 0 && count(s, '$') % 2 === 0;
+/** The same text with code, math and links blanked out, so that nothing inside them is taken for a
+ *  full stop, a citation or a mark. Every position stays the same. */
+const blank = (s: string) => s.replace(new RegExp(`${LITERAL.source}|!?\\[\\[?[^\\[\\]\\n]*\\]?\\](?:\\([^)\\s]*\\))`, 'g'), (m) => 'X'.repeat(m.length));
+
+/** Whether cutting here leaves no bold or italics open. Takes blanked text. */
+function balanced(s: string): boolean {
+  const single = s.replace(/\*\*/g, '').replace(/(?<=\s)\*(?=\s)/g, '');
+  return count(s, '**') % 2 === 0 && count(single, '*') % 2 === 0 && count(s, /(?<![\p{L}\p{N}_])_|_(?![\p{L}\p{N}_])/u) % 2 === 0;
+}
+
+const citesIn = (s: string) => [...new Set([...blank(s).matchAll(CITE)].map((m) => Number(m[1])))];
+/** Without citations, or the space one left before a mark. */
+const uncite = (s: string) => outsideCode(s, (part) => part.replace(CITE, '').replace(/[ \t]+([.,;:!?])(?=$|[\s"'”’)*_])/g, '$1').replace(/\s{2,}/g, ' ')).trim();
 
 function splitLine(line: string): Array<{ raw: string; start: number }> {
   const out: Array<{ raw: string; start: number }> = [];
@@ -35,10 +48,11 @@ function splitLine(line: string): Array<{ raw: string; start: number }> {
     if (raw) out.push({ raw, start: from + piece.indexOf(raw) });
     from = to;
   };
-  for (const m of line.matchAll(SENTENCE_END)) {
-    if (m.index < from || (m[0][0] === '.' && ABBREVIATION.test(line.slice(0, m.index)))) continue;
+  const flat = blank(line);
+  for (const m of flat.matchAll(SENTENCE_END)) {
+    if (m.index < from || (m[0][0] === '.' && ABBREVIATION.test(flat.slice(0, m.index)))) continue;
     const end = m.index + m[0].length;
-    if (balanced(line.slice(from, end))) push(end);
+    if (balanced(flat.slice(from, end))) push(end);
   }
   push(line.length);
   return out;
@@ -49,6 +63,7 @@ export function sentences(answer: string): Sentence[] {
   const out: Sentence[] = [];
   let at = 0;
   let fence = '';
+  let table = false;
   const lines = answer.split('\n');
   lines.forEach((line, i) => {
     const start = at;
@@ -56,20 +71,20 @@ export function sentences(answer: string): Sentence[] {
     const mark = /^\s*(```|~~~|\$\$)/.exec(line)?.[1];
     if (fence) { if (line.includes(fence)) fence = ''; return; }
     if (mark) { if (count(line, mark) < 2) fence = mark; return; }
-    if (/^\s*(#{1,6}\s|[-*_]{3,}\s*$|$)/.test(line)) return;
-    const cites = (s: string) => [...new Set([...s.replace(/`[^`]*`|\$[^$]+\$/g, '').matchAll(CITE)].map((m) => Number(m[1])))];
-    if (/^\s*\|/.test(line)) {
-      // The header and the line under it say nothing by themselves.
-      if (!/^\s*\|[\s:|-]+$/.test(line) && !/^\s*\|[\s:|-]+$/.test(lines[i + 1] ?? '')) out.push({ raw: line.trim(), start: start + line.search(/\S/), cites: cites(line), table: true });
-      return;
-    }
-    for (const s of splitLine(line)) out.push({ raw: s.raw, start: start + s.start, cites: cites(s.raw) });
+    // A table runs from the line under its header to the next blank one, with or without outer
+    // pipes. The header and that line say nothing by themselves.
+    if (!line.trim()) { table = false; return; }
+    if (TABLE_RULE.test(line)) { table = true; return; }
+    if (line.includes('|') && TABLE_RULE.test(lines[i + 1] ?? '')) return;
+    if (table || /^\s*\|/.test(line)) { out.push({ raw: line.trim(), start: start + line.search(/\S/), cites: citesIn(line), table: true }); return; }
+    if (/^\s*(#{1,6}\s|[-*_]{3,}\s*$)/.test(line)) return;
+    for (const s of splitLine(line)) out.push({ raw: s.raw, start: start + s.start, cites: citesIn(s.raw) });
   });
   return out;
 }
 
 /** A sentence as the checker reads it: no citations, no bold. */
-export const claimText = (raw: string) => raw.replace(CITE, '').replace(/\*\*|__/g, '').replace(/\s+([.,;:!?])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+export const claimText = (raw: string) => outsideCode(uncite(raw), (part) => part.replace(/\*\*|__/g, ''));
 
 /** Whether an uncited sentence states something, rather than asking, introducing or trailing off. */
 const states = (s: Sentence) => !/[:?]["'”’)*_]*$/.test(s.raw) && claimText(s.raw).split(/\s+/).length >= 4;
@@ -83,15 +98,20 @@ export function planCheck(answer: string, known: number[]): { cited: Sentence[];
 
 /** Put the formatting and citations of `raw` back on its corrected text. */
 export function applyFix(raw: string, fixed: string): string {
-  let text = fixed.replace(CITE, '').replace(/\s+([.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
+  let text = uncite(fixed.replace(/\s+/g, ' '));
   for (const [mark, re] of [['**', /\*\*([^*]+)\*\*/g], ['*', /(?<!\*)\*([^*]+)\*(?!\*)/g]] as const) {
     if (mark === '*' ? /(?<!\*)\*(?!\*)/.test(text) : text.includes(mark)) continue; // the model kept it
     for (const m of raw.matchAll(re)) {
-      const inner = m[1].replace(CITE, '').trim();
-      if (inner && text.includes(inner)) text = text.replace(inner, () => `${mark}${inner}${mark}`);
+      const inner = uncite(m[1]);
+      if (!inner) continue;
+      // Whole words only, and of several the one closest to where it stood.
+      const word = new RegExp(`(?<![\\p{L}\\p{N}])${inner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'gu');
+      const was = claimText(raw.slice(0, m.index)).length / claimText(raw).length;
+      const at = [...text.matchAll(word)].map((x) => x.index).sort((a, b) => Math.abs(a / text.length - was) - Math.abs(b / text.length - was))[0];
+      if (at !== undefined) text = `${text.slice(0, at)}${mark}${inner}${mark}${text.slice(at + inner.length)}`;
     }
   }
-  const cites = [...new Set([...raw.matchAll(CITE)].map((m) => m[0]))].join('');
+  const cites = citesIn(raw).map((n) => `[${n}]`).join('');
   if (new RegExp(String.raw`[.!?]["'”’)*_]*\s?\[\d{1,4}\]${CITES_AFTER}$`).test(raw)) return `${text} ${cites}`;
   const end = /[.!?]["'”’)]*$/.exec(text);
   return end ? `${text.slice(0, end.index)} ${cites}${end[0]}` : `${text} ${cites}`;
@@ -110,6 +130,8 @@ export function locate(answer: string, check: AnswerCheck): number[] {
 // ---------------------------------------------------------------- marks in the rendered answer
 // The answer is Markdown, so marks travel inside it as private-use characters, which the renderer
 // (MarkdownMathView) turns into elements.
+/** Marks that couldn't be read as a pair, so that none ever shows as text. */
+export const dropMarks = (s: string) => s.replace(/\uE000\d+;|\uE002[di]|[\uE000-\uE003]/g, '');
 export const MARK = { open: '\uE000', close: '\uE001', wordOpen: '\uE002', wordClose: '\uE003' };
 const STRAY = /[\uE000-\uE003]/g;
 
@@ -118,7 +140,7 @@ const isCite = (w: string) => /^\[\d+\]$/.test(w);
 
 /** `to`, with the words that are new marked `i` and the ones they replaced marked `d` before them. */
 export function markEdit(from: string, to: string, withOld: boolean): string {
-  const plain = (s: string) => /[$`]|\[\[/.test(s) === false;
+  const plain = (s: string) => !/[$`]|\[\[|\]\(/.test(s);
   if (!plain(from) || !plain(to)) return to;
   // Emphasis marks would end up split between old and new.
   const a = (from.replace(/\*+/g, '').match(WORDS) ?? []).filter((w) => !isCite(w));
@@ -177,14 +199,15 @@ export interface AnswerStatus {
 /** What is known about a finished answer. Never says "true": only whether its sources say it. */
 export function answerStatus(m: ChatMessage): AnswerStatus {
   const gray = (label: string, tip: string): AnswerStatus => ({ tone: 'gray', label, tip });
-  if (m.mode === 'direct' || (m.noMatches && !m.context?.attachments)) {
+  const attached = !!m.context?.attachments;
+  if (!attached && (m.mode === 'direct' || m.noMatches)) {
     return gray('From the model’s knowledge, not checked', m.noMatches ? 'Nothing in your sources matched, so there was nothing to check this against.' : 'Library is off for this answer, so there was nothing to check it against.');
   }
   const check = m.check;
   const list = check?.sentences ?? [];
   const n = list.length;
   if (!n) {
-    if (m.context?.attachments) return gray('From your attachment, not checked', 'Only sentences that cite a source can be checked.');
+    if (attached) return gray('From your attachment, not checked', 'Only sentences that cite a source can be checked.');
     return gray('Not checked', check ? 'No sentence in this answer cites a source.' : 'This answer wasn’t checked against its sources.');
   }
   const of = (v: string) => list.filter((s) => s.verdict === v).length;

@@ -620,7 +620,7 @@ const AssistantMessage: React.FC<{
           <IconButton label="Add to note" side="top" className="!h-6 !w-6" onClick={() => onInsert(stripCitations(answer, Object.keys(registry).map(Number)))}>
             <FileInput className="h-3.5 w-3.5" />
           </IconButton>
-          {!message.note && (
+          {!message.note && !(message.asNote && message.check?.state === 'running') && (
             <IconButton label="New note" side="top" className="!h-6 !w-6" onClick={() => onNewNote(message.id)}>
               <FilePlus className="h-3.5 w-3.5" />
             </IconButton>

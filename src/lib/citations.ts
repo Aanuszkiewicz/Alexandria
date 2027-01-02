@@ -1,9 +1,9 @@
 import { CitationEvidence } from '../types';
 
 /** Code and math, where [1] is an index or an interval and not a citation. */
-const LITERAL = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`|\$\$[\s\S]*?(?:\$\$|$)|\$(?!\s)(?:\\.|[^\\$\n])+?(?<!\s)\$(?!\d))/;
+export const LITERAL = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`|\$\$[\s\S]*?(?:\$\$|$)|\$(?!\s)(?:\\.|[^\\$\n])+?(?<!\s)\$(?!\d))/;
 
-const outsideCode = (text: string, fn: (part: string) => string) => text.split(LITERAL).map((p, i) => (i % 2 ? p : fn(p))).join('');
+export const outsideCode = (text: string, fn: (part: string) => string) => text.split(LITERAL).map((p, i) => (i % 2 ? p : fn(p))).join('');
 
 /** Remove citations, except the `known` ones. */
 export function stripCitations(text: string, known: number[] = []): string {

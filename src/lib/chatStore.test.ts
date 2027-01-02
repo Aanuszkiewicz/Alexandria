@@ -177,6 +177,13 @@ describe('checking an answer', () => {
     expect(saveNote.mock.calls[0][2]).toMatch(/^Rome is ancient \[\d\]\.$/);
   });
 
+  it('makes one note when New note is pressed during the pass', async () => {
+    api.checkSentence.mockImplementationOnce(async () => { await chatStore.makeNote(thread().id, last().id); return true; });
+    answers('Rome is old [1].');
+    await ask('Create a note on Rome');
+    expect(saveNote).toHaveBeenCalledTimes(1);
+  });
+
   it('still saves the note when the pass is stopped', async () => {
     api.checkSentence.mockImplementationOnce(async () => { chatStore.stop(thread().id); throw 'stopped'; });
     answers('Rome is old [1]. Rome is big [1].');
@@ -215,7 +222,7 @@ describe('checking an answer', () => {
     await ask('How old is Rome?');
     await vi.waitFor(() => expect(api.checkSentence).toHaveBeenCalledTimes(1));
     const saved = (api.saveThread.mock.calls as any[]).at(-1)[0].messages.at(-1);
-    expect(saved.check.state).toBe('stopped');
+    expect(saved.check).toMatchObject({ state: 'stopped', sentences: [{ verdict: 'pending' }] });
     answers('Rome is ancient [1].');
     await ask('How old is Rome?', true);
     release(false);
