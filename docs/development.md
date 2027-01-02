@@ -87,6 +87,7 @@ cargo run --release --manifest-path src-tauri/Cargo.toml --example package_libra
     --raw data/ingest/vital_articles.jsonl --out data/dist --data-dir data
 
 # Search diagnostics
+cargo run --release --manifest-path src-tauri/Cargo.toml --example search_eval                        # right passage found? 300 questions
 cargo run --release --manifest-path src-tauri/Cargo.toml --example time_query -- "your question"     # latency
 cargo run --release --manifest-path src-tauri/Cargo.toml --example explain_query -- "your question"  # BM25 / dense / final
 cargo run --release --manifest-path src-tauri/Cargo.toml --example ann_recall                        # vector index recall
@@ -121,7 +122,7 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 │  React 19 + TipTap + Tailwind     │  Tauri Commands & Tokio Async      │
 │                                   │                                    │
 │  • Sources Drawer (Panel 1)       │  • Hardware Profiler (sysctl)      │
-│  • Grounded TipTap Canvas (P2)    │  • Tantivy BM25 Lexical Index      │
+│  • Grounded TipTap Canvas (P2)    │  • LanceDB BM25 Keyword Index      │
 │  • Research Chat (Panel 3)        │  • LanceDB SQ8 Vector Table        │
 │  • Interactive Evidence Cards     │  • RRF Fusion + Cross-Enc. Rerank  │
 │  • `[[WikiLink]]` Autocomplete    │  • AppStateStore (SQLite 3)        │
@@ -161,8 +162,8 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 │   │   ├── sidecar.rs           # llama-server supervisor (port, health, watchdog)
 │   │   ├── profiler/            # RAM / chip detection for model recommendations
 │   │   ├── storage/
-│   │   │   ├── tantivy.rs       # BM25 full-text index
-│   │   │   ├── lance.rs         # LanceDB vector table
+│   │   │   ├── lance.rs         # LanceDB library table: vector, keyword and id search
+│   │   │   ├── titles.rs        # Article titles: lookup and autocomplete (titles.sqlite)
 │   │   │   └── state.rs         # SQLite app state (app_state.sqlite)
 │   │   ├── retrieval/           # Hybrid search, RRF, ONNX encoders, reranker
 │   │   └── generation/          # Grounded prompt builder and streaming client
@@ -170,9 +171,10 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 │   │   ├── ingest_corpus.rs     # Corpus builder (CPU or --gpu embedding)
 │   │   ├── package_library.rs   # Packages a built library (.tar + SHA-256) for distribution
 │   │   ├── library_install_check.rs  # Exercises library pause, resume and install
-│   │   ├── verify_q1_tantivy_rss.rs  # Benchmark Q1: Tantivy memory footprint
+│   │   ├── search_eval.rs       # Does search find the right passage? 300 questions
 │   │   ├── matryoshka_recall.rs  # Benchmark Q3: 256- vs 768-dim search quality on the real library
 │   │   └── time_query.rs, explain_query.rs, ann_recall.rs  # Search diagnostics
+cargo run --release --manifest-path src-tauri/Cargo.toml --example search_eval                        # right passage found? 300 questions
 │   └── binaries/                # llama-server + dylibs for bundling (not committed)
 ├── tools/
 │   ├── ingest/
@@ -197,8 +199,8 @@ python3 tools/benchmark/verify_q4_metal_kv_fragmentation.py
 | :--- | :--- | :--- |
 | **Network Boundary** | No telemetry or accounts. The app only connects to Hugging Face, for the search encoders and models you choose, and GitHub, for the library and a daily check for new versions (which can be turned off); source links open in your browser. Questions, notes and documents never leave the Mac | By design |
 | **Peak Runtime Memory** | $\le 11.0\text{ GB}$ on 16 GB Apple Silicon M5 baseline | Target, not yet measured (the Q4 script simulates the KV cache with a 1.2 GB buffer and checks swap; it doesn't run llama.cpp) |
-| **Disk Footprint** | Vital Articles library: ~1.5 GB (1.1 GB LanceDB SQ8 + 396 MB Tantivy). Full-Wikipedia budget: $\le 16.0\text{ GB}$ | Measured for Vital Articles; full-Wikipedia budget untested |
-| **Lexical Index RSS** | $< 350\text{ MB}$ Tantivy resident memory | 47.83 MB peak RSS, measured on a 4,000-chunk synthetic index, not the real library |
+| **Disk Footprint** | Vital Articles library: 0.7 GB as packaged now (the keyword index is about 90 MB of it); 1.1 GB from the archive published before keyword search moved to LanceDB. Full-Wikipedia budget: $\le 16.0\text{ GB}$ | Measured for Vital Articles; full-Wikipedia budget untested |
+| **Keyword Search** | The right passage in the top 30 | Measured with `search_eval` on the real library (293,101 passages, 300 model-written questions): keyword search alone has the exact source passage in its top 30 for 297 and first for 219, in about 40 ms; full search has it in the 6 it returns for 282. Keyword search with Tantivy, used before, managed 265 and 147 |
 | **Vector Recall** | $\ge 94\%$ MRR@10 retention at 256 dimensions | Measured: 99.1% (MRR@10 0.965 vs 0.974), nomic-embed on 20,000 Vital Articles passages with 300 model-written questions |
 
-The scripts behind these rows are `src-tauri/examples/verify_q1_tantivy_rss.rs` and `tools/benchmark/`. Q1 measures real Tantivy on a synthetic index; Q3 (`matryoshka_recall`) measures the real embedder on the real library; Q4 is simulated; Q2 checks hardcoded figures for a Windows DirectML port and doesn't apply to the Mac app. `ann_recall` measures the vector index's recall on the real library.
+The scripts behind these rows are in `src-tauri/examples/` and `tools/benchmark/`. `search_eval` measures keyword and full search on the real library; Q3 (`matryoshka_recall`) measures the real embedder on the real library; Q4 is simulated; Q2 checks hardcoded figures for a Windows DirectML port and doesn't apply to the Mac app. `ann_recall` measures the vector index's recall on the real library.

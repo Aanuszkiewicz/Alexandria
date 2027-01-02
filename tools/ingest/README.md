@@ -14,5 +14,5 @@ Scripts that turn Wikipedia into chunk files for `src-tauri/examples/ingest_corp
 See [Running Ingestion & Tests](../../docs/development.md#running-ingestion--tests) in the development guide for the full commands.
 
 ## Output
-- `corpus.lance`: 256-dimensional Matryoshka (nomic-embed-text-v1.5) SQ8 vector table.
-- `tantivy_index/`: BM25 index with boosted title and section fields.
+- `corpus.lance`: the passages, with 256-dimensional Matryoshka (nomic-embed-text-v1.5) SQ8 vectors and a BM25 keyword index over title, section and text.
+- `titles.sqlite`: article titles, for lookup and autocomplete.

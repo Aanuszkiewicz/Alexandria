@@ -156,14 +156,14 @@ async fn search_corpus(request: SearchRequest) -> Result<Vec<GroundedChunkResult
 #[tauri::command(async)]
 fn search_titles(query: String, limit: Option<usize>) -> Result<Vec<String>, String> {
     match library::active() {
-        Some(l) => l.index.search_titles(&query, limit.unwrap_or(8).min(200)),
+        Some(l) => l.titles.search(&query, limit.unwrap_or(8).min(200)),
         None => Ok(Vec::new()),
     }
 }
 
 #[tauri::command(async)]
 fn get_corpus_stats() -> CorpusStats {
-    CorpusStats { passages: library::active().map(|l| l.index.num_docs()).unwrap_or(0) }
+    CorpusStats { passages: library::active().map(|l| l.passage_count).unwrap_or(0) }
 }
 
 /// Whether on-device semantic search (embedder + reranker) is set up, as shown in Models.
@@ -361,7 +361,7 @@ fn get_library_status() -> LibraryStatus {
         installed: active.is_some(),
         info: active.as_ref().and_then(|l| l.info.clone()),
         title: active.as_ref().map(|l| l.title()),
-        passages: active.as_ref().map(|l| l.index.num_docs()).unwrap_or(0),
+        passages: active.as_ref().map(|l| l.passage_count).unwrap_or(0),
         available_id: lib.id.into(),
         available_title: lib.title.into(),
         available_bytes: lib.size,
@@ -392,8 +392,7 @@ fn install_library(id: Option<String>) -> Result<(), String> {
 /// Search this library from now on, in every chat.
 #[tauri::command]
 async fn select_library(id: String) -> Result<(), String> {
-    let lib = tokio::task::spawn_blocking(move || library::select(&id)).await.map_err(|e| e.to_string())??;
-    let _ = lib.vectors.table().await; // open the vector table now rather than on the next question
+    tokio::task::spawn_blocking(move || library::select(&id)).await.map_err(|e| e.to_string())??;
     Ok(())
 }
 
@@ -515,11 +514,16 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
     tauri_plugin_shell::ShellExt::shell(&app).open(url, None).map_err(|e| e.to_string())
 }
 
-#[tauri::command(async)]
-fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
-    let hits = library::active()
-        .and_then(|l| l.index.get_article_chunks_by_title(&title).ok())
-        .unwrap_or_default();
+#[tauri::command]
+async fn get_full_article(title: String) -> Result<FullArticleRecord, String> {
+    let library = tokio::task::spawn_blocking(library::active).await.map_err(|e| e.to_string())?;
+    let hits = match library {
+        Some(l) => l.article(&title).await.unwrap_or_else(|e| {
+            log::warn!("[Library] reading {}: {}", title, e);
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
 
     // Long sections are stored as overlapping windows; stitch consecutive windows back together.
     let mut sections: Vec<FullArticleSection> = Vec::new();
@@ -1312,14 +1316,11 @@ pub fn run() {
             logging::init();
             // Open the library and load the search encoders (if installed) so the first search doesn't pay for it.
             tauri::async_runtime::spawn(async {
-                let lib = tokio::task::spawn_blocking(|| {
-                    let lib = library::active();
+                let _ = tokio::task::spawn_blocking(|| {
+                    library::active();
                     retrieval::encoders::warm_up();
-                    lib
-                });
-                if let Ok(Some(lib)) = lib.await {
-                    let _ = lib.vectors.table().await;
-                }
+                })
+                .await;
                 sources::start_indexing();
             });
             // Load the selected model in the background so the first question is fast.

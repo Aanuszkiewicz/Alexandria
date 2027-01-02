@@ -1,11 +1,8 @@
 # Empirical Verification & Benchmarking Suite
 
-These scripts check the four open questions from the system specification. Q1 measures real Tantivy on a synthetic index, and Q3 measures the real embedder on the real library. Treat Q2 and Q4 as placeholders until they run against the real app.
+These scripts check the four open questions from the system specification. Q1 is retired, and Q3 measures the real embedder on the real library. Treat Q2 and Q4 as placeholders until they run against the real app.
 
-1. **Tantivy RSS Memory Footprint (`src-tauri/examples/verify_q1_tantivy_rss.rs`):**
-   - Measures resident memory (RSS) during a 1,000-query synthetic stress test with multi-field BM25 boosting (Title: 3.0x, Section: 1.5x, Text: 1.0x).
-   - Validates that active memory remains $\le 350\text{ MB}$ under memory-mapped index paging.
-   - **Status:** Measured on a 4,000-chunk synthetic index — Peak RSS: 47.83 MB (647.2 queries/sec). Not yet run against the real library (293,101 passages).
+1. **Keyword Index Memory:** retired. It measured the Tantivy index, which keyword search no longer uses. `src-tauri/examples/search_eval.rs` measures search on the real library instead.
 
 2. **DirectML Throughput & Stability (`tools/benchmark/verify_q2_directml.py`):**
    - Checks hardcoded Qwen2.5-7B figures for AMD Radeon, Intel Arc, and NVIDIA RTX GPUs under the Windows DirectML backend. It runs no model.

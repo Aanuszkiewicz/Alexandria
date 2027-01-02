@@ -138,7 +138,7 @@ pub fn report() -> String {
         engine.model_name.as_deref().unwrap_or("none"),
         engine.state,
         engine.error.as_deref().map(|e| format!(": {}", e)).unwrap_or_default(),
-        library.map(|l| format!("{} ({} passages)", l.id, l.index.num_docs())).unwrap_or_else(|| "none".into()),
+        library.map(|l| format!("{} ({} passages)", l.id, l.passage_count)).unwrap_or_else(|| "none".into()),
         if encoders { "installed" } else { "not installed" },
         crate::library::free_disk_bytes(&crate::storage::resolve_data_dir()).unwrap_or(0) / 1_000_000_000,
         tail(&log_path(), REPORT_LOG_LINES, |_| true),

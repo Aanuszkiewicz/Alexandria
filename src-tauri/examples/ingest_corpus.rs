@@ -3,7 +3,8 @@
 //! Reads parsed chunks (from `tools/ingest/structured_wikipedia.py`), embeds each one with
 //! nomic-embed-text-v1.5, and builds:
 //! 1. `corpus.lance`: LanceDB table with 256-dim vectors and an IVF-SQ index.
-//! 2. `tantivy_index/`: BM25 index with field boosting.
+//!    It also holds the keyword (BM25) and id indexes.
+//! 2. `titles.sqlite`: article titles, for lookup and autocomplete.
 //! 3. `corpus_manifest.json`: which embedder produced the vectors (checked at query time).
 //!
 //! Input is either a JSON array or JSONL (one chunk per line, streamed, for full-size corpora).
@@ -17,7 +18,7 @@
 //! - Without `--data-dir`: debug builds write to the repo's `data/`, release builds to the
 //!   installed app's data directory (`storage::resolve_data_dir`).
 //!
-//! See [[stratified-corpus-storage]], [[lancedb-and-arrow-schema]], and [[tantivy-bm25-lexical-index]].
+//! See [[stratified-corpus-storage]], [[lancedb-and-arrow-schema]], and [[keyword-search]].
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -27,7 +28,6 @@ use std::time::{Duration, Instant};
 
 use alexandria_lib::retrieval::encoders::{self, CorpusManifest, EncoderSpec};
 use alexandria_lib::storage::lance::{LanceStorage, WikiChunkRecord, EMBEDDING_DIM};
-use alexandria_lib::storage::tantivy::TantivySearcher;
 
 /// Chunks are read, embedded and written in groups of this many.
 const FLUSH_ROWS: usize = 4096;
@@ -224,7 +224,7 @@ async fn run() -> Result<(), String> {
     std::env::set_var(alexandria_lib::storage::DATA_DIR_ENV, &args.data_dir);
 
     let lance_path = args.data_dir.join("corpus.lance");
-    let tantivy_path = args.data_dir.join("tantivy_index");
+    let titles_path = args.data_dir.join(alexandria_lib::storage::titles::TITLES_FILE);
 
     println!("Input:     {:?}", args.input);
     println!("Data dir:  {:?}", args.data_dir);
@@ -237,12 +237,12 @@ async fn run() -> Result<(), String> {
         ensure_installed(&encoders::EMBEDDER_GGUF, args.install_encoders).await?;
     }
 
-    if lance_path.exists() || tantivy_path.exists() {
+    if lance_path.exists() {
         if !args.fresh {
             return Err("A corpus already exists in the data dir. Pass --fresh to replace it.".into());
         }
         let _ = std::fs::remove_dir_all(&lance_path);
-        let _ = std::fs::remove_dir_all(&tantivy_path);
+        let _ = std::fs::remove_file(&titles_path);
     }
     // Removed up front so an interrupted build is never mistaken for a finished one.
     let _ = std::fs::remove_file(encoders::manifest_path(&args.data_dir));
@@ -251,8 +251,6 @@ async fn run() -> Result<(), String> {
     let batch = args.batch.unwrap_or(if args.gpu { 64 } else { 1 });
     let embedder = if args.gpu { Embedder::Gpu(GpuEmbedder::start().await?) } else { Embedder::Cpu };
 
-    let tantivy = TantivySearcher::open_or_create(&tantivy_path)?;
-    let mut writer = tantivy.bulk_writer(512_000_000)?;
     let lance = LanceStorage::new(lance_path.clone());
 
     let start = Instant::now();
@@ -271,7 +269,6 @@ async fn run() -> Result<(), String> {
         for (chunk, v) in group.iter_mut().zip(vectors) {
             chunk.vector = v;
         }
-        tantivy.add_chunks(&writer, &group)?;
         lance.insert_chunks(&group).await?;
         total += group.len() as u64;
         let rate = total as f64 / start.elapsed().as_secs_f64().max(1e-3);
@@ -282,12 +279,9 @@ async fn run() -> Result<(), String> {
         return Err("Input contained no chunks.".into());
     }
 
-    println!("Committing lexical index...");
-    writer.commit().map_err(|e| format!("Tantivy commit: {}", e))?;
-    writer.wait_merging_threads().map_err(|e| format!("Tantivy merge: {}", e))?;
-
-    println!("Compacting and indexing vectors...");
+    println!("Compacting and indexing...");
     let rows = lance.finalize().await?;
+    lance.prepare(&args.data_dir).await?;
 
     encoders::write_manifest(
         &args.data_dir,

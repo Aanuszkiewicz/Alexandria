@@ -10,11 +10,17 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use futures::TryStreamExt;
 use lancedb::connection::Connection;
-use lancedb::query::{ExecutableQuery, QueryBase};
+use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use lancedb::connect;
+
+use super::titles::{plain_words, Titles, TitlesBuilder};
 
 pub const EMBEDDING_DIM: usize = 256;
 pub const TABLE_NAME: &str = "chunks";
+/// The columns keyword search reads, and how much a match in each counts.
+const TEXT_COLUMNS: [(&str, f32); 3] = [("article_title", 3.0), ("section_path", 1.5), ("text", 1.0)];
+/// Columns rows are looked up by.
+const ID_COLUMNS: [&str; 2] = ["chunk_id", "article_id"];
 /// Below this many rows, exact (flat) vector search is used instead of an ANN index.
 pub const MIN_ROWS_FOR_ANN: usize = 10_000;
 
@@ -49,6 +55,57 @@ pub struct WikiChunkRecord {
     /// 256-dim embedding. Absent in raw parser output; filled in by the ingest pipeline.
     #[serde(default)]
     pub vector: Vec<f32>,
+}
+
+/// Where the library is opened and searched. An open table leaves work on the runtime that first
+/// used it, and every later search waits for that work: on a runtime that has ended, forever.
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| tokio::runtime::Runtime::new().expect("async runtime"))
+}
+
+/// Run a search on [`runtime`] and collect what it finds.
+async fn run(query: impl ExecutableQuery + Send + Sync + 'static) -> Result<Vec<RecordBatch>, String> {
+    runtime()
+        .spawn(async move { query.execute().await?.try_collect().await })
+        .await
+        .map_err(|e| format!("Library search stopped: {}", e))?
+        .map_err(|e: lancedb::Error| format!("Library search error: {}", e))
+}
+
+/// A passage as search returns it.
+#[derive(Debug, Clone)]
+pub struct Passage {
+    pub chunk_id: u64,
+    pub article_id: u32,
+    pub article_title: String,
+    pub section_path: String,
+    pub stratum: u8,
+    pub text: String,
+}
+
+/// Some Wikipedia headings carry leftover markup (`<span class="anchor">`, `{{IAST|x}}`,
+/// `[[a|b]]`, comments). Show only their text.
+fn clean_heading(raw: &str) -> String {
+    if !raw.contains(['<', '{', '[', '&']) {
+        return raw.to_string();
+    }
+    let mut s = raw.to_string();
+    for (open, close) in [("<!--", "-->"), ("<", ">"), ("{{", "}}"), ("[[", "]]")] {
+        while let Some(start) = s.find(open) {
+            let Some(len) = s[start..].find(close) else { break };
+            // Templates and links keep their last part, which is the text they display.
+            let shown = if open.starts_with('<') { "" } else { s[start + 2..start + len].rsplit('|').next().unwrap_or("") }.to_string();
+            let shown = match shown.as_str() {
+                "nbnd" | "snd" | "spnd" | "ndash" | "nbndash" | "en dash" => "–",
+                "nbsp" => " ",
+                other => other,
+            };
+            s.replace_range(start..start + len + close.len(), shown);
+        }
+    }
+    let s = s.replace("&nbsp;", " ").replace("&ndash;", "–").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub struct LanceStorage {
@@ -199,7 +256,8 @@ impl LanceStorage {
         Ok(chunks.len())
     }
 
-    /// After bulk ingestion: compact the many small append fragments, then build an IVF-SQ (8-bit
+    /// After bulk ingestion: compact the many small append fragments, then build the keyword and id
+    /// indexes, and an IVF-SQ (8-bit
     /// scalar quantised) ANN index over `vector`. Small tables (< `MIN_ROWS_FOR_ANN`) stay on exact
     /// search, which is faster at that size and cannot train IVF centroids anyway.
     /// Returns the row count.
@@ -226,7 +284,107 @@ impl LanceStorage {
                 .await
                 .map_err(|e| format!("Failed building vector index: {}", e))?;
         }
+        Self::build_search_indexes(&table).await?;
         Ok(rows)
+    }
+
+    /// Build whichever keyword and id indexes `table` lacks. Libraries made before keyword search
+    /// moved here have none; building them takes a few seconds for 300,000 passages.
+    async fn build_search_indexes(table: &lancedb::Table) -> Result<(), String> {
+        use lancedb::index::{scalar::FtsIndexBuilder, Index};
+
+        let have = table.list_indices().await.map_err(|e| format!("Failed listing indexes: {}", e))?;
+        let missing = |c: &str| !have.iter().any(|i| i.columns == [c]);
+        // English words by their stem, without "the", "of" and the like.
+        let text = TEXT_COLUMNS.iter().map(|(c, _)| (*c, Index::FTS(FtsIndexBuilder::default())));
+        let ids = ID_COLUMNS.iter().map(|c| (*c, Index::BTree(Default::default())));
+        for (column, index) in text.chain(ids).filter(|(c, _)| missing(c)) {
+            table
+                .create_index(&[column], index)
+                .execute()
+                .await
+                .map_err(|e| format!("Failed building the {} index: {}", column, e))?;
+        }
+        Ok(())
+    }
+
+    /// Make the library searchable: open it, build any index it lacks, and open its titles
+    /// (`titles.sqlite` in `dir`), rebuilding them if they belong to another build.
+    /// Returns the titles and the number of passages.
+    pub async fn prepare(&self, dir: &Path) -> Result<(Titles, u64), String> {
+        let table = self.table().await?.ok_or("It has no passages.")?;
+        let started = std::time::Instant::now();
+        Self::build_search_indexes(table).await?;
+        let passages = table.count_rows(None).await.map_err(|e| format!("Failed counting rows: {}", e))? as u64;
+        let titles = match Titles::open(dir, passages) {
+            Some(t) => t,
+            None => {
+                self.build_titles(table, dir, passages).await?;
+                Titles::open(dir, passages).ok_or("Its title index couldn't be built.")?
+            }
+        };
+        log::info!("[Library] {} passages ready in {:?}", passages, started.elapsed());
+        Ok((titles, passages))
+    }
+
+    async fn build_titles(&self, table: &lancedb::Table, dir: &Path, passages: u64) -> Result<(), String> {
+        let mut rows = table
+            .query()
+            .select(Select::columns(&["article_id", "article_title"]))
+            .execute()
+            .await
+            .map_err(|e| format!("Failed reading titles: {}", e))?;
+        let mut out = TitlesBuilder::new(dir)?;
+        while let Some(batch) = rows.try_next().await.map_err(|e| format!("Failed reading titles: {}", e))? {
+            let (ids, titles) = (column::<UInt32Array>(&batch, "article_id")?, column::<StringArray>(&batch, "article_title")?);
+            for i in 0..batch.num_rows() {
+                out.add(ids.value(i), titles.value(i))?;
+            }
+        }
+        out.finish(passages)
+    }
+
+    /// Keyword search (BM25 over title, section and text together), best first. `articles`: look
+    /// inside these only.
+    pub async fn search_text(&self, query: &str, top_k: usize, articles: Option<&[u32]>) -> Result<Vec<Passage>, String> {
+        use lancedb::index::scalar::{CombinedFieldsQuery, FullTextSearchQuery};
+
+        // Plain words: nothing in a question is query syntax.
+        let words = plain_words(query).join(" ");
+        if words.is_empty() || articles.is_some_and(|a| a.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let Some(table) = self.table().await? else { return Ok(Vec::new()) };
+        let (columns, weights) = TEXT_COLUMNS.iter().map(|(c, w)| (c.to_string(), *w)).unzip();
+        let fields = CombinedFieldsQuery::try_new(words, columns)
+            .and_then(|q| q.try_with_boosts(weights))
+            .map_err(|e| format!("Keyword query error: {}", e))?;
+        let mut q = table.query().full_text_search(FullTextSearchQuery::new_query(fields.into())).limit(top_k.max(1));
+        if let Some(ids) = articles {
+            q = q.only_if(one_of("article_id", ids));
+        }
+        let mut found = passages(q, &["_score"]).await?;
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(found.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// The passages with these ids, in no particular order.
+    pub async fn passages_by_id(&self, chunk_ids: &[u64]) -> Result<Vec<Passage>, String> {
+        if chunk_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(table) = self.table().await? else { return Ok(Vec::new()) };
+        let found = passages(table.query().only_if(one_of("chunk_id", chunk_ids)), &[]).await?;
+        Ok(found.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// Every passage of an article, in reading order.
+    pub async fn article(&self, article_id: u32) -> Result<Vec<Passage>, String> {
+        let Some(table) = self.table().await? else { return Ok(Vec::new()) };
+        let mut found: Vec<Passage> =
+            passages(table.query().only_if(one_of("article_id", &[article_id])), &[]).await?.into_iter().map(|(p, _)| p).collect();
+        found.sort_by_key(|p| p.chunk_id);
+        Ok(found)
     }
 
     /// Nearest-neighbour search with the app's default settings ([`KnnMode::default`]).
@@ -278,13 +436,7 @@ impl LanceStorage {
                 if refine_factor > 0 { q.refine_factor(refine_factor) } else { q }
             }
         };
-        let batches: Vec<RecordBatch> = query
-            .execute()
-            .await
-            .map_err(|e| format!("Vector search error: {}", e))?
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(|e| format!("Batch collection error: {}", e))?;
+        let batches = run(query).await?;
 
         let mut results = Vec::new();
 
@@ -313,94 +465,43 @@ impl LanceStorage {
         Ok(results)
     }
 
-    /// Retrieve full chunk records by a list of chunk IDs.
-    pub async fn get_chunks_by_ids(&self, chunk_ids: &[u64]) -> Result<Vec<WikiChunkRecord>, String> {
-        if chunk_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let Some(table) = self.table().await? else { return Ok(Vec::new()) };
-
-        let id_list = chunk_ids
-            .iter()
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let filter_expr = format!("chunk_id IN ({})", id_list);
-
-        let batches: Vec<RecordBatch> = table
-            .query()
-            .only_if(filter_expr)
-            .execute()
-            .await
-            .map_err(|e| format!("Filter query error: {}", e))?
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(|e| format!("Batch collection error: {}", e))?;
-
-        let mut records = Vec::new();
-        for batch in batches {
-            let chunk_id_col = batch
-                .column_by_name("chunk_id")
-                .ok_or_else(|| "Missing chunk_id column".to_string())?
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .ok_or_else(|| "Failed downcasting chunk_id column".to_string())?;
-
-            let article_id_col = batch
-                .column_by_name("article_id")
-                .ok_or_else(|| "Missing article_id column".to_string())?
-                .as_any()
-                .downcast_ref::<UInt32Array>()
-                .ok_or_else(|| "Failed downcasting article_id column".to_string())?;
-
-            let title_col = batch
-                .column_by_name("article_title")
-                .ok_or_else(|| "Missing article_title column".to_string())?
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| "Failed downcasting article_title column".to_string())?;
-
-            let section_col = batch
-                .column_by_name("section_path")
-                .ok_or_else(|| "Missing section_path column".to_string())?
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| "Failed downcasting section_path column".to_string())?;
-
-            let stratum_col = batch
-                .column_by_name("stratum")
-                .ok_or_else(|| "Missing stratum column".to_string())?
-                .as_any()
-                .downcast_ref::<UInt8Array>()
-                .ok_or_else(|| "Failed downcasting stratum column".to_string())?;
-
-            let text_col = batch
-                .column_by_name("text")
-                .ok_or_else(|| "Missing text column".to_string())?
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| "Failed downcasting text column".to_string())?;
-
-            for i in 0..batch.num_rows() {
-                records.push(WikiChunkRecord {
-                    chunk_id: chunk_id_col.value(i),
-                    article_id: article_id_col.value(i),
-                    article_title: title_col.value(i).to_string(),
-                    section_path: section_col.value(i).to_string(),
-                    stratum: stratum_col.value(i),
-                    text: text_col.value(i).to_string(),
-                    vector: Vec::new(), // Vectors omitted when hydrating text
-                });
-            }
-        }
-
-        Ok(records)
-    }
-
     pub fn db_path(&self) -> &Path {
         &self.db_path
     }
+}
+
+fn one_of<T: ToString>(column: &str, ids: &[T]) -> String {
+    format!("{} IN ({})", column, ids.iter().map(T::to_string).collect::<Vec<_>>().join(", "))
+}
+
+fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, String> {
+    batch.column_by_name(name).and_then(|c| c.as_any().downcast_ref()).ok_or_else(|| format!("The library has no {} column.", name))
+}
+
+/// Run `query` for whole passages (without vectors), with their score if `extra` asks for it.
+async fn passages(query: lancedb::query::Query, extra: &[&str]) -> Result<Vec<(Passage, f32)>, String> {
+    const COLUMNS: [&str; 6] = ["chunk_id", "article_id", "article_title", "section_path", "stratum", "text"];
+    let columns: Vec<&str> = COLUMNS.iter().chain(extra).copied().collect();
+    let batches = run(query.select(Select::columns(&columns))).await?;
+    let mut out = Vec::new();
+    for b in &batches {
+        let (ids, articles) = (column::<UInt64Array>(b, "chunk_id")?, column::<UInt32Array>(b, "article_id")?);
+        let (titles, sections) = (column::<StringArray>(b, "article_title")?, column::<StringArray>(b, "section_path")?);
+        let (strata, texts) = (column::<UInt8Array>(b, "stratum")?, column::<StringArray>(b, "text")?);
+        let scores = column::<arrow_array::Float32Array>(b, "_score").ok();
+        for i in 0..b.num_rows() {
+            let passage = Passage {
+                chunk_id: ids.value(i),
+                article_id: articles.value(i),
+                article_title: titles.value(i).into(),
+                section_path: clean_heading(sections.value(i)),
+                stratum: strata.value(i),
+                text: texts.value(i).into(),
+            };
+            out.push((passage, scores.map(|s| s.value(i)).unwrap_or(0.0)));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -450,10 +551,104 @@ mod tests {
         assert!(results[0].1 > results[1].1); // Higher similarity for closer vector
 
         // 2. Hydrate chunk by ID
-        let hydrated = storage.get_chunks_by_ids(&[2000001, 2000002]).await.unwrap();
+        let hydrated = storage.passages_by_id(&[2000001, 2000002]).await.unwrap();
         assert_eq!(hydrated.len(), 2);
         assert!(hydrated.iter().any(|c| c.article_title == "Quantum computing"));
         assert!(hydrated.iter().any(|c| c.article_title == "General relativity"));
+    }
+
+    #[test]
+    fn headings_lose_leftover_markup() {
+        let cases = [
+            ("Capital as symbol<span class=\"anchor\" id=\"capital as symbol\"></span>", "Capital as symbol"),
+            ("Action > <span class=\"anchor\" id=\"3–4 June\"></span> 3–4 June", "Action > 3–4 June"),
+            ("Midlife > Accepting {{IAST|vanaprastha}}", "Midlife > Accepting vanaprastha"),
+            ("Second voyage (1772{{nbnd}}1775)", "Second voyage (1772–1775)"),
+            ("Twin towns&nbsp;– sister cities", "Twin towns – sister cities"),
+            ("<!--==Legacy== {{Expand|date=2024}} the [[Warning System]].-->  In culture > Film", "In culture > Film"),
+            ("The [[Knot (unit)|knot]]", "The knot"),
+            ("Unclosed {{thing", "Unclosed {{thing"),
+            ("History > Origins", "History > Origins"),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(clean_heading(raw), want);
+        }
+    }
+
+    async fn library(articles: &[(&str, &str, &str)]) -> (tempfile::TempDir, LanceStorage, Titles) {
+        let dir = tempdir().unwrap();
+        let storage = LanceStorage::new(dir.path().join("corpus.lance"));
+        let chunks: Vec<WikiChunkRecord> = articles
+            .iter()
+            .enumerate()
+            .flat_map(|(a, (title, section, text))| {
+                (0..2).rev().map(move |p| WikiChunkRecord {
+                    chunk_id: (a * 10_000 + p) as u64,
+                    article_id: a as u32,
+                    article_title: title.to_string(),
+                    section_path: section.to_string(),
+                    stratum: 0,
+                    text: format!("{} Passage {}.", text, p),
+                    vector: vec![0.1; 256],
+                })
+            })
+            .collect();
+        // As an older library: passages only, with no index.
+        storage.insert_chunks(&chunks).await.unwrap();
+        let (titles, passages) = storage.prepare(dir.path()).await.unwrap();
+        assert_eq!(passages, chunks.len() as u64);
+        (dir, storage, titles)
+    }
+
+    #[tokio::test]
+    async fn keyword_search_weighs_titles_and_reads_sections() {
+        let (_d, s, titles) = library(&[
+            ("Fast ion conductor", "Applications", "In solid-state battery applications, these replace liquid electrolytes."),
+            ("Solid-state battery", "Failure mechanisms > Dendrite growth", "Dendrite penetration across ceramic separators."),
+            ("James Webb Space Telescope", "Instruments > NIRCam", "The camera also serves as the wavefront sensor."),
+        ])
+        .await;
+        let top = |hits: Vec<Passage>| hits[0].article_title.clone();
+        assert_eq!(top(s.search_text("NIRCam wavefront", 5, None).await.unwrap()), "James Webb Space Telescope");
+        assert_eq!(top(s.search_text("Solid-state battery", 5, None).await.unwrap()), "Solid-state battery");
+        // By its stem: the text says "separators", "ceramic".
+        assert_eq!(top(s.search_text("what does a separator do?", 5, None).await.unwrap()), "Solid-state battery");
+        // A question is words, not query syntax.
+        for q in ["battery AND NOT dendrite", "battery title:(", "\"battery", "-40 battery"] {
+            assert!(!s.search_text(q, 5, None).await.unwrap().is_empty(), "{}", q);
+        }
+        for q in ["?!", "", "the of"] {
+            assert!(s.search_text(q, 5, None).await.unwrap().is_empty(), "{}", q);
+        }
+        let only = s.search_text("battery telescope", 10, Some(&[0])).await.unwrap();
+        assert!(only.len() == 2 && only.iter().all(|h| h.article_id == 0));
+        assert!(s.search_text("battery", 10, Some(&[])).await.unwrap().is_empty());
+        // A whole article, in reading order.
+        let id = titles.article_id("solid-state battery").unwrap().unwrap();
+        assert_eq!(s.article(id).await.unwrap().iter().map(|p| p.chunk_id).collect::<Vec<_>>(), [10_000, 10_001]);
+    }
+
+    /// As when one test, or one window of the app, opens the library and another goes on using it.
+    #[test]
+    fn a_library_outlives_the_runtime_that_first_used_it() {
+        let on_its_own_runtime = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (_d, s, _t) = on_its_own_runtime().block_on(library(&[("Ice", "", "Water freezes."), ("Rome", "", "A city.")]));
+        for _ in 0..3 {
+            let found = on_its_own_runtime().block_on(async {
+                let search = async { (s.search_text("water", 5, None).await.unwrap().len(), s.search_knn(&[0.1; 256], 4).await.unwrap().len()) };
+                tokio::time::timeout(std::time::Duration::from_secs(20), search).await
+            });
+            assert_eq!(found.expect("search hung"), (2, 4));
+        }
+    }
+
+    #[tokio::test]
+    async fn preparing_again_builds_nothing() {
+        let (d, s, _t) = library(&[("Ice", "", "Water freezes.")]).await;
+        let version = s.table().await.unwrap().unwrap().version().await.unwrap();
+        let again = LanceStorage::new(d.path().join("corpus.lance"));
+        again.prepare(d.path()).await.unwrap();
+        assert_eq!(again.table().await.unwrap().unwrap().version().await.unwrap(), version);
     }
 
     #[tokio::test]

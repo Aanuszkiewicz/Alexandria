@@ -1,6 +1,6 @@
 pub mod lance;
-pub mod tantivy;
 pub mod state;
+pub mod titles;
 
 pub use lance::WikiChunkRecord;
 
@@ -34,7 +34,7 @@ fn env_override() -> Option<PathBuf> {
         })
 }
 
-/// The directory holding `corpus.lance`, `tantivy_index`, `models/`, `encoders/` and
+/// The directory holding `corpus.lance`, `titles.sqlite`, `models/`, `encoders/` and
 /// `app_state.sqlite`. Always absolute, independent of the working directory.
 ///
 /// 1. `ALEXANDRIA_DATA_DIR`

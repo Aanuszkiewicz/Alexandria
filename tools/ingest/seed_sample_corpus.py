@@ -3,7 +3,7 @@
 Seed Sample Wikipedia Corpus Generator
 Generates a curated sample of vital articles for local testing of:
 - LanceDB SQ8 256-dim vector indexing
-- Tantivy BM25 inverted lexical indexing
+- LanceDB BM25 keyword indexing
 - Reciprocal Rank Fusion (RRF) and FlashRank cross-encoder reranking
 """
 
