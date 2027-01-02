@@ -7,6 +7,13 @@ The full list, including how things work underneath. For the short version, see 
   - **Notes:** TipTap editor with Markdown storage, folders, inline rename, and `.md`/`.txt` import by drag-and-drop. Select text to **Cite** (inserts a `[n]` chip linked to the exact passage) or **Verify** (shows the closest passages).
   - **Links:** write `[[Title]]` to link to another note, one of your sources or a library article.
   - **Chat:** streamed answers with `[n]` citations (hover to read the passage), a collapsible reasoning view for thinking models, **Stop** / **Regenerate**, *Add to note* and *New note*. Ask it to "create a note on…" and the answer is saved as a new note, citations included. A ring by the model picker shows how full the model's context window is, and an answer says when older messages or part of an attachment were left out to keep it quick. To search all of a long document, add it as a source. Drag notes or sources into the chat to use them as context. Switch each question between **Library** (cited) and **Model** (no library).
+  - **Answers that check themselves:** after a Library answer, the model reads each cited sentence back against the passages it cites, and corrects a sentence when it can find a version they support. The old words are struck through as the new ones appear; hover over a correction to see the original, its source, or to undo it. What it can't correct is underlined as uncertain. Every answer ends with its status:
+    - **Green:** the cited sentences match their sources.
+    - **Blue:** something was corrected.
+    - **Amber:** something is uncertain.
+    - **Gray:** not checked. That covers answers from the model's own knowledge or from an attachment, and answers that mostly cite nothing.
+
+    "Matches" means the source says it, not that the source is right, and a subtle mistake can slip through. Table rows aren't checked. It works with Qwen3.5 9B so far, always lets a new question go first, and can be turned off in **Settings → System**.
   - **Many chats at once:** answers keep being written while you move between chats and notebooks. ⌘K finds any chat in any notebook, ⌘N starts one, ⌘⇧[ and ⌘⇧] step through them. Each chat keeps its unsent text and its place.
 - **Choose your library** under **Settings → Library**. Each lives in its own folder, `libraries/<id>/`, in the data location below.
 - **Light and dark mode**, with a tooltip-first, low-text interface. Make everything larger or smaller with ⌘+ and ⌘−, or in **Settings → System**.

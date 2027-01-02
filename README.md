@@ -58,6 +58,7 @@ Once a day the app asks GitHub whether there's a new version and shows a notice 
 
 - **Notebooks:** like NotebookLM, but offline. Each has its own sources, notes and chats.
 - **Your own documents:** add `.pdf`, `.md` and `.txt` files, and answers search and cite them alongside Wikipedia.
+- **Answers that check themselves:** each cited sentence is read back against its source, and corrected or marked uncertain when they don't match. Works with Qwen3.5 9B.
 - **Notes with citations:** select text to **Cite** the passage behind it, or **Verify** it against the closest ones.
 - **Notes from chat:** ask it to "create a note on…" and the answer lands in your notebook, citations included.
 - **Many chats at once:** answers keep being written while you move around. ⌘K finds any chat.

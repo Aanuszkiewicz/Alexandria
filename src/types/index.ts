@@ -230,6 +230,27 @@ export interface ChatMessage {
   note?: { id: string; title: string; savedAt: string; requested?: boolean };
   /** The question asked for a note. */
   asNote?: boolean;
+  /** The second pass over this answer against its sources. */
+  check?: AnswerCheck;
+}
+
+export interface CheckedSentence {
+  /** As it stands in the answer now, citations included. */
+  text: string;
+  verdict: 'pending' | 'checking' | 'fixing' | 'ok' | 'fixed' | 'uncertain';
+  /** What a corrected sentence said before. */
+  original?: string;
+}
+
+export interface AnswerCheck {
+  /** 'off' and 'unsupported' (by the model in use) never started. */
+  state: 'running' | 'done' | 'stopped' | 'failed' | 'off' | 'unsupported';
+  /** The sentences that cite a source, in order. */
+  sentences: CheckedSentence[];
+  /** Statements that cite nothing, and table rows. */
+  uncited: number;
+  /** The sentence being corrected on screen right now. Never saved. */
+  swapping?: number;
 }
 
 export interface ChatSummary {

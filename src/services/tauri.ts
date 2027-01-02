@@ -57,6 +57,10 @@ export interface StreamHandlers {
   onCutShort?: () => void;
 }
 
+const auditRequest = (id: string, claim: string, sources: CitationEvidence[]) => ({
+  id, claim, sources: sources.map((s) => ({ title: s.articleTitle, section: s.sectionPath, text: s.text })),
+});
+
 export interface StreamResult {
   error?: string;
 }
@@ -498,6 +502,18 @@ export const api = {
     return { error };
   },
 
+  /** Whether the cited passages support a sentence. Throws 'unsupported', 'not_ready', 'stopped' or an error. */
+  async checkSentence(id: string, claim: string, sources: CitationEvidence[]): Promise<boolean> {
+    if (!isTauri()) { await new Promise((r) => setTimeout(r, 900)); return !/75 essays|chosen by/.test(claim); }
+    return invoke<boolean>('check_sentence', { request: auditRequest(id, claim, sources) });
+  },
+
+  /** The sentence corrected from its cited passages, or null if no correction holds up. Throws as above. */
+  async fixSentence(id: string, claim: string, sources: CitationEvidence[]): Promise<string | null> {
+    if (!isTauri()) { await new Promise((r) => setTimeout(r, 1500)); return claim.includes('75 essays') ? claim.replace('75', '85') : null; }
+    return invoke<string | null>('fix_sentence', { request: auditRequest(id, claim, sources) });
+  },
+
   async cancelGeneration(id: string): Promise<void> {
     if (!isTauri()) return;
     await invoke('cancel_generation', { id }).catch(() => {});
@@ -723,6 +739,6 @@ const mock = {
   answer(passages: CitationEvidence[] | null): string {
     if (!passages) return 'This is a model-only answer (browser preview). In the desktop app, your local model writes this.';
     if (!passages.length) return "Nothing in your library matched that. From general knowledge: (browser preview).";
-    return `The Constitution became operative on **June 21, 1788**, when New Hampshire became the ninth state to ratify it [1]. Its ratification was promoted by the *Federalist Papers*, 85 essays by Hamilton, Madison, and Jay [2].\n\n- Ninth state: New Hampshire [1]\n- Authors wrote as "Publius" [2]`;
+    return `The Constitution became operative on **June 21, 1788**, when New Hampshire became the ninth state to ratify it [1]. Its ratification was promoted by the *Federalist Papers*, 75 essays by Hamilton, Madison, and Jay [2].\n\n- Ninth state: New Hampshire [1]\n- Authors wrote as "Publius", a name chosen by Madison [2]`;
   },
 };

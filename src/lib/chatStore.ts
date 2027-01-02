@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react';
-import { ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence, ContextUse } from '../types';
+import { AnswerCheck, ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence, ContextUse } from '../types';
 import { api } from '../services/tauri';
 import { registerPassages, remapCitations, splitThinking, stripCitations, titleFromQuestion } from './citations';
 import { noteTitle, parseNoteRequest } from './noteRequest';
+import { applyFix, claimText, locate, planCheck } from './answerCheck';
 
 /**
  * Every chat session, across notebooks. Lives outside React, so an answer keeps being written (and
@@ -45,6 +46,9 @@ export type NoteSaver = (notebookId: string, title: string, markdown: string, re
 
 interface Run { requestId: string; cancelled: boolean }
 
+export const CHECK_SETTING = 'check_answers';
+/** How long a correction takes on screen. Matches `check-old` in index.css. */
+const SWAP_MS = 1800;
 const DRAFTS_KEY = 'alexandria_drafts';
 const SAVE_WHILE_STREAMING_MS = 1500;
 /** More than any model's prompt has room for, so the backend does (and reports) the real cut. */
@@ -202,7 +206,11 @@ class ChatStore {
       if (!t || this.deleted.has(id)) return;
       // An answer still being written is stored as interrupted: that's what it is if the app
       // closes now. The final save replaces it.
-      const messages = t.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false, status: undefined, interrupted: true } : m));
+      // Likewise, a check still going is stored as stopped.
+      const messages = t.messages.map((m) => {
+        const kept = m.check?.state === 'running' ? { ...m, check: { ...m.check, state: 'stopped' as const, swapping: undefined } } : m;
+        return kept.isStreaming ? { ...kept, isStreaming: false, status: undefined, interrupted: true } : kept;
+      });
       return api.saveThread({ ...t, messages });
     });
     this.saves.set(id, next);
@@ -224,6 +232,7 @@ class ChatStore {
   async remove(id: string) {
     const t = this.state.threads[id];
     this.stop(id);
+    t?.messages.forEach((m) => this.stopCheck(m.id));
     this.deleted.add(id);
     this.setDraft(id, '');
     this.set({ threads: without(this.state.threads, id), summaries: this.state.summaries.filter((s) => s.id !== id), unread: without(this.state.unread, id) });
@@ -235,7 +244,7 @@ class ChatStore {
   /** Stop and forget a notebook's chats, before the notebook itself is deleted. */
   async forgetNotebook(notebookId: string) {
     const ids = this.state.summaries.filter((s) => s.notebookId === notebookId).map((s) => s.id);
-    for (const id of ids) { this.stop(id); this.deleted.add(id); }
+    for (const id of ids) { this.stop(id); this.state.threads[id]?.messages.forEach((m) => this.stopCheck(m.id)); this.deleted.add(id); }
     const threads = Object.fromEntries(Object.entries(this.state.threads).filter(([, t]) => t.notebookId !== notebookId));
     window.clearTimeout(this.evidenceTimers.get(notebookId));
     this.set({ threads, summaries: this.state.summaries.filter((s) => s.notebookId !== notebookId), evidence: without(this.state.evidence, notebookId) });
@@ -246,8 +255,100 @@ class ChatStore {
   stop(id: string) {
     const run = this.runs.get(id);
     if (!run) return;
+    this.stopCheck(run.requestId);
     run.cancelled = true;
     api.cancelGeneration(run.requestId);
+  }
+
+  // ------------------------------------------------------------------ checking answers
+  /** Passes under way, by answer. */
+  private checks = new Map<string, { cancelled: boolean }>();
+
+  /** End the pass over an answer. What it already found stays. */
+  stopCheck(messageId: string) {
+    const pass = this.checks.get(messageId);
+    if (!pass) return;
+    pass.cancelled = true;
+    api.cancelGeneration(checkId(messageId));
+  }
+
+  private message(threadId: string, messageId: string) {
+    return this.deleted.has(threadId) ? undefined : this.state.threads[threadId]?.messages.find((m) => m.id === messageId);
+  }
+
+  private patchCheck(threadId: string, messageId: string, patch: Partial<AnswerCheck>) {
+    const check = this.message(threadId, messageId)?.check;
+    if (check) this.patchMessage(threadId, messageId, { check: { ...check, ...patch } });
+  }
+
+  /** Change what is known about sentence `i`, and its text in the answer if that changes too. */
+  private patchSentence(threadId: string, messageId: string, i: number, patch: Partial<AnswerCheck['sentences'][number]>, more: Partial<AnswerCheck> = {}) {
+    const m = this.message(threadId, messageId);
+    if (!m?.check) return;
+    const old = m.check.sentences[i];
+    let content = m.content;
+    if (patch.text !== undefined) {
+      const at = locate(content, m.check)[i];
+      if (at < 0) return;
+      content = content.slice(0, at) + patch.text + content.slice(at + old.text.length);
+    }
+    const sentences = m.check.sentences.map((s, j) => (j === i ? { ...s, ...patch } : s));
+    this.patchMessage(threadId, messageId, { content, check: { ...m.check, sentences, ...more } });
+  }
+
+  /** Read a finished answer back against its sources, correcting what they don't say. */
+  private async checkAnswer(threadId: string, messageId: string, off: boolean) {
+    const m = this.message(threadId, messageId);
+    const sources = m?.sources ?? [];
+    if (!m || !sources.length) return;
+    const { cited, uncited } = planCheck(splitThinking(m.content).answer, sources.map((s) => s.index));
+    const pass = { cancelled: false };
+    this.checks.set(messageId, pass);
+    this.patchMessage(threadId, messageId, {
+      check: { state: off ? 'off' : cited.length ? 'running' : 'done', uncited, sentences: cited.map((s) => ({ text: s.raw, verdict: 'pending' as const })) },
+    });
+    let state: AnswerCheck['state'] = off ? 'off' : 'done';
+    try {
+      for (let i = 0; !off && i < cited.length; i++) {
+        // Gone when the chat was deleted or the question asked again.
+        if (pass.cancelled || !this.message(threadId, messageId)) { state = 'stopped'; break; }
+        const passages = cited[i].cites.map((n) => sources.find((s) => s.index === n)!);
+        const claim = claimText(cited[i].raw);
+        this.patchSentence(threadId, messageId, i, { verdict: 'checking' });
+        if (await api.checkSentence(checkId(messageId), claim, passages)) {
+          this.patchSentence(threadId, messageId, i, { verdict: 'ok' });
+          continue;
+        }
+        this.patchSentence(threadId, messageId, i, { verdict: 'fixing' });
+        // Flagged but not corrected, should the next step fail or be stopped.
+        const fixed = pass.cancelled ? null : await api.fixSentence(checkId(messageId), claim, passages).catch((e) => {
+          this.patchSentence(threadId, messageId, i, { verdict: 'uncertain' });
+          throw e;
+        });
+        if (!fixed) { this.patchSentence(threadId, messageId, i, { verdict: 'uncertain' }); continue; }
+        this.patchSentence(threadId, messageId, i, { verdict: 'fixed', text: applyFix(cited[i].raw, fixed), original: cited[i].raw }, { swapping: i });
+        window.setTimeout(() => {
+          if (this.message(threadId, messageId)?.check?.swapping === i) this.patchCheck(threadId, messageId, { swapping: undefined });
+        }, SWAP_MS);
+      }
+    } catch (e) {
+      const why = String(e);
+      state = pass.cancelled ? 'stopped' : why.includes('unsupported') ? 'unsupported' : 'failed';
+      if (state === 'failed') console.warn('Could not check the answer', e);
+    }
+    this.checks.delete(messageId);
+    const left = this.message(threadId, messageId)?.check;
+    if (!left) return;
+    this.patchCheck(threadId, messageId, { state, sentences: left.sentences.map((s) => (s.verdict === 'checking' || s.verdict === 'fixing' ? { ...s, verdict: 'pending' as const } : s)) });
+    await this.save(threadId);
+  }
+
+  /** Put a corrected sentence back as the model wrote it. */
+  async undoFix(threadId: string, messageId: string, i: number) {
+    const s = this.message(threadId, messageId)?.check?.sentences[i];
+    if (!s?.original) return;
+    this.patchSentence(threadId, messageId, i, { text: s.original, verdict: 'uncertain', original: undefined });
+    await this.save(threadId);
   }
 
   // ------------------------------------------------------------------ notes from answers
@@ -312,6 +413,7 @@ class ChatStore {
       // Drop the last answer; keep the question that produced it.
       const end = base.map((m) => m.role).lastIndexOf('user') + 1;
       oldNote = base.slice(end).find((m) => m.note?.requested)?.note;
+      base.slice(end).forEach((m) => this.stopCheck(m.id));
       base = base.slice(0, end);
     } else {
       const attached = draft.map((a) => ({ ...a, content: a.content.slice(0, ATTACHMENT_CHARS) }));
@@ -341,6 +443,7 @@ class ChatStore {
     let reasoning = '';
     let frame = 0;
     let citeMap: number[] = [];
+    const checkSetting = grounded ? api.getSetting(CHECK_SETTING) : null;
     let error: string | undefined;
     let cutShort = false;
     let context: ContextUse | undefined;
@@ -399,6 +502,7 @@ class ChatStore {
     window.clearInterval(saver);
     if (frame) { cancelAnimationFrame(frame); window.clearTimeout(frame); }
     const content = remapCitations(raw, citeMap).trim();
+    const checkOff = (await checkSetting) === 'off';
     this.patchMessage(id, answerId, {
       content,
       reasoning: reasoning.trim() || undefined,
@@ -409,8 +513,12 @@ class ChatStore {
       status: undefined,
     });
     this.patchThread(id, (t) => ({ ...t, updatedAt: Date.now() }));
+    const whole = !!content && !error && !cutShort && !run.cancelled && !this.deleted.has(id);
+    const checkable = whole && grounded;
+    // A note holds the corrected text, so its chat waits for the pass. Stop ends just the pass.
+    if (noteRequest && checkable) await this.checkAnswer(id, answerId, checkOff);
     // Only a whole answer becomes a note. One that was stopped or cut short stays in the chat.
-    if (noteRequest && content && !error && !cutShort && !run.cancelled && !this.deleted.has(id)) {
+    if (noteRequest && whole && !this.deleted.has(id)) {
       try {
         await this.makeNote(id, answerId, true, oldNote);
       } catch (e) {
@@ -427,9 +535,12 @@ class ChatStore {
     });
     const done = this.state.threads[id];
     if (done) this.touchSummary(done);
+    if (!noteRequest && checkable) void this.checkAnswer(id, answerId, checkOff); // the chat is free meanwhile
     await this.save(id);
   }
 }
+
+const checkId = (messageId: string) => `${messageId}:check`;
 
 /** Drafts belong to a chat; a new chat's belongs to its notebook until it's sent. */
 export const draftKey = (threadId: string | null, notebookId: string) => threadId ?? `new:${notebookId}`;

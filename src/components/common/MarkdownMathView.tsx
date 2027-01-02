@@ -11,6 +11,8 @@ interface MarkdownMathViewProps {
   onCitationClick?: (evidence: CitationEvidence) => void;
   onPinArticle?: (title: string) => void;
   onWikiLinkClick?: (title: string) => void;
+  /** Wraps checked sentence number `i` of an answer that went through `markAnswer`. */
+  renderChecked?: (i: number, children: React.ReactNode) => React.ReactNode;
   /** Smaller type for chat bubbles. */
   compact?: boolean;
   className?: string;
@@ -71,6 +73,26 @@ const ext: TokenizerAndRendererExtension[] = [
     renderer: () => '',
   },
   {
+    name: 'checked',
+    level: 'inline',
+    start: (src) => src.match(/\uE000/)?.index,
+    tokenizer(src) {
+      const m = /^\uE000(\d+);([^\uE001]*)\uE001/.exec(src);
+      return m ? { type: 'checked', raw: m[0], index: Number(m[1]), tokens: this.lexer.inlineTokens(m[2]) } : undefined;
+    },
+    renderer: () => '',
+  },
+  {
+    name: 'edited',
+    level: 'inline',
+    start: (src) => src.match(/\uE002/)?.index,
+    tokenizer(src) {
+      const m = /^\uE002([di])([^\uE003]*)\uE003/.exec(src);
+      return m ? { type: 'edited', raw: m[0], old: m[1] === 'd', tokens: this.lexer.inlineTokens(m[2]) } : undefined;
+    },
+    renderer: () => '',
+  },
+  {
     name: 'citation',
     level: 'inline',
     start: (src) => src.match(/\[\d/)?.index,
@@ -111,7 +133,7 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
 };
 
 export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
-  content, evidenceRegistry = {}, onCitationClick, onPinArticle, onWikiLinkClick, compact, className = '',
+  content, evidenceRegistry = {}, onCitationClick, onPinArticle, onWikiLinkClick, renderChecked, compact, className = '',
 }) => {
   const tokens = useMemo(() => parser.lexer(content || ''), [content]);
 
@@ -152,6 +174,14 @@ export const MarkdownMathView: React.FC<MarkdownMathViewProps> = ({
               onPinArticle={onPinArticle}
             />
           );
+        case 'checked': {
+          const inner = inline(any.tokens, k);
+          return <React.Fragment key={k}>{renderChecked ? renderChecked(any.index, inner) : inner}</React.Fragment>;
+        }
+        case 'edited':
+          return any.old
+            ? <del key={k} className="check-old" aria-hidden>{inline(any.tokens, k)}</del>
+            : <span key={k} className="check-new">{inline(any.tokens, k)}</span>;
         case 'wikiLink':
           return (
             <button

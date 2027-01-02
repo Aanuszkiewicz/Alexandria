@@ -306,3 +306,65 @@ textarea:focus-visible,
 .animate-pop {
   animation: pop-in 120ms ease-out;
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * The second pass over an answer. Blue = reading or corrected; amber = uncertain only.
+ * ------------------------------------------------------------------------------------------- */
+.check-reading,
+.check-fixing {
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  background: rgb(var(--c-blue-500) / 0.16);
+  box-shadow: 0 0 0 2px rgb(var(--c-blue-500) / 0.16);
+  animation: check-in 260ms ease-out;
+}
+.check-fixing {
+  background: rgb(var(--c-amber-500) / 0.18);
+  box-shadow: 0 0 0 2px rgb(var(--c-amber-500) / 0.18);
+}
+.check-uncertain {
+  text-decoration: underline dotted rgb(var(--c-amber-500));
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+.check-fixed {
+  outline: none;
+  cursor: help;
+}
+.check-fixed:focus-visible {
+  box-shadow: 0 0 0 2px rgb(var(--c-blue-500) / 0.5);
+  border-radius: 3px;
+}
+.check-new,
+.check-fixed:not(:has(.check-new)) {
+  text-decoration: underline rgb(var(--c-blue-500) / 0.55);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+.check-old + .check-new {
+  animation: check-new 1800ms ease-out;
+}
+/* Struck through, then folded away. chatStore removes it after SWAP_MS. */
+.doc .check-old {
+  color: rgb(var(--c-amber-500));
+  text-decoration: line-through;
+  user-select: none;
+  animation: check-old 1800ms ease-in forwards;
+}
+@keyframes check-in {
+  from { background-color: transparent; box-shadow: 0 0 0 2px transparent; }
+}
+@keyframes check-new {
+  0% { opacity: 0; }
+  30%, 70% { opacity: 1; background: rgb(var(--c-blue-500) / 0.22); }
+  100% { background: transparent; }
+}
+@keyframes check-old {
+  0%, 65% { opacity: 1; font-size: 1em; }
+  100% { opacity: 0; font-size: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .check-reading, .check-fixing, .check-old + .check-new { animation: none; }
+  .doc .check-old { display: none; }
+}
