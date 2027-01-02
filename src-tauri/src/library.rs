@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::retrieval::encoders;
+use crate::storage::lance::Prepared;
 
 /// Bumped when the archive layout changes in a way older apps can't read.
 /// 2: keyword search in `corpus.lance`, no `tantivy_index/`. Format 1 is upgraded when opened.
@@ -159,9 +160,10 @@ pub struct InstalledLibrary {
     pub info: Option<LibraryInfo>,
 }
 
-/// Every library on disk. Reads only small metadata files.
+/// Every finished library on disk: the manifest is written last, so a build still running or cut
+/// short has none. Reads only small metadata files.
 pub fn installed(data_dir: &Path) -> Vec<InstalledLibrary> {
-    let present = |d: &Path| d.join("corpus.lance").join("chunks.lance").is_dir();
+    let present = |d: &Path| d.join("corpus.lance").join("chunks.lance").is_dir() && encoders::manifest_path(d).exists();
     let mut out: Vec<InstalledLibrary> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(libraries_dir(data_dir)) {
         for dir in entries.flatten().map(|e| e.path()).filter(|d| present(d)) {
@@ -196,11 +198,15 @@ pub struct Library {
 
 impl Library {
     fn open(lib: &InstalledLibrary) -> Result<Self, String> {
+        // One at a time: opening may build indexes, and two builds of one library would collide.
+        static OPENING: Mutex<()> = Mutex::new(());
+        let _turn = OPENING.lock().unwrap_or_else(|p| p.into_inner());
         let passages = crate::storage::lance::LanceStorage::new(lib.dir.join("corpus.lance"));
-        let (titles, passage_count) = wait_for(passages.prepare(&lib.dir)).map_err(|e| format!("The library can't be opened. {}", e))?;
+        let Prepared { titles, passages: passage_count, complete } =
+            wait_for(passages.prepare(&lib.dir)).map_err(|e| format!("The library can't be opened. {}", e))?;
         // Only now that the library works without it.
         let old = lib.dir.join(OLD_INDEX);
-        if old.exists() {
+        if complete && old.exists() {
             match std::fs::remove_dir_all(&old) {
                 Ok(()) => log::info!("[Library] {}: removed the old keyword index", lib.id),
                 Err(e) => log::warn!("[Library] {}: couldn't remove the old keyword index: {}", lib.id, e),
@@ -313,11 +319,7 @@ pub fn damage(data_dir: &Path) -> Option<String> {
         return None;
     }
     let passages = crate::storage::lance::LanceStorage::new(dir);
-    match wait_for(async { passages.table().await.map(|t| t.is_some()) }) {
-        Ok(true) => None,
-        Ok(false) => Some("The library has no passages.".into()),
-        Err(e) => Some(format!("The library is damaged ({}).", e)),
-    }
+    wait_for(passages.passage_count()).err().map(|e| format!("The library is damaged ({}).", e))
 }
 
 /// `library.json` of the installed library. `None` for a locally built development library.
@@ -669,8 +671,36 @@ fn swap_into_place(staged: &Path, target: &Path, work: &Path) -> Result<(), Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    fn manifest(dir: &Path) {
+        let m = encoders::CorpusManifest { embedding_model: encoders::EMBEDDER.id.into(), embedding_dim: 256, chunk_count: 1, built_at: "0".into() };
+        encoders::write_manifest(dir, &m).unwrap();
+    }
+
+    /// A library of one-passage articles, as an earlier version left it: no indexes, and the old one.
+    fn old_library(d: &Path, titles: &[&str]) {
+        manifest(d);
+        std::fs::create_dir_all(d.join(OLD_INDEX)).unwrap();
+        std::fs::write(d.join(OLD_INDEX).join("meta.json"), "{}").unwrap();
+        let passages: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| crate::storage::WikiChunkRecord {
+                chunk_id: i as u64 * 10_000, article_id: i as u32, article_title: t.to_string(), section_path: String::new(), stratum: 0,
+                text: format!("An article on subject {}.", i), vector: vec![0.1; 256],
+            })
+            .collect();
+        wait_for(crate::storage::lance::LanceStorage::new(d.join("corpus.lance")).insert_chunks(&passages)).unwrap();
+    }
+
+    pub(crate) fn open_library(titles: &[&str]) -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        old_library(dir.path(), titles);
+        let lib = Library::open(&installed(dir.path())[0]).unwrap();
+        (dir, lib)
+    }
 
     #[test]
     fn attribution_parses_rows_and_skips_bad_ones() {
@@ -693,13 +723,7 @@ mod tests {
         let d = dir.path();
         std::fs::create_dir_all(d.join("corpus.lance/chunks.lance/_versions")).unwrap();
         std::fs::write(d.join("corpus.lance/chunks.lance/_versions/1.manifest"), "not a manifest").unwrap();
-        encoders::write_manifest(d, &encoders::CorpusManifest {
-            embedding_model: encoders::EMBEDDER.id.into(),
-            embedding_dim: 256,
-            chunk_count: 1,
-            built_at: "0".into(),
-        })
-        .unwrap();
+        manifest(d);
         assert!(damage(d).is_some());
         let lib = &installed(d)[0];
         assert!(Library::open(lib).is_err());
@@ -710,21 +734,57 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let old = d.join(OLD_INDEX);
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("meta.json"), "{}").unwrap();
-        std::fs::create_dir_all(d.join("corpus.lance/chunks.lance")).unwrap();
-        assert!(Library::open(&installed(d)[0]).is_err());
+        old_library(d, &["Ice"]);
+        // Out of the way, as if damaged.
+        std::fs::rename(d.join("corpus.lance/chunks.lance/_versions"), d.join("aside")).unwrap();
+        assert!(Library::open(&installed(d)[0]).is_err() && damage(d).is_some());
         assert!(old.join("meta.json").exists());
 
-        std::fs::remove_dir_all(d.join("corpus.lance")).unwrap();
-        let passage = crate::storage::WikiChunkRecord {
-            chunk_id: 1, article_id: 1, article_title: "Ice".into(), section_path: String::new(), stratum: 0, text: "Water freezes.".into(), vector: vec![0.1; 256],
-        };
-        let store = crate::storage::lance::LanceStorage::new(d.join("corpus.lance"));
-        wait_for(store.insert_chunks(&[passage])).unwrap();
+        std::fs::rename(d.join("aside"), d.join("corpus.lance/chunks.lance/_versions")).unwrap();
         let lib = Library::open(&installed(d)[0]).unwrap();
-        assert_eq!(lib.passage_count, 1);
+        assert!(lib.passage_count == 1 && damage(d).is_none());
         assert!(!old.exists());
+    }
+
+    /// A full disk or a read-only folder mustn't take a working library away.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_that_cannot_be_upgraded_still_opens() {
+        use std::os::unix::fs::PermissionsExt;
+        fn set(path: &Path, mode: u32) {
+            if path.is_dir() {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+                for e in std::fs::read_dir(path).unwrap().flatten() {
+                    set(&e.path(), mode);
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        old_library(d, &["Ice", "Rome"]);
+        set(d, 0o555);
+        let opened = Library::open(&installed(d)[0]);
+        set(d, 0o755);
+        let lib = opened.unwrap();
+        assert_eq!(lib.titles.article_id("rome").unwrap(), Some(1));
+        assert_eq!(wait_for(lib.article("Rome")).unwrap().len(), 1);
+        assert_eq!(wait_for(lib.passages.search_knn(&[0.1; 256], 5)).unwrap().len(), 2);
+        assert!(d.join(OLD_INDEX).exists());
+        // Next time, with room to write, the upgrade completes.
+        assert!(Library::open(&installed(d)[0]).is_ok() && !d.join(OLD_INDEX).exists());
+    }
+
+    #[test]
+    fn opening_a_library_twice_at_once_works() {
+        let dir = tempfile::tempdir().unwrap();
+        old_library(dir.path(), &["Ice"]);
+        let lib = &installed(dir.path())[0];
+        std::thread::scope(|s| {
+            let opening: Vec<_> = (0..4).map(|_| s.spawn(|| Library::open(lib).map(|l| l.passage_count))).collect();
+            for o in opening {
+                assert_eq!(o.join().unwrap(), Ok(1));
+            }
+        });
     }
 
     #[test]
@@ -749,6 +809,10 @@ mod tests {
         let d = dir.path();
         for sub in ["corpus.lance/chunks.lance", "libraries/full-en-v1/corpus.lance/chunks.lance", "libraries/half-copied/corpus.lance"] {
             std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        std::fs::create_dir_all(d.join("libraries/still-building/corpus.lance/chunks.lance")).unwrap();
+        for finished in ["", "libraries/full-en-v1", "libraries/half-copied"] {
+            manifest(&d.join(finished));
         }
         let ids: Vec<String> = installed(d).into_iter().map(|l| l.id).collect();
         assert_eq!(ids, ["local", "full-en-v1"]);

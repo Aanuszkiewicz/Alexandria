@@ -119,7 +119,11 @@ async fn run() -> Result<(), String> {
     let manifest = encoders::read_manifest(&args.data_dir).ok_or("data dir has no corpus_manifest.json")?;
     encoders::write_manifest(&stage, &manifest)?;
 
-    let (_, lance_rows) = LanceStorage::new(stage.join("corpus.lance")).prepare(&stage).await?;
+    let prepared = LanceStorage::new(stage.join("corpus.lance")).prepare(&stage).await?;
+    if !prepared.complete {
+        return Err("The library's indexes couldn't all be built.".into());
+    }
+    let lance_rows = prepared.passages;
 
     // 2. Prune superseded LanceDB versions. Safe: nothing else has the staging copy open.
     println!("Pruning old LanceDB versions...");
