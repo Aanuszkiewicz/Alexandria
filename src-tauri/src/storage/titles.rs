@@ -42,6 +42,26 @@ impl Titles {
             .map_err(failed)
     }
 
+    /// Articles whose whole title, of two words or more, stands in `question`; longest title first.
+    /// Keyword search skips words like "the", "who" and "a", which some titles turn on.
+    pub fn named_in(&self, question: &str) -> Result<Vec<u32>, String> {
+        const LONGEST: usize = 8;
+        let words = plain_words(question);
+        let conn = self.conn();
+        let mut find = conn.prepare_cached("SELECT id FROM articles WHERE words = ?1 ORDER BY seq").map_err(failed)?;
+        let mut found = Vec::new();
+        for len in (2..=LONGEST.min(words.len())).rev() {
+            for run in words.windows(len) {
+                for id in find.query_map(params![run.join(" ")], |r| r.get(0)).map_err(failed)? {
+                    found.push(id.map_err(failed)?);
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        found.retain(|id| seen.insert(*id));
+        Ok(found)
+    }
+
     /// Titles matching `query`: its words, the last of which may be unfinished. An empty query
     /// lists titles in library order. Used for pin autocomplete and the library view.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<String>, String> {
@@ -80,8 +100,8 @@ impl Titles {
 /// Writes a new index, which replaces the old one only when [`finish`](Self::finish)ed.
 pub struct TitlesBuilder {
     conn: Connection,
-    tmp: PathBuf,
-    target: PathBuf,
+    /// Where it's written, and where it goes. `None`: kept in memory.
+    files: Option<(PathBuf, PathBuf)>,
     last: Option<u32>,
 }
 
@@ -89,7 +109,15 @@ impl TitlesBuilder {
     pub fn new(dir: &Path) -> Result<Self, String> {
         let tmp = dir.join(format!("{}.{}.tmp", TITLES_FILE, std::process::id()));
         let _ = std::fs::remove_file(&tmp);
-        let conn = Connection::open(&tmp).map_err(failed)?;
+        Self::start(Connection::open(&tmp).map_err(failed)?, Some((tmp, dir.join(TITLES_FILE))))
+    }
+
+    /// For when the library's folder can't be written to.
+    pub fn in_memory() -> Result<Self, String> {
+        Self::start(Connection::open_in_memory().map_err(failed)?, None)
+    }
+
+    fn start(conn: Connection, files: Option<(PathBuf, PathBuf)>) -> Result<Self, String> {
         conn.execute_batch(
             "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;
              CREATE TABLE built (passages INTEGER NOT NULL);
@@ -98,7 +126,7 @@ impl TitlesBuilder {
              BEGIN;",
         )
         .map_err(failed)?;
-        Ok(Self { conn, tmp, target: dir.join(TITLES_FILE), last: None })
+        Ok(Self { conn, files, last: None })
     }
 
     /// Once per passage is fine: an article is stored once.
@@ -113,7 +141,7 @@ impl TitlesBuilder {
             .map_err(failed)
     }
 
-    pub fn finish(self, passages: u64) -> Result<(), String> {
+    pub fn finish(self, passages: u64) -> Result<Titles, String> {
         self.conn.execute("INSERT INTO built VALUES (?1)", params![passages as i64]).map_err(failed)?;
         self.conn
             .execute_batch(
@@ -123,8 +151,10 @@ impl TitlesBuilder {
                  COMMIT;",
             )
             .map_err(failed)?;
+        let Some((tmp, target)) = self.files else { return Ok(Titles { conn: Mutex::new(self.conn) }) };
         self.conn.close().map_err(|(_, e)| failed(e))?;
-        std::fs::rename(&self.tmp, &self.target).map_err(|e| format!("Title index: {}", e))
+        std::fs::rename(&tmp, &target).map_err(|e| format!("Title index: {}", e))?;
+        target.parent().and_then(|dir| Titles::open(dir, passages)).ok_or_else(|| "Title index: it can't be read back.".into())
     }
 }
 
@@ -166,6 +196,24 @@ mod tests {
         let (_d, s) = titled(&["AIDS", "Aids"]);
         assert_eq!((s.article_id("Aids").unwrap(), s.article_id("AIDS").unwrap()), (Some(1), Some(0)));
         assert!(s.article_id("aids").unwrap().is_some());
+    }
+
+    #[test]
+    fn finds_titles_named_in_a_question() {
+        let (_d, s) = titled(&["A", "The Who", "Vitamin A", "Vitamin", "History of art", "Art"]);
+        assert_eq!(s.named_in("Who are The Who?").unwrap(), [1]);
+        assert_eq!(s.named_in("vitamin A deficiency").unwrap(), [2]);
+        assert_eq!(s.named_in("the history of art").unwrap(), [4]);
+        // Single words are left to keyword search: "a" is in most questions.
+        assert!(s.named_in("what is a vitamin").unwrap().is_empty());
+        assert!(s.named_in("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn titles_work_from_memory() {
+        let mut b = TitlesBuilder::in_memory().unwrap();
+        b.add(4, "Art").unwrap();
+        assert_eq!(b.finish(1).unwrap().article_id("art").unwrap(), Some(4));
     }
 
     #[test]

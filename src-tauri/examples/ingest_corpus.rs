@@ -281,7 +281,9 @@ async fn run() -> Result<(), String> {
 
     println!("Compacting and indexing...");
     let rows = lance.finalize().await?;
-    lance.prepare(&args.data_dir).await?;
+    if !lance.prepare(&args.data_dir).await?.complete {
+        return Err("The library's indexes couldn't all be built.".into());
+    }
 
     encoders::write_manifest(
         &args.data_dir,

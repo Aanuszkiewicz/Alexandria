@@ -108,6 +108,14 @@ fn clean_heading(raw: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What [`LanceStorage::prepare`] got ready.
+pub struct Prepared {
+    pub titles: Titles,
+    pub passages: u64,
+    /// Every index is in place and saved.
+    pub complete: bool,
+}
+
 pub struct LanceStorage {
     db_path: PathBuf,
     /// Opened on first search and kept: reopening reads the manifest and index metadata again.
@@ -310,31 +318,52 @@ impl LanceStorage {
 
     /// Make the library searchable: open it, build any index it lacks, and open its titles
     /// (`titles.sqlite` in `dir`), rebuilding them if they belong to another build.
-    /// Returns the titles and the number of passages.
-    pub async fn prepare(&self, dir: &Path) -> Result<(Titles, u64), String> {
+    ///
+    /// Fails only if the passages can't be read. When an index can't be saved (a full disk, a
+    /// read-only folder), the library works without it and the next start tries again.
+    pub async fn prepare(&self, dir: &Path) -> Result<Prepared, String> {
+        let passages = self.passage_count().await?;
         let table = self.table().await?.ok_or("It has no passages.")?;
         let started = std::time::Instant::now();
-        Self::build_search_indexes(table).await?;
-        let passages = table.count_rows(None).await.map_err(|e| format!("Failed counting rows: {}", e))? as u64;
+        let mut complete = true;
+        if let Err(e) = Self::build_search_indexes(table).await {
+            log::warn!("[Library] keyword search isn't ready: {}", e);
+            complete = false;
+        }
         let titles = match Titles::open(dir, passages) {
             Some(t) => t,
             None => {
-                self.build_titles(table, dir, passages).await?;
-                Titles::open(dir, passages).ok_or("Its title index couldn't be built.")?
+                let saved = match TitlesBuilder::new(dir) {
+                    Ok(out) => Self::build_titles(table, out, passages).await,
+                    Err(e) => Err(e),
+                };
+                match saved {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::warn!("[Library] keeping titles in memory: {}", e);
+                        complete = false;
+                        Self::build_titles(table, TitlesBuilder::in_memory()?, passages).await?
+                    }
+                }
             }
         };
         log::info!("[Library] {} passages ready in {:?}", passages, started.elapsed());
-        Ok((titles, passages))
+        Ok(Prepared { titles, passages, complete })
     }
 
-    async fn build_titles(&self, table: &lancedb::Table, dir: &Path, passages: u64) -> Result<(), String> {
+    /// How many passages the library holds; an error if it can't be opened or has none.
+    pub async fn passage_count(&self) -> Result<u64, String> {
+        let table = self.table().await?.ok_or("It has no passages.")?;
+        table.count_rows(None).await.map(|n| n as u64).map_err(|e| format!("Failed counting rows: {}", e))
+    }
+
+    async fn build_titles(table: &lancedb::Table, mut out: TitlesBuilder, passages: u64) -> Result<Titles, String> {
         let mut rows = table
             .query()
             .select(Select::columns(&["article_id", "article_title"]))
             .execute()
             .await
             .map_err(|e| format!("Failed reading titles: {}", e))?;
-        let mut out = TitlesBuilder::new(dir)?;
         while let Some(batch) = rows.try_next().await.map_err(|e| format!("Failed reading titles: {}", e))? {
             let (ids, titles) = (column::<UInt32Array>(&batch, "article_id")?, column::<StringArray>(&batch, "article_title")?);
             for i in 0..batch.num_rows() {
@@ -595,8 +624,8 @@ mod tests {
             .collect();
         // As an older library: passages only, with no index.
         storage.insert_chunks(&chunks).await.unwrap();
-        let (titles, passages) = storage.prepare(dir.path()).await.unwrap();
-        assert_eq!(passages, chunks.len() as u64);
+        let Prepared { titles, passages, complete } = storage.prepare(dir.path()).await.unwrap();
+        assert!(complete && passages == chunks.len() as u64);
         (dir, storage, titles)
     }
 

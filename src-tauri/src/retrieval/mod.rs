@@ -11,6 +11,9 @@ use crate::storage::lance::Passage;
 
 /// Candidates taken from each of keyword and vector search.
 const CANDIDATES: usize = 30;
+/// Articles a question names that keyword search missed, and the passages taken from each.
+const NAMED_ARTICLES: usize = 2;
+const NAMED_PASSAGES: usize = 3;
 /// Passages from the user's own sources the reranker reads, on top of the library's
 /// `RERANK_CANDIDATES`: adding documents must never make library answers worse.
 const OWN_CANDIDATES: usize = 8;
@@ -193,18 +196,23 @@ fn keep_own(ranked: Vec<GroundedChunkResult>, top_k: usize, asked: bool) -> Vec<
 }
 
 async fn keyword_search(lib: &Library, query: &str, only: Option<&[u32]>) -> Vec<Passage> {
-    let found = lib.passages.search_text(query, CANDIDATES, only).await;
-    match found {
-        // The index leaves out words like "the" and "who", which are all some titles have.
-        Ok(hits) if hits.is_empty() && only.is_none() => {
-            lib.article(query.trim_matches(|c: char| !c.is_alphanumeric())).await.unwrap_or_default().into_iter().take(CANDIDATES).collect()
-        }
-        Ok(hits) => hits,
-        Err(e) => {
-            log::warn!("[Retrieval] keyword search failed: {}", e);
-            Vec::new()
-        }
+    let mut hits = lib.passages.search_text(query, CANDIDATES, only).await.unwrap_or_else(|e| {
+        log::warn!("[Retrieval] keyword search failed: {}", e);
+        Vec::new()
+    });
+    // The index leaves out words like "the", "who" and "a", which are all some titles have. So an
+    // article the question names, and keyword search missed, is put first.
+    let mut named = lib.titles.named_in(query).unwrap_or_default();
+    if hits.is_empty() && named.is_empty() {
+        named.extend(lib.titles.article_id(query.trim_matches(|c: char| !c.is_alphanumeric())).unwrap_or_default());
     }
+    named.retain(|id| only.map_or(true, |o| o.contains(id)) && !hits.iter().any(|h| h.article_id == *id));
+    for id in named.into_iter().take(NAMED_ARTICLES).rev() {
+        let start = lib.passages.article(id).await.unwrap_or_default();
+        hits.splice(0..0, start.into_iter().take(NAMED_PASSAGES));
+    }
+    hits.truncate(CANDIDATES);
+    hits
 }
 
 fn from_hit(hit: Passage, score: f32) -> GroundedChunkResult {
@@ -247,7 +255,10 @@ async fn library_candidates(
     let mut hits: HashMap<u64, Passage> = lexical.into_iter().map(|h| (h.chunk_id, h)).collect();
     // Passages only vector search found.
     let unread: Vec<u64> = fused.iter().map(|c| c.chunk_id).filter(|id| !hits.contains_key(id)).collect();
-    hits.extend(lib.passages.passages_by_id(&unread).await?.into_iter().map(|h| (h.chunk_id, h)));
+    match lib.passages.passages_by_id(&unread).await {
+        Ok(read) => hits.extend(read.into_iter().map(|h| (h.chunk_id, h))),
+        Err(e) => log::warn!("[Retrieval] some passages can't be read, going on without them: {}", e),
+    }
     if !pinned.is_empty() {
         for c in &mut fused {
             if hits.get(&c.chunk_id).map(|h| is_pinned(pinned, &h.article_title)).unwrap_or(false) {
@@ -325,6 +336,16 @@ mod tests {
     fn own_and_library_candidates_alternate() {
         let out = interleave(vec![passage(1, true, 0.0)], vec![passage(2, false, 0.0), passage(3, false, 0.0)]);
         assert_eq!(ids(&out), [1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn titles_made_of_common_words_are_found() {
+        let (_d, lib) = crate::library::tests::open_library(&["The Who", "Vitamin A", "Vitamin C", "It"]);
+        for (q, title) in [("Who are The Who?", "The Who"), ("vitamin A deficiency", "Vitamin A"), ("It", "It"), ("vitamin C", "Vitamin C")] {
+            let hits = keyword_search(&lib, q, None).await;
+            assert!(hits.iter().any(|h| h.article_title == title), "{}", q);
+        }
+        assert!(keyword_search(&lib, "Who are The Who?", Some(&[1])).await.is_empty());
     }
 
     #[tokio::test]
