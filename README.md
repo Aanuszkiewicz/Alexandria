@@ -46,7 +46,7 @@ cd Alexandria
 
 The script asks before installing any missing build tool (Node.js, Rust, Protocol Buffers), downloads the model engine and checks it against its published checksum, builds the app and puts it in Applications. The first build can take 10 to 20 minutes. Because the app is built on your own Mac, macOS opens it without a security warning.
 
-On first launch, Alexandria downloads its Wikipedia library (1 GB), suggests a language model that suits your Mac and lets you pick another.
+On first launch, Alexandria downloads its Wikipedia library (0.7 GB), suggests a language model that suits your Mac and lets you pick another.
 
 Once a day the app asks GitHub whether there's a new version and shows a notice if so (turn this off in **Settings → System**). To update, quit the app and run `git pull && ./install.sh`; your notes, chats and models are kept.
 
@@ -76,7 +76,7 @@ Wikipedia Large, every article in full, may follow if it can be made small enoug
 
 ## The library
 
-Alpha builds (`npm run build:alpha`) ship the library inside the app. Other builds download it on first run from [this repo's releases](https://github.com/Aanuszkiewicz/Alexandria/releases/tag/library-vital-en-v1) and check its SHA-256. To host another, see [docs/publishing-a-library.md](docs/publishing-a-library.md).
+Alpha builds (`npm run build:alpha`) ship the library inside the app. Other builds download it on first run from [this repo's releases](https://github.com/Aanuszkiewicz/Alexandria/releases/tag/library-vital-en-v1-r2) and check its SHA-256. To host another, see [docs/publishing-a-library.md](docs/publishing-a-library.md).
 
 **Licence:** the library is adapted from English Wikipedia and is released, vectors and index included, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). `attribution.tsv` credits each article: the revision used, and its history page, which lists the authors. The app's article view shows the same credit. The library is not affiliated with or endorsed by the Wikimedia Foundation.
 

@@ -199,7 +199,7 @@ cargo run --release --manifest-path src-tauri/Cargo.toml --example search_eval  
 | :--- | :--- | :--- |
 | **Network Boundary** | No telemetry or accounts. The app only connects to Hugging Face, for the search encoders and models you choose, and GitHub, for the library and a daily check for new versions (which can be turned off); source links open in your browser. Questions, notes and documents never leave the Mac | By design |
 | **Peak Runtime Memory** | $\le 11.0\text{ GB}$ on 16 GB Apple Silicon M5 baseline | Target, not yet measured (the Q4 script simulates the KV cache with a 1.2 GB buffer and checks swap; it doesn't run llama.cpp) |
-| **Disk Footprint** | Vital Articles library: 0.7 GB as packaged now (the keyword index is about 90 MB of it); 1.1 GB from the archive published before keyword search moved to LanceDB. Full-Wikipedia budget: $\le 16.0\text{ GB}$ | Measured for Vital Articles; full-Wikipedia budget untested |
+| **Disk Footprint** | Vital Articles library: 0.7 GB (the keyword index is about 90 MB of it). Full-Wikipedia budget: $\le 16.0\text{ GB}$ | Measured for Vital Articles; full-Wikipedia budget untested |
 | **Keyword Search** | The right passage in the top 30 | Measured with `search_eval` on the real library (293,101 passages, 300 model-written questions): keyword search alone has the exact source passage in its top 30 for 297 and first for 219, in about 40 ms; full search has it in the 6 it returns for 282. Keyword search with Tantivy, used before, managed 265 and 147 |
 | **Vector Recall** | $\ge 94\%$ MRR@10 retention at 256 dimensions | Measured: 99.1% (MRR@10 0.965 vs 0.974), nomic-embed on 20,000 Vital Articles passages with 300 model-written questions |
 

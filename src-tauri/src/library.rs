@@ -65,10 +65,10 @@ pub const DEFAULT_LIBRARY: RemoteLibrary = RemoteLibrary {
     id: "vital-en-v1",
     title: "Wikipedia Small",
     description: "The 10,000 most essential English articles, in full",
-    url: "https://github.com/Aanuszkiewicz/Alexandria/releases/download/library-vital-en-v1/vital-en-v1.tar",
+    url: "https://github.com/Aanuszkiewicz/Alexandria/releases/download/library-vital-en-v1-r2/vital-en-v1.tar",
     coming_soon: false,
-    size: 1_023_547_904,
-    sha256: "9b95eb9a3e9fc27b8fa7dd4b527a509aca359394159571792d19b6a84d32b862",
+    size: 705_387_008,
+    sha256: "202fa53b0a6e2195bece1177e7fc1a109950c330ea5c18c4ba29c073b3edb589",
 };
 
 /// Every article's introduction, plus the small library's articles in full. Not built yet: once the
