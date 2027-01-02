@@ -198,6 +198,14 @@ impl Library {
     fn open(lib: &InstalledLibrary) -> Result<Self, String> {
         let passages = crate::storage::lance::LanceStorage::new(lib.dir.join("corpus.lance"));
         let (titles, passage_count) = wait_for(passages.prepare(&lib.dir)).map_err(|e| format!("The library can't be opened. {}", e))?;
+        // Only now that the library works without it.
+        let old = lib.dir.join(OLD_INDEX);
+        if old.exists() {
+            match std::fs::remove_dir_all(&old) {
+                Ok(()) => log::info!("[Library] {}: removed the old keyword index", lib.id),
+                Err(e) => log::warn!("[Library] {}: couldn't remove the old keyword index: {}", lib.id, e),
+            }
+        }
         Ok(Self {
             id: lib.id.clone(),
             info: lib.info.clone(),
@@ -695,6 +703,28 @@ mod tests {
         assert!(damage(d).is_some());
         let lib = &installed(d)[0];
         assert!(Library::open(lib).is_err());
+    }
+
+    #[test]
+    fn upgrading_removes_the_old_index_only_once_the_library_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let old = d.join(OLD_INDEX);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("meta.json"), "{}").unwrap();
+        std::fs::create_dir_all(d.join("corpus.lance/chunks.lance")).unwrap();
+        assert!(Library::open(&installed(d)[0]).is_err());
+        assert!(old.join("meta.json").exists());
+
+        std::fs::remove_dir_all(d.join("corpus.lance")).unwrap();
+        let passage = crate::storage::WikiChunkRecord {
+            chunk_id: 1, article_id: 1, article_title: "Ice".into(), section_path: String::new(), stratum: 0, text: "Water freezes.".into(), vector: vec![0.1; 256],
+        };
+        let store = crate::storage::lance::LanceStorage::new(d.join("corpus.lance"));
+        wait_for(store.insert_chunks(&[passage])).unwrap();
+        let lib = Library::open(&installed(d)[0]).unwrap();
+        assert_eq!(lib.passage_count, 1);
+        assert!(!old.exists());
     }
 
     #[test]
