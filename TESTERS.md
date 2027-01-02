@@ -36,7 +36,7 @@ A **Set up Alexandria** window lists three things:
 
 | | Size | Where from |
 | :--- | :--- | :--- |
-| Wikipedia library | 1 GB | GitHub (included in `.dmg` builds) |
+| Wikipedia library | 0.7 GB | GitHub (included in `.dmg` builds) |
 | Search by meaning | ~640 MB | Hugging Face (public model files) |
 | Language model | ~3–17 GB depending on your Mac | Hugging Face (public model files) |
 

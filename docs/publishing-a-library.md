@@ -6,11 +6,11 @@ Alpha builds (`npm run build:alpha`) ship the library inside the app. Otherwise 
 
 ```bash
 cd data/dist
-gh release create library-vital-en-v1 vital-en-v1.tar vital-en-v1/attribution.tsv vital-en-v1/LICENSE \
+gh release create library-vital-en-v1-r2 vital-en-v1.tar vital-en-v1/attribution.tsv vital-en-v1/LICENSE \
     --latest=false --title "Library: Wikipedia Vital Articles (English)"
 ```
 
-`--latest=false` keeps library uploads from being taken for app releases. A larger library, such as full Wikipedia, needs a public Hugging Face dataset instead:
+Give a new build of a library a new tag (`-r2`, `-r3`) rather than replacing the old file: released versions of the app check for the exact file they were made with. `--latest=false` keeps library uploads from being taken for app releases. A larger library, such as full Wikipedia, needs a public Hugging Face dataset instead:
 
 ```bash
 pip install -U huggingface_hub && hf auth login
