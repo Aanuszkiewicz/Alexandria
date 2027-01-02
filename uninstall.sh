@@ -29,7 +29,7 @@ if there "$APP"; then
     REMOVE+=("$APP")
 fi
 for name in models encoders libraries downloads logs llama-server.log \
-            corpus.lance tantivy_index corpus_manifest.json library.json attribution.tsv LICENSE README.md; do
+            corpus.lance tantivy_index titles.sqlite corpus_manifest.json library.json attribution.tsv LICENSE README.md; do
     if there "$DATA/$name"; then REMOVE+=("$DATA/$name"); fi
 done
 if there "$LIBRARY/Caches/$ID"; then REMOVE+=("$LIBRARY/Caches/$ID"); fi

@@ -121,19 +121,21 @@ fn is_expected(q: &Question, p: &GroundedChunkResult) -> bool {
     (p.source_id.is_some() == (q.kind == "documents")) && q.sources.iter().any(|s| s.eq_ignore_ascii_case(&p.article_title))
 }
 
-fn check(questions: &[Question], docs: &Path) -> bool {
+async fn check(questions: &[Question], docs: &Path) -> bool {
     let lib = library::active().expect("no library installed");
     let mut ok = true;
     for q in questions.iter().filter(|q| !q.sources.is_empty()) {
         let text: String = if q.kind == "documents" {
             std::fs::read_to_string(docs.join(format!("{}.md", q.sources[0]))).unwrap_or_default()
         } else {
-            q.sources
-                .iter()
-                .flat_map(|t| lib.index.get_article_chunks_by_title(t).unwrap_or_default())
-                .map(|h| h.text)
-                .collect::<Vec<_>>()
-                .join("\n")
+            let mut text = String::new();
+            for title in &q.sources {
+                for passage in lib.article(title).await.unwrap_or_default() {
+                    text.push_str(&passage.text);
+                    text.push('\n');
+                }
+            }
+            text
         };
         for group in &q.facts {
             if !states_facts(&text, std::slice::from_ref(group)) {
@@ -149,7 +151,7 @@ fn check(questions: &[Question], docs: &Path) -> bool {
 /// A data folder of its own that borrows the real library, models and encoders.
 fn prepare(real: &Path, run: &Path) {
     std::fs::create_dir_all(run).unwrap();
-    for name in ["bin", "models", "encoders", "libraries", "corpus.lance", "tantivy_index", "corpus_manifest.json", "library.json", "attribution.tsv"] {
+    for name in ["bin", "models", "encoders", "libraries", "corpus.lance", "corpus_manifest.json", "library.json", "attribution.tsv"] {
         let link = run.join(name);
         if real.join(name).exists() && std::fs::symlink_metadata(&link).is_err() {
             std::os::unix::fs::symlink(real.join(name), link).unwrap();
@@ -170,7 +172,7 @@ async fn main() {
     let text = std::fs::read_to_string(eval.join("answers.jsonl")).expect("data/eval/answers.jsonl");
     let mut questions: Vec<Question> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).expect("bad question")).collect();
     if args.iter().any(|a| a == "--check") {
-        std::process::exit(if check(&questions, &eval.join("docs")) { 0 } else { 1 });
+        std::process::exit(if check(&questions, &eval.join("docs")).await { 0 } else { 1 });
     }
     if let Some(p) = value("--only") {
         questions.retain(|q| q.id.starts_with(&p));

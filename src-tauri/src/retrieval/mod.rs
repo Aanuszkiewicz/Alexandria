@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::GroundedChunkResult;
 use crate::library::Library;
 use crate::sources::{self, SearchPriority};
-use crate::storage::tantivy::TantivyHit;
+use crate::storage::lance::Passage;
 
 /// Candidates taken from each of keyword and vector search.
 const CANDIDATES: usize = 30;
@@ -77,14 +77,15 @@ pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String>
     // 1. Keyword search and query embedding, side by side.
     // In a restricted search both look inside the chosen articles only: their passages rarely make
     // the whole library's top 30.
-    let lexical = {
-        let (lib, q, pinned) = (library.clone(), query.clone(), pinned.clone());
-        blocking(move || {
-            let Some(l) = lib else { return (Vec::new(), None) };
-            let only: Option<Vec<u32>> =
-                restrict.then(|| pinned.iter().filter_map(|t| l.index.article_id_by_title(t).unwrap_or_default()).collect());
-            (l.index.search_bm25_in(&q, CANDIDATES, only.as_deref()).unwrap_or_default(), only)
-        })
+    let only: Option<Vec<u32>> = match &library {
+        Some(l) if restrict => Some(pinned.iter().filter_map(|t| l.titles.article_id(t).unwrap_or_default()).collect()),
+        _ => None,
+    };
+    let lexical = async {
+        match &library {
+            Some(l) => keyword_search(l, &query, only.as_deref()).await,
+            None => Vec::new(),
+        }
     };
     let wants_vector = encoders::is_installed(&encoders::EMBEDDER)
         && (has_own || library.as_ref().map(|l| l.vectors_match).unwrap_or(false));
@@ -93,7 +94,6 @@ pub async fn search(req: Search<'_>) -> Result<Vec<GroundedChunkResult>, String>
         blocking(move || wants_vector.then(|| encoders::embed_query(&q)))
     };
     let (lexical, embedding) = tokio::join!(lexical, embedding);
-    let (lexical, only) = lexical.unwrap_or_default();
     let query_vector = match embedding {
         Ok(Some(Ok(v))) => Some(v),
         Ok(Some(Err(e))) | Err(e) => {
@@ -192,7 +192,22 @@ fn keep_own(ranked: Vec<GroundedChunkResult>, top_k: usize, asked: bool) -> Vec<
     ranked.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, c)| c).collect()
 }
 
-fn from_hit(hit: TantivyHit, score: f32) -> GroundedChunkResult {
+async fn keyword_search(lib: &Library, query: &str, only: Option<&[u32]>) -> Vec<Passage> {
+    let found = lib.passages.search_text(query, CANDIDATES, only).await;
+    match found {
+        // The index leaves out words like "the" and "who", which are all some titles have.
+        Ok(hits) if hits.is_empty() && only.is_none() => {
+            lib.article(query.trim_matches(|c: char| !c.is_alphanumeric())).await.unwrap_or_default().into_iter().take(CANDIDATES).collect()
+        }
+        Ok(hits) => hits,
+        Err(e) => {
+            log::warn!("[Retrieval] keyword search failed: {}", e);
+            Vec::new()
+        }
+    }
+}
+
+fn from_hit(hit: Passage, score: f32) -> GroundedChunkResult {
     GroundedChunkResult {
         chunk_id: hit.chunk_id,
         article_id: hit.article_id,
@@ -207,7 +222,7 @@ fn from_hit(hit: TantivyHit, score: f32) -> GroundedChunkResult {
 
 async fn library_candidates(
     lib: &Arc<Library>,
-    lexical: Vec<TantivyHit>,
+    lexical: Vec<Passage>,
     query_vector: Option<&[f32]>,
     pinned: &Arc<[String]>,
     // Search only these articles.
@@ -216,8 +231,8 @@ async fn library_candidates(
     // Vectors only mean something when the library was built with our embedder.
     let dense = match query_vector.filter(|_| lib.vectors_match) {
         Some(v) => match &only {
-            Some(ids) => lib.vectors.search_knn_in(v, CANDIDATES, ids).await,
-            None => lib.vectors.search_knn(v, CANDIDATES).await,
+            Some(ids) => lib.passages.search_knn_in(v, CANDIDATES, ids).await,
+            None => lib.passages.search_knn(v, CANDIDATES).await,
         }
         .unwrap_or_else(|e| {
             log::warn!("[Retrieval] vector search failed, keyword search only: {}", e);
@@ -229,47 +244,38 @@ async fn library_candidates(
     let dense_ranks: Vec<(u64, usize)> = dense.iter().enumerate().map(|(i, (id, _))| (*id, i + 1)).collect();
     let mut fused = rrf::calculate_rrf(&dense_ranks, &lexical_ranks);
 
-    let (lib, pinned, restrict) = (lib.clone(), pinned.clone(), only.is_some());
-    blocking(move || {
-        let mut hits: HashMap<u64, TantivyHit> = lexical.into_iter().map(|h| (h.chunk_id, h)).collect();
-        // Passages only vector search found: read them from the text index, which looks ids up
-        // directly (the vector table would scan every row).
-        for c in &fused {
-            if !hits.contains_key(&c.chunk_id) {
-                if let Ok(Some(h)) = lib.index.get_chunk_by_id(c.chunk_id) {
-                    hits.insert(c.chunk_id, h);
+    let mut hits: HashMap<u64, Passage> = lexical.into_iter().map(|h| (h.chunk_id, h)).collect();
+    // Passages only vector search found.
+    let unread: Vec<u64> = fused.iter().map(|c| c.chunk_id).filter(|id| !hits.contains_key(id)).collect();
+    hits.extend(lib.passages.passages_by_id(&unread).await?.into_iter().map(|h| (h.chunk_id, h)));
+    if !pinned.is_empty() {
+        for c in &mut fused {
+            if hits.get(&c.chunk_id).map(|h| is_pinned(pinned, &h.article_title)).unwrap_or(false) {
+                c.rrf_score += 0.05; // Pinned boost per [[dual-path-hybrid-search]]
+            }
+        }
+        fused.sort_by(|a, b| b.rrf_score.total_cmp(&a.rrf_score));
+    }
+    let restrict = only.is_some();
+    let mut out: Vec<GroundedChunkResult> = fused
+        .into_iter()
+        .filter_map(|c| hits.remove(&c.chunk_id).map(|h| from_hit(h, c.rrf_score)))
+        .filter(|c| !restrict || is_pinned(pinned, &c.article_title))
+        .take(40)
+        .collect();
+    // Without vectors, a question that shares no words with the articles finds little: fill up
+    // from their beginnings.
+    if restrict && out.len() < RESTRICTED_CANDIDATES {
+        let mut seen: HashSet<u64> = out.iter().map(|c| c.chunk_id).collect();
+        for title in pinned.iter() {
+            for hit in lib.article(title).await.unwrap_or_default().into_iter().take(60) {
+                if seen.insert(hit.chunk_id) {
+                    out.push(from_hit(hit, 0.0));
                 }
             }
         }
-        if !pinned.is_empty() {
-            for c in &mut fused {
-                if hits.get(&c.chunk_id).map(|h| is_pinned(&pinned, &h.article_title)).unwrap_or(false) {
-                    c.rrf_score += 0.05; // Pinned boost per [[dual-path-hybrid-search]]
-                }
-            }
-            fused.sort_by(|a, b| b.rrf_score.total_cmp(&a.rrf_score));
-        }
-        let mut out: Vec<GroundedChunkResult> = fused
-            .into_iter()
-            .filter_map(|c| hits.remove(&c.chunk_id).map(|h| from_hit(h, c.rrf_score)))
-            .filter(|c| !restrict || is_pinned(&pinned, &c.article_title))
-            .take(40)
-            .collect();
-        // Without vectors, a question that shares no words with the articles finds little: fill up
-        // from their beginnings.
-        if restrict && out.len() < RESTRICTED_CANDIDATES {
-            let mut seen: HashSet<u64> = out.iter().map(|c| c.chunk_id).collect();
-            for title in pinned.iter() {
-                for hit in lib.index.get_article_chunks_by_title(title).unwrap_or_default().into_iter().take(60) {
-                    if seen.insert(hit.chunk_id) {
-                        out.push(from_hit(hit, 0.0));
-                    }
-                }
-            }
-        }
-        out
-    })
-    .await
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

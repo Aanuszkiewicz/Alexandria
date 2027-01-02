@@ -7,7 +7,7 @@
 //! appears in the list like a downloaded one.
 //!
 //! A library is one `.tar` (built by `examples/package_library.rs`) that unpacks to
-//! `corpus.lance/`, `tantivy_index/`, `corpus_manifest.json`, `library.json`, `attribution.tsv`,
+//! `corpus.lance/`, `titles.sqlite`, `corpus_manifest.json`, `library.json`, `attribution.tsv`,
 //! `LICENSE` and `README.md`. [`install`] takes it from inside the app (alpha builds bundle it) or
 //! downloads it (resumable), checks its size and SHA-256, unpacks it, validates it, then moves it
 //! into place.
@@ -23,7 +23,10 @@ use sha2::{Digest, Sha256};
 use crate::retrieval::encoders;
 
 /// Bumped when the archive layout changes in a way older apps can't read.
-pub const LIBRARY_FORMAT: u32 = 1;
+/// 2: keyword search in `corpus.lance`, no `tantivy_index/`. Format 1 is upgraded when opened.
+pub const LIBRARY_FORMAT: u32 = 2;
+/// Format 1's keyword index, unused since format 2.
+const OLD_INDEX: &str = "tantivy_index";
 
 /// `library.json`: what a library is. Written by the packager, shown in the app.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,9 +102,10 @@ pub fn find(id: &str) -> Option<&'static RemoteLibrary> {
 }
 
 /// Files a library consists of.
-const LIBRARY_ENTRIES: [&str; 7] = [
+const LIBRARY_ENTRIES: [&str; 8] = [
     "corpus.lance",
-    "tantivy_index",
+    OLD_INDEX,
+    crate::storage::titles::TITLES_FILE,
     "corpus_manifest.json",
     "library.json",
     "attribution.tsv",
@@ -157,7 +161,7 @@ pub struct InstalledLibrary {
 
 /// Every library on disk. Reads only small metadata files.
 pub fn installed(data_dir: &Path) -> Vec<InstalledLibrary> {
-    let present = |d: &Path| d.join("tantivy_index").join("meta.json").exists();
+    let present = |d: &Path| d.join("corpus.lance").join("chunks.lance").is_dir();
     let mut out: Vec<InstalledLibrary> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(libraries_dir(data_dir)) {
         for dir in entries.flatten().map(|e| e.path()).filter(|d| present(d)) {
@@ -177,13 +181,14 @@ pub fn installed(data_dir: &Path) -> Vec<InstalledLibrary> {
     out
 }
 
-/// An open library: index, vectors and credits, ready to search.
+/// An open library: passages, titles and credits, ready to search.
 pub struct Library {
     pub id: String,
     pub dir: PathBuf,
     pub info: Option<LibraryInfo>,
-    pub index: crate::storage::tantivy::TantivySearcher,
-    pub vectors: crate::storage::lance::LanceStorage,
+    pub passages: crate::storage::lance::LanceStorage,
+    pub titles: crate::storage::titles::Titles,
+    pub passage_count: u64,
     /// The vectors came from the embedder this app uses, so search by meaning works.
     pub vectors_match: bool,
     attribution: OnceLock<HashMap<String, ArticleAttribution>>,
@@ -191,23 +196,38 @@ pub struct Library {
 
 impl Library {
     fn open(lib: &InstalledLibrary) -> Result<Self, String> {
-        if let Some(problem) = damage(&lib.dir) {
-            return Err(problem);
-        }
+        let passages = crate::storage::lance::LanceStorage::new(lib.dir.join("corpus.lance"));
+        let (titles, passage_count) = wait_for(passages.prepare(&lib.dir)).map_err(|e| format!("The library can't be opened. {}", e))?;
         Ok(Self {
             id: lib.id.clone(),
             info: lib.info.clone(),
-            index: crate::storage::tantivy::TantivySearcher::open_or_create(lib.dir.join("tantivy_index"))?,
-            vectors: crate::storage::lance::LanceStorage::new(lib.dir.join("corpus.lance")),
+            passages,
+            titles,
+            passage_count,
             vectors_match: encoders::corpus_vectors_match(&lib.dir),
             dir: lib.dir.clone(),
             attribution: OnceLock::new(),
         })
     }
 
+    /// Every passage of the article with this title, in reading order; none if there isn't one.
+    pub async fn article(&self, title: &str) -> Result<Vec<crate::storage::lance::Passage>, String> {
+        match self.titles.article_id(title)? {
+            Some(id) => self.passages.article(id).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
     pub fn title(&self) -> String {
         display_title(&self.id, self.info.as_ref())
     }
+}
+
+/// Run `work` to the end from ordinary code, wherever it's called.
+fn wait_for<T: Send>(work: impl std::future::Future<Output = T> + Send) -> T {
+    let runtime = crate::storage::lance::runtime();
+    // On a thread of its own: the caller may be running on a runtime, where blocking panics.
+    std::thread::scope(|s| s.spawn(|| runtime.block_on(work)).join()).unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
 
 /// The catalog's title, so a downloaded library is named as the app names it now, else the
@@ -280,16 +300,16 @@ pub fn remove(id: &str) -> Result<(), String> {
 
 /// Why the library in `data_dir` can't be used, if it can't. `None` when it's fine or absent.
 pub fn damage(data_dir: &Path) -> Option<String> {
-    let index = data_dir.join("tantivy_index");
-    if !index.join("meta.json").exists() {
+    let dir = data_dir.join("corpus.lance");
+    if !dir.is_dir() {
         return None;
     }
-    if !data_dir.join("corpus.lance").is_dir() {
-        return Some("The library's passage store is missing.".into());
+    let passages = crate::storage::lance::LanceStorage::new(dir);
+    match wait_for(async { passages.table().await.map(|t| t.is_some()) }) {
+        Ok(true) => None,
+        Ok(false) => Some("The library has no passages.".into()),
+        Err(e) => Some(format!("The library is damaged ({}).", e)),
     }
-    crate::storage::tantivy::TantivySearcher::open_or_create(&index)
-        .err()
-        .map(|e| format!("The library's search index is damaged ({}).", e))
 }
 
 /// `library.json` of the installed library. `None` for a locally built development library.
@@ -490,6 +510,8 @@ async fn install_inner(lib: &RemoteLibrary) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())??;
     validate(&staged)?;
+    // Fresh from a format 1 archive, and nothing reads it.
+    let _ = std::fs::remove_dir_all(staged.join(OLD_INDEX));
     swap_into_place(&staged, &libraries_dir(&data_dir).join(lib.id), &work)?;
     // An earlier version of the app kept this library directly in the data dir: that copy is
     // now replaced.
@@ -610,7 +632,7 @@ fn validate(staged: &Path) -> Result<(), String> {
     if manifest.embedding_model != encoders::EMBEDDER.id {
         return Err(format!("The library was built with {}, which this app can't search.", manifest.embedding_model));
     }
-    if !staged.join("tantivy_index").join("meta.json").exists() || !staged.join("corpus.lance").is_dir() {
+    if !staged.join("corpus.lance").join("chunks.lance").is_dir() {
         return Err("The library is incomplete.".into());
     }
     Ok(())
@@ -661,9 +683,8 @@ mod tests {
     fn damaged_index_counts_as_not_installed() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        std::fs::create_dir_all(d.join("tantivy_index")).unwrap();
-        std::fs::write(d.join("tantivy_index/meta.json"), "not json").unwrap();
-        std::fs::create_dir_all(d.join("corpus.lance")).unwrap();
+        std::fs::create_dir_all(d.join("corpus.lance/chunks.lance/_versions")).unwrap();
+        std::fs::write(d.join("corpus.lance/chunks.lance/_versions/1.manifest"), "not a manifest").unwrap();
         encoders::write_manifest(d, &encoders::CorpusManifest {
             embedding_model: encoders::EMBEDDER.id.into(),
             embedding_dim: 256,
@@ -696,11 +717,9 @@ mod tests {
     fn finds_libraries_in_the_data_dir_and_in_their_own_folders() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        for sub in ["", "libraries/full-en-v1", "libraries/half-copied"] {
-            std::fs::create_dir_all(d.join(sub).join("tantivy_index")).unwrap();
+        for sub in ["corpus.lance/chunks.lance", "libraries/full-en-v1/corpus.lance/chunks.lance", "libraries/half-copied/corpus.lance"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
         }
-        std::fs::write(d.join("tantivy_index/meta.json"), "{}").unwrap();
-        std::fs::write(d.join("libraries/full-en-v1/tantivy_index/meta.json"), "{}").unwrap();
         let ids: Vec<String> = installed(d).into_iter().map(|l| l.id).collect();
         assert_eq!(ids, ["local", "full-en-v1"]);
     }

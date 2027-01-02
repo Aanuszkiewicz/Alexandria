@@ -74,6 +74,7 @@ dist-alpha/
 # Installed library metadata (unpacked from the library archive)
 data/libraries/
 data/library.json
+data/titles.sqlite
 data/attribution.tsv
 data/LICENSE
 data/README.md

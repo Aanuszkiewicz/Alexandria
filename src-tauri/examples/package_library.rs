@@ -7,9 +7,9 @@
 //! ```
 //!
 //! Works on a staging copy (the live data dir is never modified):
-//! 1. copies `corpus.lance`, `tantivy_index`, `corpus_manifest.json`;
+//! 1. copies `corpus.lance` and `corpus_manifest.json`, and builds any index the copy lacks;
 //! 2. prunes LanceDB's superseded versions (~500 MB of dead fragments after compaction);
-//! 3. checks passage counts agree across LanceDB, Tantivy and the manifest;
+//! 3. checks passage counts agree between LanceDB and the manifest;
 //! 4. adds what CC BY-SA 4.0 requires of a redistributed Wikipedia adaptation:
 //!    per-article attribution (`attribution.tsv`: title, revision, source and history URLs),
 //!    the licence notice (`LICENSE`), and a statement of changes (`README.md`, which is also the
@@ -23,7 +23,6 @@ use std::path::{Path, PathBuf};
 use alexandria_lib::library::{LibraryInfo, LIBRARY_FORMAT};
 use alexandria_lib::retrieval::encoders;
 use alexandria_lib::storage::lance::{LanceStorage, TABLE_NAME};
-use alexandria_lib::storage::tantivy::TantivySearcher;
 use sha2::{Digest, Sha256};
 
 struct Args {
@@ -117,9 +116,10 @@ async fn run() -> Result<(), String> {
     // 1. Copy.
     println!("Copying library into {:?}...", stage);
     copy_dir(&args.data_dir.join("corpus.lance"), &stage.join("corpus.lance")).map_err(|e| e.to_string())?;
-    copy_dir(&args.data_dir.join("tantivy_index"), &stage.join("tantivy_index")).map_err(|e| e.to_string())?;
     let manifest = encoders::read_manifest(&args.data_dir).ok_or("data dir has no corpus_manifest.json")?;
     encoders::write_manifest(&stage, &manifest)?;
+
+    let (_, lance_rows) = LanceStorage::new(stage.join("corpus.lance")).prepare(&stage).await?;
 
     // 2. Prune superseded LanceDB versions. Safe: nothing else has the staging copy open.
     println!("Pruning old LanceDB versions...");
@@ -138,19 +138,10 @@ async fn run() -> Result<(), String> {
     }
 
     // 3. Consistency.
-    let lance_rows = {
-        let db = LanceStorage::new(stage.join("corpus.lance")).connect().await?;
-        let table = db.open_table(TABLE_NAME).execute().await.map_err(|e| e.to_string())?;
-        table.count_rows(None).await.map_err(|e| e.to_string())? as u64
-    };
-    let tantivy_docs = TantivySearcher::open_or_create(stage.join("tantivy_index"))?.num_docs();
-    if lance_rows != manifest.chunk_count || tantivy_docs != manifest.chunk_count {
-        return Err(format!(
-            "Passage counts disagree: lance {}, tantivy {}, manifest {}",
-            lance_rows, tantivy_docs, manifest.chunk_count
-        ));
+    if lance_rows != manifest.chunk_count {
+        return Err(format!("Passage counts disagree: lance {}, manifest {}", lance_rows, manifest.chunk_count));
     }
-    println!("  {} passages in LanceDB, Tantivy and the manifest", lance_rows);
+    println!("  {} passages in LanceDB and the manifest", lance_rows);
 
     // 4a. Per-article attribution.
     let file = std::fs::File::open(&args.raw).map_err(|e| format!("Opening {:?}: {}", args.raw, e))?;
@@ -338,8 +329,8 @@ affiliated with the Wikimedia Foundation.
 
 `{id}.tar` unpacks to `{id}/`:
 
-- `corpus.lance/`: LanceDB table `chunks` (passage text, article and section, 256-dim vector) with an IVF-SQ index
-- `tantivy_index/`: BM25 full-text index over the same passages
+- `corpus.lance/`: LanceDB table `chunks` (passage text, article and section, 256-dim vector) with an IVF-SQ vector index, a BM25 keyword index and id indexes
+- `titles.sqlite`: article titles, for lookup and autocomplete
 - `corpus_manifest.json`, `library.json`: what built the library
 - `attribution.tsv`: one row per article, with title, revision id, link to that revision, and link to its history (authors)
 - `LICENSE`, `README.md`
