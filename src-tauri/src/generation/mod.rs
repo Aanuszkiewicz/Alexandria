@@ -1,6 +1,7 @@
 //! OpenAI-compatible chat client for the local inference engine (llama-server, Ollama, LM Studio).
 //! Streaming protocol: `knowledge_base/generation/llm-streaming-and-ipc-protocol.md`.
 
+pub mod audit;
 pub mod prompt;
 
 use std::collections::HashMap;
@@ -31,6 +32,13 @@ static REQUESTS: Mutex<Option<HashMap<String, watch::Sender<bool>>>> = Mutex::ne
 
 /// The engine answers one question at a time; others wait here in order.
 static TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Questions waiting for their turn. The answer check steps aside while there are any.
+static WAITING: std::sync::LazyLock<watch::Sender<usize>> = std::sync::LazyLock::new(|| watch::channel(0).0);
+
+/// Held by tests that take turns, which would otherwise wait for each other.
+#[cfg(test)]
+pub(crate) static TURN_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Registered for as long as its answer is being written.
 pub struct Request {
@@ -74,8 +82,21 @@ pub async fn take_turn(sink: &dyn EventSink) -> Option<tokio::sync::SemaphorePer
     if let Ok(p) = TURN.try_acquire() {
         return Some(p);
     }
+    struct Waiting;
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            WAITING.send_modify(|n| *n -= 1);
+        }
+    }
+    WAITING.send_modify(|n| *n += 1);
+    let _waiting = Waiting;
+    let mut turn = std::pin::pin!(TURN.acquire());
+    // An answer check lets go at once, which isn't worth mentioning.
+    if let Ok(p) = tokio::time::timeout(Duration::from_millis(250), &mut turn).await {
+        return p.ok();
+    }
     sink.emit(StreamEvent::Status("queued".into()));
-    TURN.acquire().await.ok()
+    turn.await.ok()
 }
 
 /// Events sent to the UI over the Tauri channel, serialized as `{"t": "...", "v": "..."}`.
@@ -312,21 +333,7 @@ impl LlamaClient {
 
     /// Non-streaming completion. Returns the answer content with any inline reasoning removed.
     pub async fn chat(&self, messages: &[ChatTurnMessage], opts: &GenerationOptions) -> Result<String, String> {
-        let url = format!("{}/v1/chat/completions", self.base_url);
-        let res = self
-            .http_client
-            .post(&url)
-            .bearer_auth(self.key.as_deref().unwrap_or("local"))
-            .timeout(Duration::from_secs(600))
-            .json(&self.payload(messages, opts, false))
-            .send()
-            .await
-            .map_err(|e| format!("Could not reach the local model: {}", e))?;
-        let status = res.status();
-        let body: serde_json::Value = res.json().await.map_err(|e| format!("Bad response from model: {}", e))?;
-        if !status.is_success() {
-            return Err(format!("Model returned {}: {}", status, body));
-        }
+        let body = self.complete(&self.payload(messages, opts, false)).await?;
         let text = body.pointer("/choices/0/message/content").and_then(|v| v.as_str()).unwrap_or("");
         let mut filter = ThinkFilter::default();
         let mut answer = String::new();
@@ -336,6 +343,33 @@ impl LlamaClient {
             }
         }
         Ok(answer.trim().to_string())
+    }
+
+    /// How sure the model is that its one-word answer is "yes", from 0 to 1.
+    pub async fn yes_probability(&self, messages: &[ChatTurnMessage], opts: &GenerationOptions) -> Result<f64, String> {
+        let mut payload = self.payload(messages, opts, false);
+        payload["logprobs"] = serde_json::json!(true);
+        payload["top_logprobs"] = serde_json::json!(10);
+        audit::yes_share(&self.complete(&payload).await?).ok_or_else(|| "The model didn't answer yes or no.".into())
+    }
+
+    async fn complete(&self, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let url = format!("{}/v1/chat/completions", self.base_url);
+        let res = self
+            .http_client
+            .post(&url)
+            .bearer_auth(self.key.as_deref().unwrap_or("local"))
+            .timeout(Duration::from_secs(600))
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach the local model: {}", e))?;
+        let status = res.status();
+        let body: serde_json::Value = res.json().await.map_err(|e| format!("Bad response from model: {}", e))?;
+        if !status.is_success() {
+            return Err(format!("Model returned {}: {}", status, body));
+        }
+        Ok(body)
     }
 
     /// Stream a completion to `sink`. Returns the final answer text (reasoning excluded).

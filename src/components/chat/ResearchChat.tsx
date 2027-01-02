@@ -6,11 +6,13 @@ import {
 import { ChatMessage, ChatSummary, CitationEvidence, EngineStatus, NotebookSummary, PinnedSource, SourceScope } from '../../types';
 import { chatStore, draftKey, selectAttachments, useChats } from '../../lib/chatStore';
 import { ChatSwitcher } from './ChatSwitcher';
+import { AnswerStatusLine, CheckedText } from './AnswerCheck';
 import { ContextMeter } from './ContextMeter';
 import { ModelMenu } from './ModelMenu';
 import { MarkdownMathView } from '../common/MarkdownMathView';
 import { IconButton, Tip } from '../common/Tooltip';
 import { DragPayload, endDrag, hasFiles, isInternalDrag, readDrop } from '../../lib/dnd';
+import { markAnswer } from '../../lib/answerCheck';
 import { trimNotices } from '../../lib/contextUse';
 import { citedIndices, splitThinking, stripCitations } from '../../lib/citations';
 import { formatSectionPath } from '../evidence/SourceNoteCanvas';
@@ -80,6 +82,8 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
     try { await chatStore.makeNote(activeThreadId, messageId); } catch { /* the app already said that saving failed */ }
   });
   const onCitationClick = useStable(props.onCitationClick);
+  const onStopCheck = useStable((messageId: string) => chatStore.stopCheck(messageId));
+  const onUndoFix = useStable((messageId: string, i: number) => { if (activeThreadId) void chatStore.undoFix(activeThreadId, messageId, i); });
   const onOpenModels = useStable(props.onOpenModels);
   const onNewThread = () => { chatStore.open(null); inputRef.current?.focus(); };
   const onRegenerate = useStable(() => {
@@ -270,6 +274,8 @@ export const ResearchChat: React.FC<ResearchChatProps> = (props) => {
                   onNewNote={onNewNote}
                   onOpenNote={onOpenNote}
                   onUndoNote={onUndoNote}
+                  onStopCheck={onStopCheck}
+                  onUndoFix={onUndoFix}
                   onRegenerate={onRegenerate}
                   onOpenModels={onOpenModels}
                 />
@@ -467,9 +473,11 @@ const AssistantMessage: React.FC<{
   onNewNote: (messageId: string) => void;
   onOpenNote: (id: string) => void;
   onUndoNote: (id: string, savedAt: string) => void;
+  onStopCheck: (messageId: string) => void;
+  onUndoFix: (messageId: string, sentence: number) => void;
   onRegenerate: () => void;
   onOpenModels: () => void;
-}> = memo(({ message, isLast, isGenerating, evidenceRegistry, onCitationClick, onInsert, onNewNote, onOpenNote, onUndoNote, onRegenerate, onOpenModels }) => {
+}> = memo(({ message, isLast, isGenerating, evidenceRegistry, onCitationClick, onInsert, onNewNote, onOpenNote, onUndoNote, onStopCheck, onUndoFix, onRegenerate, onOpenModels }) => {
   const [showThinking, setShowThinking] = useState(false);
   const [showAllSources, setShowAllSources] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -542,12 +550,6 @@ const AssistantMessage: React.FC<{
 
       {!streaming && !answer && (!reasoning || message.interrupted) && <p className="text-xs italic text-studio-muted">{message.interrupted ? 'This answer was cut short.' : 'Stopped.'}{isLast && <> <button onClick={onRegenerate} className="not-italic text-studio-accent-fg hover:underline">Try again</button></>}</p>}
 
-      {message.noMatches && (
-        <div className="mb-2 inline-flex items-center gap-1 rounded-md bg-studio-card px-1.5 py-0.5 text-2xs text-studio-muted">
-          <Library className="h-3 w-3" /> No matching sources
-        </div>
-      )}
-
       {notices.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1">
           {notices.map((n) => (
@@ -572,7 +574,15 @@ const AssistantMessage: React.FC<{
 
       {answer && !textHidden && (
         <div className="select-text">
-          <MarkdownMathView content={answer} evidenceRegistry={registry} onCitationClick={onCitationClick} compact />
+          <MarkdownMathView
+            content={streaming ? answer : markAnswer(answer, message.check)}
+            evidenceRegistry={registry}
+            onCitationClick={onCitationClick}
+            renderChecked={(i, children) => (
+              <CheckedText sentence={message.check!.sentences[i]} evidence={registry} onOpen={onCitationClick} onUndo={() => onUndoFix(message.id, i)}>{children}</CheckedText>
+            )}
+            compact
+          />
           {streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-studio-accent align-middle" />}
         </div>
       )}
@@ -580,6 +590,8 @@ const AssistantMessage: React.FC<{
       {!streaming && answer && message.interrupted && (
         <p className="mt-1 text-2xs italic text-studio-muted">This answer was cut short.{isLast && <> <button onClick={onRegenerate} className="not-italic text-studio-accent-fg hover:underline">Try again</button></>}</p>
       )}
+
+      {!streaming && answer && <AnswerStatusLine message={message} onStop={onStopCheck} />}
 
       {!streaming && !textHidden && shownSources.length > 0 && (
         <div className="mt-2.5 space-y-0.5">
@@ -630,11 +642,9 @@ const AssistantMessage: React.FC<{
               <RotateCcw className="h-3.5 w-3.5" />
             </IconButton>
           )}
-          {(message.mode === 'direct' || message.model) && (
-            <Tip label={message.mode === 'direct' ? 'Answered from model knowledge, not your library' : 'Model that wrote this answer'} side="top">
-              <span className="ml-1 flex items-center gap-1 text-2xs text-studio-muted">
-                {message.mode === 'direct' && <Sparkles className="h-3 w-3" />} {message.model ?? 'Model'}
-              </span>
+          {message.model && (
+            <Tip label="Model that wrote this answer" side="top">
+              <span className="ml-1 text-2xs text-studio-muted">{message.model}</span>
             </Tip>
           )}
         </div>

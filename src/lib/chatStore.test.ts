@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   searchCorpus: vi.fn(), streamChat: vi.fn(), cancelGeneration: vi.fn(), saveThread: vi.fn(async () => {}), setSetting: vi.fn(async () => {}),
+  getSetting: vi.fn(async (): Promise<string | null> => 'off'), checkSentence: vi.fn(), fixSentence: vi.fn(),
 }));
 vi.mock('../services/tauri', () => ({ api }));
 import { chatStore } from './chatStore';
@@ -137,4 +138,90 @@ it('keeps context use with the answer, with the real counts once known', async (
   answers('Hi', (h) => { h.onContext(use); h.onUsage({ prompt: 5, answer: 1 }); });
   await ask('Tell me about Rome');
   expect(last().context).toEqual({ ...use, counted: { prompt: 5, answer: 1 } });
+});
+
+describe('checking an answer', () => {
+  const settled = () => vi.waitFor(() => expect(last().check?.state).not.toBe('running'));
+  beforeEach(() => { api.getSetting.mockResolvedValue(null); api.checkSentence.mockReset(); api.fixSentence.mockReset(); });
+
+  it('corrects what the source contradicts, keeps the citation, and can be undone', async () => {
+    api.checkSentence.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    api.fixSentence.mockResolvedValueOnce('Rome fell in 476.');
+    answers('Rome is old [1]. Rome fell in 467 [1].');
+    await ask('Tell me about Rome');
+    expect(chatStore.get().running).toEqual({}); // the chat is free while the pass runs
+    await settled();
+    expect(api.checkSentence.mock.calls[1].slice(1)).toEqual(['Rome fell in 467.', [expect.objectContaining({ chunkId: 'c1' })]]);
+    expect(last().content).toMatch(/^Rome is old \[\d\]\. Rome fell in 476 \[\d\]\.$/);
+    expect(last().check?.sentences.map((s) => s.verdict)).toEqual(['ok', 'fixed']);
+    await chatStore.undoFix(thread().id, last().id, 1);
+    expect(last().content).toContain('fell in 467 [');
+    expect(last().check?.sentences[1]).toMatchObject({ verdict: 'uncertain' });
+  });
+
+  it('only marks what it cannot correct', async () => {
+    api.checkSentence.mockResolvedValue(false);
+    api.fixSentence.mockResolvedValue(null);
+    answers('Rome is old [1].');
+    await ask('How old is Rome?');
+    await settled();
+    expect(last().content).toMatch(/^Rome is old \[\d\]\.$/);
+    expect(last().check?.sentences[0].verdict).toBe('uncertain');
+  });
+
+  it('saves a requested note after the pass, with the corrected text', async () => {
+    api.checkSentence.mockResolvedValue(false);
+    api.fixSentence.mockResolvedValue('Rome is ancient.');
+    answers('Rome is new [1].');
+    await ask('Create a note on Rome');
+    expect(saveNote.mock.calls[0][2]).toMatch(/^Rome is ancient \[\d\]\.$/);
+  });
+
+  it('still saves the note when the pass is stopped', async () => {
+    api.checkSentence.mockImplementationOnce(async () => { chatStore.stop(thread().id); throw 'stopped'; });
+    answers('Rome is old [1]. Rome is big [1].');
+    await ask('Create a note on Rome');
+    expect(api.checkSentence).toHaveBeenCalledTimes(1);
+    expect(api.cancelGeneration).toHaveBeenCalledWith(`${last().id}:check`);
+    expect(last()).toMatchObject({ check: { state: 'stopped' }, note: { id: 'n1' } });
+  });
+
+  it.each([['unsupported', 'unsupported'], ['engine died', 'failed']])('leaves the answer alone after "%s"', async (error, state) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    api.checkSentence.mockRejectedValue(error);
+    answers('Rome is old [1].');
+    await ask('How old is Rome?');
+    await settled();
+    expect(last()).toMatchObject({ content: expect.stringMatching(/^Rome is old \[\d\]\.$/), check: { state, sentences: [{ verdict: 'pending' }] } });
+  });
+
+  it('checks nothing when turned off, or without sources', async () => {
+    api.getSetting.mockResolvedValue('off');
+    answers('Rome is old [1].');
+    await ask('How old is Rome?');
+    expect(last().check?.state).toBe('off');
+    api.getSetting.mockResolvedValue(null);
+    api.searchCorpus.mockResolvedValue([]);
+    answers('From general knowledge.');
+    await ask('What is Zorb?');
+    expect(last().check).toBeUndefined();
+    expect(api.checkSentence).not.toHaveBeenCalled();
+  });
+
+  it('ends quietly when the question is asked again, and never saves a pass as running', async () => {
+    let release!: (v: boolean) => void;
+    api.checkSentence.mockImplementationOnce(() => new Promise((r) => { release = r; })).mockResolvedValue(true);
+    answers('Rome is old [1].');
+    await ask('How old is Rome?');
+    await vi.waitFor(() => expect(api.checkSentence).toHaveBeenCalledTimes(1));
+    const saved = (api.saveThread.mock.calls as any[]).at(-1)[0].messages.at(-1);
+    expect(saved.check.state).toBe('stopped');
+    answers('Rome is ancient [1].');
+    await ask('How old is Rome?', true);
+    release(false);
+    await settled();
+    expect(api.fixSentence).not.toHaveBeenCalled();
+    expect(last().content).toMatch(/^Rome is ancient/);
+    expect(last().check?.state).toBe('done');
+  });
 });
