@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { AnswerCheck, ChatAttachment, ChatMessage, ChatSummary, ChatThread, CitationEvidence, ContextUse } from '../types';
+import { AnswerCheck, ChatAttachment, ChatMessage, ChatSummary, ChatThread, CheckedSentence, CitationEvidence, ContextUse } from '../types';
 import { api } from '../services/tauri';
 import { registerPassages, remapCitations, splitThinking, stripCitations, titleFromQuestion } from './citations';
 import { noteTitle, parseNoteRequest } from './noteRequest';
@@ -208,7 +208,7 @@ class ChatStore {
       // closes now. The final save replaces it.
       // Likewise, a check still going is stored as stopped.
       const messages = t.messages.map((m) => {
-        const kept = m.check?.state === 'running' ? { ...m, check: { ...m.check, state: 'stopped' as const, swapping: undefined } } : m;
+        const kept = m.check?.state === 'running' ? { ...m, check: { ...m.check, state: 'stopped' as const, swapping: undefined, sentences: m.check.sentences.map(unread) } } : m;
         return kept.isStreaming ? { ...kept, isStreaming: false, status: undefined, interrupted: true } : kept;
       });
       return api.saveThread({ ...t, messages });
@@ -339,7 +339,7 @@ class ChatStore {
     this.checks.delete(messageId);
     const left = this.message(threadId, messageId)?.check;
     if (!left) return;
-    this.patchCheck(threadId, messageId, { state, sentences: left.sentences.map((s) => (s.verdict === 'checking' || s.verdict === 'fixing' ? { ...s, verdict: 'pending' as const } : s)) });
+    this.patchCheck(threadId, messageId, { state, sentences: left.sentences.map(unread) });
     await this.save(threadId);
   }
 
@@ -518,7 +518,7 @@ class ChatStore {
     // A note holds the corrected text, so its chat waits for the pass. Stop ends just the pass.
     if (noteRequest && checkable) await this.checkAnswer(id, answerId, checkOff);
     // Only a whole answer becomes a note. One that was stopped or cut short stays in the chat.
-    if (noteRequest && whole && !this.deleted.has(id)) {
+    if (noteRequest && whole && !this.message(id, answerId)?.note && !this.deleted.has(id)) {
       try {
         await this.makeNote(id, answerId, true, oldNote);
       } catch (e) {
@@ -540,6 +540,8 @@ class ChatStore {
   }
 }
 
+/** A sentence whose check never finished. */
+const unread = (s: CheckedSentence): CheckedSentence => (s.verdict === 'checking' || s.verdict === 'fixing' ? { ...s, verdict: 'pending' } : s);
 const checkId = (messageId: string) => `${messageId}:check`;
 
 /** Drafts belong to a chat; a new chat's belongs to its notebook until it's sent. */

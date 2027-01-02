@@ -333,7 +333,13 @@ impl LlamaClient {
 
     /// Non-streaming completion. Returns the answer content with any inline reasoning removed.
     pub async fn chat(&self, messages: &[ChatTurnMessage], opts: &GenerationOptions) -> Result<String, String> {
+        Ok(self.chat_whole(messages, opts).await?.0)
+    }
+
+    /// Like `chat`, and whether the answer ended by itself rather than at the length limit.
+    pub async fn chat_whole(&self, messages: &[ChatTurnMessage], opts: &GenerationOptions) -> Result<(String, bool), String> {
         let body = self.complete(&self.payload(messages, opts, false)).await?;
+        let whole = body.pointer("/choices/0/finish_reason").and_then(|v| v.as_str()) != Some("length");
         let text = body.pointer("/choices/0/message/content").and_then(|v| v.as_str()).unwrap_or("");
         let mut filter = ThinkFilter::default();
         let mut answer = String::new();
@@ -342,7 +348,7 @@ impl LlamaClient {
                 answer.push_str(&t);
             }
         }
-        Ok(answer.trim().to_string())
+        Ok((answer.trim().to_string(), whole))
     }
 
     /// How sure the model is that its one-word answer is "yes", from 0 to 1.

@@ -672,41 +672,26 @@ fn prepare(request: &ChatRequest, engine: &sidecar::EngineHandle, shrink: u32) -
 /// Whether the cited passages support one sentence of an answer.
 #[tauri::command]
 async fn check_sentence(request: generation::audit::AuditRequest) -> Result<bool, String> {
-    let client = audit_client().await?;
     let ticket = generation::Request::begin(&request.id);
     tokio::select! {
         _ = ticket.cancelled() => Err("stopped".into()),
-        r = generation::audit::check(&client, &request) => r.map_err(log_audit_error),
+        r = generation::audit::check(&request) => r.map_err(log_audit_error),
     }
 }
 
 /// A sentence corrected from its cited passages, or null if it can't be.
 #[tauri::command]
 async fn fix_sentence(request: generation::audit::AuditRequest) -> Result<Option<String>, String> {
-    let client = audit_client().await?;
     let ticket = generation::Request::begin(&request.id);
     tokio::select! {
         _ = ticket.cancelled() => Err("stopped".into()),
-        r = generation::audit::fix(&client, &request) => r.map_err(log_audit_error),
+        r = generation::audit::fix(&request) => r.map_err(log_audit_error),
     }
 }
 
 fn log_audit_error(e: String) -> String {
     log::warn!("[Check] {}", logging::clip(&e, 200));
     e
-}
-
-/// The engine, if it's running a model that can check answers. Never loads one just for that.
-async fn audit_client() -> Result<generation::LlamaClient, String> {
-    use generation::audit;
-    if sidecar::engine_status().state != "ready" {
-        return Err(audit::NOT_READY.into());
-    }
-    let engine = sidecar::ensure_engine().await?;
-    match &engine.model {
-        Some(m) if audit::can_audit(&m.id) => Ok(engine.client()),
-        _ => Err(audit::UNSUPPORTED.into()),
-    }
 }
 
 #[tauri::command]
@@ -1542,15 +1527,15 @@ mod answer_tests {
                 text: "Constantinople was captured by the Ottoman Empire on 29 May 1453 after a 53-day siege. The Ottoman Army was commanded by Sultan Mehmed II.".into(),
             }],
         };
-        let client = sidecar::ensure_engine().await.unwrap().client();
-        assert!(check(&client, &claim("Mehmed II led the siege of Constantinople.")).await.unwrap());
+        sidecar::ensure_engine().await.unwrap();
+        assert!(check(&claim("Mehmed II led the siege of Constantinople.")).await.unwrap());
         for (wrong, right) in [("Constantinople fell on 29 May 1463.", "1453"), ("The siege was led by Sultan Murad II.", "Mehmed II")] {
-            assert!(!check(&client, &claim(wrong)).await.unwrap(), "{wrong}");
-            let fixed = fix(&client, &claim(wrong)).await.unwrap().expect("no correction");
+            assert!(!check(&claim(wrong)).await.unwrap(), "{wrong}");
+            let fixed = fix(&claim(wrong)).await.unwrap().expect("no correction");
             println!("{wrong} -> {fixed}");
             assert!(fixed.contains(right));
         }
-        assert_eq!(fix(&client, &claim("The city had 12 aqueducts.")).await.unwrap(), None);
+        assert_eq!(fix(&claim("The city had 12 aqueducts.")).await.unwrap(), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

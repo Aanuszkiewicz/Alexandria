@@ -3,7 +3,8 @@
 //! `knowledge_base/research/answer-audit-experiment/README.md`. Change them only with new ones.
 
 use super::{ChatTurnMessage, GenerationOptions, LlamaClient, TURN};
-use crate::models::ReasoningMode;
+use crate::models::{self, ReasoningMode};
+use crate::sidecar;
 use serde::Deserialize;
 use std::future::Future;
 
@@ -38,8 +39,31 @@ pub struct AuditSource {
 pub const UNSUPPORTED: &str = "unsupported";
 pub const NOT_READY: &str = "not_ready";
 
-pub fn can_audit(model_id: &str) -> bool {
-    MODELS.contains(&model_id)
+/// The engine, if it's running a model that can check answers. Never loads one just for that.
+async fn engine() -> Result<sidecar::EngineHandle, String> {
+    // Without a model of our own, the engine is someone else's (Ollama, LM Studio).
+    if !models::resolve_active_model().is_some_and(|m| MODELS.contains(&m.id.as_str())) {
+        return Err(UNSUPPORTED.into());
+    }
+    if sidecar::engine_status().state != "ready" {
+        return Err(NOT_READY.into());
+    }
+    // On its own task: stepping aside for a question must not abort it.
+    tokio::spawn(sidecar::ensure_engine()).await.map_err(|e| e.to_string())?
+}
+
+/// Ask the engine something between questions. Finds the engine only once it's our turn: the
+/// question before us may have restarted it elsewhere.
+async fn ask<T, F: Future<Output = Result<T, String>>>(call: impl Fn(LlamaClient) -> F) -> Result<T, String> {
+    between_questions(|| async {
+        let e = engine().await?;
+        match call(e.client()).await {
+            // The user switched models meanwhile.
+            Err(_) if e.is_stale() => call(engine().await?.client()).await,
+            out => out,
+        }
+    })
+    .await
 }
 
 fn messages(system: &str, label: &str, r: &AuditRequest, text: &str) -> Vec<ChatTurnMessage> {
@@ -77,24 +101,23 @@ async fn between_questions<T, F: Future<Output = T>>(work: impl Fn() -> F) -> T 
     }
 }
 
-async fn support(client: &LlamaClient, r: &AuditRequest, text: &str) -> Result<f64, String> {
-    let prompt = messages(CHECK, "Claim", r, text);
-    let opts = options(1);
-    between_questions(|| client.yes_probability(&prompt, &opts)).await
+async fn support(r: &AuditRequest, text: &str) -> Result<f64, String> {
+    let (prompt, opts) = (&messages(CHECK, "Claim", r, text), &options(1));
+    ask(|client| async move { client.yes_probability(prompt, opts).await }).await
 }
 
 /// Whether the sources support the claim.
-pub async fn check(client: &LlamaClient, r: &AuditRequest) -> Result<bool, String> {
-    Ok(support(client, r, &r.claim).await? >= SUPPORTED)
+pub async fn check(r: &AuditRequest) -> Result<bool, String> {
+    Ok(support(r, &r.claim).await? >= SUPPORTED)
 }
 
 /// The claim corrected from its sources, or `None` if no correction holds up.
-pub async fn fix(client: &LlamaClient, r: &AuditRequest) -> Result<Option<String>, String> {
-    let prompt = messages(FIX, "Sentence", r, &r.claim);
-    let opts = options(250);
-    let text = between_questions(|| client.chat(&prompt, &opts)).await?;
-    let Some(text) = usable(&r.claim, &text) else { return Ok(None) };
-    Ok((support(client, r, &text).await? >= FIX_SUPPORTED).then_some(text))
+pub async fn fix(r: &AuditRequest) -> Result<Option<String>, String> {
+    // Room for any fix that `FIX_GROWTH` allows. One that still hits the limit is incomplete.
+    let (prompt, opts) = (&messages(FIX, "Sentence", r, &r.claim), &options((r.claim.len() as u32).max(250)));
+    let (text, whole) = ask(|client| async move { client.chat_whole(prompt, opts).await }).await?;
+    let Some(text) = usable(&r.claim, &text).filter(|_| whole) else { return Ok(None) };
+    Ok((support(r, &text).await? >= FIX_SUPPORTED).then_some(text))
 }
 
 /// Words that point back at an earlier sentence.
